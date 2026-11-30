@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "id": "bili-home-scroll",
+  "title": "B站首页刷视频（开 Edge→滚动→截图）",
+  "business": "B站刷视频",
+  "risk": "write",
+  "source_arc": "B站首页刷视频",
+  "params": {},
+  "steps": [
+    {
+      "do": "arc",
+      "arc": "B站首页刷视频",
+      "note": "起 Edge→等 3s→截图→滚 6 格→等 2s→截图"
+    },
+    {
+      "do": "wait",
+      "seconds": 1
+    },
+    {
+      "do": "call",
+      "verb": "status",
+      "args": [],
+      "expect": "\"service\": true",
+      "note": "收尾确认服务还在"
+    }
+  ],
+  "notes": "会开浏览器并滚动，属于改界面的链：run 必须显式 --allow-write；先用 --dry 看计划。",
+  "requires": [
+    {
+      "kind": "window",
+      "title": "哔哩哔哩",
+      "optional": true,
+      "why": "链第一步自己开浏览器，这条是跑完才成立的状态"
+    }
+  ],
+  "post_note": "弧自己会关 Edge，链结束没有界面可断言；这条的证据在弧内（shot + gate），不在 post。"
+}

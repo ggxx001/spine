@@ -1,0 +1,228 @@
+{
+ "schema": 1,
+ "updated": "2026-11-30 21:54:53",
+ "dir": "<SPINE_HOME>\\宏",
+ "n": 8,
+ "businesses": {
+  "B站刷视频": 1,
+  "B站投稿": 1,
+  "演示生成": 2,
+  "自检": 1,
+  "在B站首页搜一个词并回车": 1,
+  "抖音投稿": 1,
+  "开工自检": 1
+ },
+ "templates": [
+  {
+   "id": "bili-home-scroll",
+   "title": "B站首页刷视频（开 Edge→滚动→截图）",
+   "business": "B站刷视频",
+   "risk": "write",
+   "n_steps": 3,
+   "file": "bili-home-scroll.chain.json",
+   "updated": "2026-11-28 21:22:05",
+   "valid": true,
+   "errors": [],
+   "warnings": [],
+   "stats": {
+    "runs": 10,
+    "ok": 6,
+    "fail": 4,
+    "ms": [
+     15413,
+     10659,
+     13572,
+     13539,
+     13391,
+     14126,
+     11374,
+     11401,
+     11440,
+     9460
+    ],
+    "p50_ms": 12415,
+    "last": "2026-11-28 21:21:58",
+    "last_ok": false
+   }
+  },
+  {
+   "id": "bili-upload-precheck",
+   "title": "B站投稿前体检（不发布，会动浏览器）",
+   "business": "B站投稿",
+   "risk": "write",
+   "n_steps": 3,
+   "file": "bili-upload-precheck.chain.json",
+   "updated": "2026-11-28 21:19:18",
+   "valid": true,
+   "errors": [],
+   "warnings": [],
+   "stats": {
+    "runs": 2,
+    "ok": 1,
+    "fail": 1,
+    "ms": [
+     18389,
+     19775
+    ],
+    "p50_ms": 19082,
+    "last": "2026-11-28 21:19:53",
+    "last_ok": false
+   }
+  },
+  {
+   "id": "c3",
+   "title": "演示生成：记事本追加-C3",
+   "business": "演示生成",
+   "risk": "write",
+   "n_steps": 1,
+   "file": "c3.chain.json",
+   "updated": "2026-11-30 00:31:54",
+   "valid": true,
+   "errors": [],
+   "warnings": [
+    "第 1 步 ops 还没有 identity（首跑会自动 bake）"
+   ],
+   "stats": {
+    "runs": 1,
+    "ok": 1,
+    "fail": 0,
+    "ms": [
+     4355
+    ],
+    "p50_ms": 4355,
+    "last": "2026-11-30 00:33:27",
+    "last_ok": true
+   }
+  },
+  {
+   "id": "calc-keyseq",
+   "title": "计算器 1+1= 按键（自检键位）",
+   "business": "自检",
+   "risk": "write",
+   "n_steps": 1,
+   "file": "calc-keyseq.chain.json",
+   "updated": "2026-11-28 19:21:03",
+   "valid": true,
+   "errors": [],
+   "warnings": [
+    "第 1 步 ops 还没有 identity（首跑会自动 bake）"
+   ],
+   "stats": {
+    "runs": 4,
+    "ok": 3,
+    "fail": 1,
+    "ms": [
+     2696,
+     6457,
+     10819,
+     10130
+    ],
+    "p50_ms": 8293,
+    "last": "2026-11-28 19:21:03",
+    "last_ok": false
+   }
+  },
+  {
+   "id": "demo-968757",
+   "title": "演示生成：演示-记事本输入",
+   "business": "演示生成",
+   "risk": "write",
+   "n_steps": 1,
+   "file": "demo-968757.chain.json",
+   "updated": "2026-11-30 00:12:37",
+   "valid": true,
+   "errors": [],
+   "warnings": [
+    "第 1 步 ops 还没有 identity（首跑会自动 bake）"
+   ],
+   "stats": {
+    "runs": 1,
+    "ok": 1,
+    "fail": 0,
+    "ms": [
+     3345
+    ],
+    "p50_ms": 3345,
+    "last": "2026-11-30 00:12:50",
+    "last_ok": true
+   }
+  },
+  {
+   "id": "demo-bili-search",
+   "title": "B站搜索（演示学）",
+   "business": "在B站首页搜一个词并回车",
+   "risk": "write",
+   "n_steps": 3,
+   "file": "demo-bili-search.chain.json",
+   "updated": "2026-11-28 20:13:51",
+   "valid": true,
+   "errors": [],
+   "warnings": [],
+   "stats": {
+    "runs": 5,
+    "ok": 2,
+    "fail": 3,
+    "ms": [
+     2809,
+     1872,
+     1693,
+     11038,
+     10942
+    ],
+    "p50_ms": 2809,
+    "last": "2026-11-28 20:14:41",
+    "last_ok": true
+   }
+  },
+  {
+   "id": "douyin-upload-preview",
+   "title": "抖音投稿页预览（弧自带 dry，不上传）",
+   "business": "抖音投稿",
+   "risk": "write",
+   "n_steps": 2,
+   "file": "douyin-upload-preview.chain.json",
+   "updated": "2026-11-28 21:19:18",
+   "valid": true,
+   "errors": [],
+   "warnings": [],
+   "stats": {
+    "runs": 3,
+    "ok": 3,
+    "fail": 0,
+    "ms": [
+     9817,
+     12908,
+     3043
+    ],
+    "p50_ms": 9817,
+    "last": "2026-11-28 21:21:33",
+    "last_ok": true
+   }
+  },
+  {
+   "id": "spine-preflight",
+   "title": "脊髓开工自检（只读，不动界面）",
+   "business": "开工自检",
+   "risk": "read",
+   "n_steps": 2,
+   "file": "spine-preflight.chain.json",
+   "updated": "2026-11-28 18:19:02",
+   "valid": true,
+   "errors": [],
+   "warnings": [],
+   "stats": {
+    "runs": 3,
+    "ok": 3,
+    "fail": 0,
+    "ms": [
+     301,
+     300,
+     354
+    ],
+    "p50_ms": 301,
+    "last": "2026-11-28 18:20:01",
+    "last_ok": true
+   }
+  }
+ ]
+}

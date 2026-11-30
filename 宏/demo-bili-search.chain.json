@@ -1,0 +1,85 @@
+{
+ "schema": 1,
+ "id": "demo-bili-search",
+ "title": "B站搜索（演示学）",
+ "business": "在B站首页搜一个词并回车",
+ "risk": "write",
+ "requires": [
+  {
+   "kind": "window",
+   "title": "哔哩哔哩",
+   "why": "这条链在 B站首页上点搜索框"
+  }
+ ],
+ "params": {
+  "text": {
+   "default": "猫",
+   "desc": "从 3 次演示差分得到（step3.text）"
+  }
+ },
+ "steps": [
+  {
+   "do": "call",
+   "verb": "click",
+   "args": [
+    "--window",
+    "哔哩哔哩",
+    "--selector",
+    "input.nav-search-input"
+   ]
+  },
+  {
+   "do": "call",
+   "verb": "type",
+   "args": [
+    "--window",
+    "哔哩哔哩",
+    "--by",
+    "web",
+    "--selector",
+    "input.nav-search-input",
+    "--text",
+    "{{text}}"
+   ]
+  },
+  {
+   "do": "call",
+   "verb": "click",
+   "args": [
+    "--window",
+    "哔哩哔哩",
+    "--selector",
+    "div.nav-search-btn"
+   ]
+  }
+ ],
+ "post": [
+  {
+   "kind": "expect",
+   "window": "哔哩哔哩",
+   "text": "{{text}}"
+  }
+ ],
+ "demo": {
+  "group": "B站搜索演示",
+  "demos": 3,
+  "aligned": true,
+  "param_candidates": [
+   {
+    "name": "text",
+    "field": "step3.text",
+    "step": 3,
+    "values": [
+     "猫",
+     "狗",
+     "鱼"
+    ],
+    "type": "str",
+    "default": "猫"
+   }
+  ],
+  "generated_at": "2026-11-27 23:46:05",
+  "source": "demo-diff"
+ },
+ "note": "2026-11-28.34：改成选择器点击 + CDP 打字/点击，不抢前台键盘"
+}

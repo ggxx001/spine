@@ -1,0 +1,48 @@
+{
+ "schema": 1,
+ "id": "demo-968757",
+ "title": "演示生成：演示-记事本输入",
+ "business": "演示生成",
+ "risk": "write",
+ "requires": [
+  {
+   "kind": "window",
+   "title": "_e2e_target",
+   "why": "这条链的动作用在这扇窗口里"
+  }
+ ],
+ "source_arc": null,
+ "params": {},
+ "steps": [
+  {
+   "do": "ops",
+   "ops": [
+    {
+     "do": "click",
+     "x": "600",
+     "y": "300",
+     "window": "_e2e_target"
+    },
+    {
+     "do": "type",
+     "text": "记录测试",
+     "window": "_e2e_target"
+    },
+    {
+     "do": "key",
+     "keys": "ENTER",
+     "window": "_e2e_target"
+    }
+   ],
+   "note": "由 spine record 录制生成"
+  }
+ ],
+ "post": [
+  {
+   "kind": "expect",
+   "window": "_e2e_target",
+   "text": "记录测试"
+  }
+ ],
+ "notes": "演示一次→生成宏：动作来自实际执行序列；post 为空说明录制里没有 verify，跑完只保证动作发出去，不保证结果。"
+}

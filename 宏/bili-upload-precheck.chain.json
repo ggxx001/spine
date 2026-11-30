@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "id": "bili-upload-precheck",
+  "title": "B站投稿前体检（不发布，会动浏览器）",
+  "business": "B站投稿",
+  "risk": "write",
+  "source_arc": "投稿前体检（B站）",
+  "params": {},
+  "steps": [
+    {
+      "do": "call",
+      "verb": "status",
+      "args": [],
+      "expect": "\"service\": true",
+      "note": "先看服务在不在"
+    },
+    {
+      "do": "arc",
+      "arc": "投稿前体检（B站）",
+      "note": "起 Edge→验登录→门禁→关 Edge；launch/verify/gate 由 弧.py 执行"
+    },
+    {
+      "do": "call",
+      "verb": "status",
+      "args": [],
+      "expect": "\"service\": true",
+      "note": "收尾确认服务没被带崩"
+    }
+  ],
+  "notes": "不碰账号、不上传、不发布，但会开/关 Edge，属于改界面动作，所以 risk=write（真跑要 --allow-write）。发布类链（risk=publish）宏库一律拒绝执行，只能人/Lead 走 弧.py。",
+  "requires": [
+    {
+      "kind": "window",
+      "title": "哔哩哔哩",
+      "why": "上传前置检查在 B站创作中心"
+    }
+  ],
+  "post": [
+    {
+      "kind": "expect",
+      "window": "哔哩哔哩",
+      "text": "投稿",
+      "why": "创作中心页真的开了（有「投稿」入口）"
+    }
+  ]
+}

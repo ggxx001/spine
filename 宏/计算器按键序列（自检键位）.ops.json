@@ -1,0 +1,35 @@
+{
+ "arc": "计算器按键序列（自检键位）",
+ "ops": [
+  {
+   "do": "key",
+   "keys": "1",
+   "window": "计算器"
+  },
+  {
+   "do": "key",
+   "keys": "+",
+   "window": "计算器"
+  },
+  {
+   "do": "key",
+   "keys": "1",
+   "window": "计算器"
+  },
+  {
+   "do": "key",
+   "keys": "ENTER",
+   "window": "计算器"
+  }
+ ],
+ "skipped": [
+  "launch",
+  "wait_window",
+  "wait",
+  "snapshot",
+  "verify",
+  "close_window",
+  "verify"
+ ],
+ "note": "只编动手步骤；launch/wait_window/verify/close_window 这类等界面的事留在弧里做"
+}

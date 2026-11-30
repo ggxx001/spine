@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "id": "douyin-upload-preview",
+  "title": "抖音投稿页预览（弧自带 dry，不上传）",
+  "business": "抖音投稿",
+  "risk": "write",
+  "source_arc": "打开抖音投稿页（dry）",
+  "params": {},
+  "steps": [
+    {
+      "do": "arc",
+      "arc": "打开抖音投稿页（dry）",
+      "note": "弧本身就是 dry：只开页面看登录态，不开投稿"
+    },
+    {
+      "do": "call",
+      "verb": "status",
+      "args": [],
+      "expect": "\"service\": true",
+      "note": "收尾确认服务还在"
+    }
+  ],
+  "notes": "只预览、不上传，但会开 Edge，属于改界面动作，risk=write（真跑要 --allow-write）。真发抖音走 弧.py 的发布链并由人对发布步骤点头，不在宏库执行。",
+  "requires": [
+    {
+      "kind": "window",
+      "title": "抖音",
+      "optional": true,
+      "why": "链第一步自己开投稿页，这条是跑完才成立的状态"
+    }
+  ],
+  "post": [
+    {
+      "kind": "expect",
+      "window": "抖音",
+      "text": "上传",
+      "why": "投稿页真的开了（有「上传」字样），不是空开一个页"
+    }
+  ]
+}

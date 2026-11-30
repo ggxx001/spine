@@ -1,0 +1,13 @@
+{
+ "arc": "打开计算器（自检用）",
+ "ops": [],
+ "skipped": [
+  "launch",
+  "wait_window",
+  "snapshot",
+  "verify",
+  "close_window",
+  "verify"
+ ],
+ "note": "只编动手步骤；launch/wait_window/verify/close_window 这类等界面的事留在弧里做"
+}

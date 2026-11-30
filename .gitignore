@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+*.bak
+*.bak-*
+_tmp/
+回收站/
+*.log
+*.png
+*.jpg
+*.jsonl
+.venv/
+node_modules/

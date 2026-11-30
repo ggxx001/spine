@@ -1,0 +1,14 @@
+{
+ "arc": "自检：点击并验",
+ "ops": [
+  {
+   "do": "click",
+   "x": 400,
+   "y": 300,
+   "expect": "fg-title:Notepad",
+   "window": "维修师 — DeepSeek Harness"
+  }
+ ],
+ "skipped": [],
+ "note": "只编动手步骤；launch/wait_window/verify/close_window 这类等界面的事留在弧里做"
+}
