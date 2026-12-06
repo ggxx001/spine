@@ -9,7 +9,7 @@
 | 入口 | 写法 | 说明 |
 |---|---|---|
 | 引擎动词（本文主体） | `python -m spine <动词> …` | 40 个，`_VERBS_QUICK`（`脊髓统.py:6800`） |
-| 包动词 | `python -m spine --version` / `verbs` / `serve` | 3 个，`spine/cli.py:18` |
+| 包动词 | `python -m spine --version` / `verbs` / `serve` / `install` / `upgrade` / `rollback` / `升级` | 7 个，`spine/cli.py:18`；升级组见 §9 |
 | 脚本直调 | `python 脊髓统.py <动词> …` | 与 `-m spine` 同一条分发链 |
 
 - **`version` 不是动词**：裸 `python -m spine version` 会被引擎当未知动词处理，
@@ -1322,10 +1322,14 @@ python -m spine selfcheck --window "记事本" --full
 | 命令 | 回执要点 |
 |---|---|
 | `python -m spine --version` | 版本串（纯文本或 JSON，视入口而定） |
-| `python -m spine verbs` | `{"ok":true,"contract":"spine-receipt/1","count":43,"engine":{"count":40,"verbs":[…]}}` |
+| `python -m spine verbs` | `{"ok":true,"contract":"spine-receipt/1","count":47,"engine":{"count":40,"verbs":[…]}}` |
 | `python -m spine serve` | 常驻服务（8811/8813），不返回一次性回执 |
+| `python -m spine install` | 把一个包源码目录装成 `<根>/versions/<版本>`，同一版本默认不覆盖（`existed:true`）；`--force` 只在同版本重装时用，current 版或该版后端还在听（用记录端口 `/v1/health` 复核）会被拒（`version_in_use:*`），旧目录挪到 `versions/.trash/<版本>-<时间戳>` |
+| `python -m spine upgrade` | 装新版 → 旁路端口起后端 → 健康闸门 → 切 `current` → 连打健康；失败自动切回上一版 |
+| `python -m spine rollback` | 一条命令回上一版（`previous`）或 `--to`/`--target` 点名某版，计秒返回 `elapsed_s` |
+| `python -m spine 升级 status` / `升级 migrate` | 升级视图（指针、版本目录、`front`/`health`/`recent`；不切指针，有公开端口时探一次 `/v1/health`）／对数据副本做 schema 迁移（按 schema 版本号幂等，`--dry` 只看） |
 
-`count:43` = 40 引擎动词 + `version`/`verbs`/`serve`。**这解释了为什么"动词表里有 version 却叫不动"**：
+`count:47` = 40 引擎动词 + 7 个包动词（`version`/`verbs`/`serve`/`install`/`upgrade`/`rollback`/`升级`）。**这解释了为什么"动词表里有 version 却叫不动"**：
 
 **失败形态**（实跑，rc 2）：裸 `version` 落进引擎
 ```json

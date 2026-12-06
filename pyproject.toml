@@ -1,0 +1,52 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "spine"
+dynamic = ["version"]
+description = "Windows 界面操作层：结构优先、可验证回执、一条命令一个 JSON"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { file = "LICENSE" }
+authors = [{ name = "嘎嘎香雪局" }]
+keywords = ["windows", "uia", "automation", "ocr", "cdp", "receipt"]
+classifiers = [
+  "Operating System :: Microsoft :: Windows",
+  "Programming Language :: Python :: 3.11",
+  "Environment :: Win32 (MS Windows)",
+]
+dependencies = [
+  # 2026-12-06：numpy 只被像素路径（region 动词 / 视觉预热 / 图标检测）使用，
+  # 核心动词（find/click/type/key/scroll/web/serve/heal）一条都不需要它 → 移进 [vision]。
+  "pillow>=10",
+  "psutil>=5.9",
+  "uiautomation>=2.0.20",
+  "websockets>=12",
+  "winsdk>=1.0.0b9; sys_platform == 'win32'",
+]
+
+[project.optional-dependencies]
+# 视觉层（图标检测/模板匹配/像素区判定）：装它才需要 3GB 级依赖与 numpy，不装照样能用 UIA/OCR/CDP
+vision = ["numpy>=1.24", "torch>=2.0", "ultralytics>=8.0", "opencv-python>=4.8", "onnxruntime>=1.16"]
+# 换 OCR 引擎（RapidOCR）。默认走 Windows 自带 OCR，不需要它
+ocr-rapid = ["rapidocr-onnxruntime>=1.3"]
+dev = ["pytest>=7"]
+
+[project.scripts]
+spine = "spine.cli:main"
+
+[tool.setuptools]
+packages = ["spine", "spine.迁移"]
+include-package-data = true
+
+[tool.setuptools.dynamic]
+version = { file = ["spine/VERSION"] }
+
+[tool.setuptools.package-data]
+spine = ["VERSION", "_engine/*.py", "_engine/*.exe", "_engine/*.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+markers = ["slow: 需要起进程/端口的用例"]
