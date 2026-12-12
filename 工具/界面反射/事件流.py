@@ -8,6 +8,10 @@ r"""事件流.py —— 动作事件流（运行\事件流.jsonl）：脊髓所�
   · 一行一落 —— 每行写完 flush + fsync 才返回；进程被 taskkill /F 打断，已写的行也在盘上。
   · seq 单调续号 —— 每次写入前锁住 .lock，从文件末尾反读最后一条的真实 seq +1，跨进程不撞号。
     删除/轮转文件后自动从头算，不靠内存缓存（缓存只用来省一次反读）。
+  · 锁按**线程**重入（2026-12-12 节点 58f62e54）——同一线程嵌套 emit 不重复抢锁；不同线程 /
+    不同进程一律真抢同一个 .lock。8811 服务是 ThreadingHTTPServer，多线程并发 emit 才是撞号的
+    现场：原来那把锁是「进程级重入标志」，第二个线程看见 depth>0 就直接无锁落盘，于是两个线程
+    读到同一个尾巴、写出同一个 seq，连行本身都可能被写两遍。抢不到锁就**不写**（宁缺不撞）。
   · 写失败不许让动作失败 —— emit() 吞掉一切异常，只回 None；写不进时再尽一份力记
     phase:"error" 到同一文件。动作照旧返回自己的回执。
 
@@ -32,94 +36,24 @@ r"""事件流.py —— 动作事件流（运行\事件流.jsonl）：脊髓所�
 变异档（只给测试用，正常运行为空）：
   SPINE_EV_MUT=noflush  去掉每行 flush（写不落盘，一行一落必然红）
   SPINE_EV_MUT=seq1     seq 每次从 1 开始（续号必然红）
+  SPINE_EV_MUT=nolock   不抢文件锁（并发必然撞号——判定 1 自己红）
 """
 import json
 import os
 import sys
 import time
 
-BASE = r"D:\嘎嘎大鱼"
+BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # 工作区根：正常= D:\嘎嘎大鱼，
+# 按本文件路径推导，abspath 即可（本例与 realpath 同值：这棵树里没有任何链接；若将来引入
+# junction / symlink，abspath 会停在链接路径上，那时必须换成 realpath 才解析回真身）。
+# 在 worktree（...\.superworker\worktrees\<id>\工具\界面反射）里跑就落到那个 worktree 自己
+# 的运行\ —— 这样「忘了设 SPINE_EV_PATH」也绝不会把测试行写进主树的生产账本。
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_PATH = os.path.join(BASE, "运行", "事件流.jsonl")
 
-# 最近一次写入的 seq / 文件大小：只用来省一次反读；文件变短（被删/被轮转）就作废重算。
-_CACHE = {"path": None, "seq": 0, "size": -1}
-# 待落盘的字节（只在 flush 时 os.write 到 fd）。正常运行时一行一 flush，这块永远是空的；
-# noflush 变异档下它才攒东西——那是「没 flush 就不落盘」的真机制，不是靠 stdio 的缓冲碰运气。
-_BUF = {"data": b""}
-_BUF_MAX = 65536
-_LOCK = {"f": None, "depth": 0}
-
-
-def _lock_file(path):
-    """单文件可重入的文件锁（同一进程内嵌套 emit 不自杀）。拿不到锁也继续（宁可不锁，不卡死）。"""
-    if _LOCK["depth"] > 0:
-        _LOCK["depth"] += 1
-        return
-    _LOCK["depth"] = 1
-    try:
-        f = open(path, "a+b")
-    except Exception:
-        return
-    try:
-        import msvcrt
-        f.seek(0)
-        msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
-        _LOCK["f"] = f
-    except Exception:
-        try:
-            f.close()
-        except Exception:
-            pass
-
-
-def _unlock_file():
-    if _LOCK["depth"] <= 0:
-        return
-    _LOCK["depth"] -= 1
-    if _LOCK["depth"] > 0:
-        return
-    f = _LOCK["f"]
-    _LOCK["f"] = None
-    if f is None:
-        return
-    try:
-        import msvcrt
-        f.seek(0)
-        msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
-    except Exception:
-        pass
-    try:
-        f.close()
-    except Exception:
-        pass
-
-
-def _spill(path, do_fsync=True):
-    """把 _BUF 里的字节真正写到盘上。do_fsync=True 时再 fsync 一次（taskkill /F 也不丢）。"""
-    data = _BUF.get("data") or b""
-    if not data:
-        return True
-    try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0), 0o644)
-    except Exception:
-        return False
-    try:
-        os.write(fd, data)
-        if do_fsync:
-            try:
-                os.fsync(fd)
-            except Exception:
-                pass
-    except Exception:
-        return False
-    finally:
-        try:
-            os.close(fd)
-        except Exception:
-            pass
-    _BUF["data"] = b""
-    return True
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+import 落盘  # noqa: E402  （锁 / 续号 / 追加的唯一实现：见 落盘.py）
 
 
 def EV_PATH():
@@ -199,92 +133,35 @@ def at_of(point, scale=None):
 
 
 def _tail_last_seq(f, size):
-    """从文件末尾反读，找最后一条能解析且带 int seq 的行。不假设「最后一行一定是好的」。
+    """（保留给排查用）尾部反读取最后一条真实 seq —— 真实现已搬到 落盘.tail_seq。
 
-    变异档（--变异 seq1）故意把 seq 压成 1，那几行是本模块自己写下的「坏样本」，标了
-    mut/seq_bad。续号只认真实动作的行：遇到 seq_bad 就跳过，否则一次变异会把后面的
-    真实动作永久拖回 1、2、3……（2026-12-12 实测踩到过）。
+    变异档（--变异 seq1）故意把 seq 压成 1，那几行标了 mut/seq_bad；续号只认真实动作的行。
     """
-    if size <= 0:
-        return 0
-    try:
-        f.seek(max(0, size - 1048576))
-        tail = f.read()
-    except Exception:
-        return 0
-    for raw in reversed(tail.split(b"\n")):
-        s = raw.strip()
-        if not s:
-            continue
-        try:
-            d = json.loads(s.decode("utf-8", "replace"))
-        except Exception:
-            continue
-        if not isinstance(d, dict):
-            continue
-        if d.get("seq_bad") or d.get("mut"):
-            continue
-        v = _num(d.get("seq"))
-        if v is not None:
-            return v
-    return 0
+    return 落盘.tail_seq(f, size, 1048576)
 
 
 def _put(rec):
     """唯一写入口：加锁 → 续 seq → 追加一行 → flush(+fsync) → 解锁。返回写下的 seq 或 None。
 
+    2026-12-12（节点 events-two-seq-jsonl-writers）：锁 / 续号 / 追加全在 落盘.py，
+    这里只交代本流的三条差异——每行 fsync、尾部反读 1MB、不轮转；三个变异档也只是实参。
     任何异常都在这里被吃掉：事件流坏了不许连累动作（调用方拿到 None 继续走自己的路）。
     """
     path = EV_PATH()
+    mut = _mut()
     try:
-        d = os.path.dirname(os.path.abspath(path))
-        if d:
-            os.makedirs(d, exist_ok=True)
-    except Exception:
-        pass
-    lockf = path + ".lock"
-    _lock_file(lockf)
-    try:
-        size0 = 0
-        try:
-            size0 = os.path.getsize(path)
-        except OSError:
-            size0 = 0
-        if _mut() == "seq1":
-            seq = 1
-        else:
-            if _CACHE.get("path") != path or _CACHE.get("size") != size0 or size0 <= 0:
-                last = 0
-                if size0 > 0:
-                    try:
-                        with open(path, "rb") as rf:
-                            last = _tail_last_seq(rf, size0)
-                    except Exception:
-                        last = 0
-                # 反读到的和内存缓存取大：防别的写者刚写完、缓存还没更新
-                _CACHE.update({"path": path, "seq": max(last, int(_CACHE.get("seq") or 0)), "size": size0})
-            seq = int(_CACHE.get("seq") or 0) + 1
-        out = dict(rec)
-        out["seq"] = seq
-        line = json.dumps(out, ensure_ascii=False) + "\n"
-        _BUF["data"] = (_BUF.get("data") or b"") + line.encode("utf-8")
-        if _mut() != "noflush":
-            if not _spill(path, True):
-                _CACHE.update({"path": path, "seq": seq, "size": -1})
-                return None
-        elif len(_BUF["data"]) >= _BUF_MAX:
-            # 变异档也要有个上限：攒到 64KB 才落盘，保证变异档本身不会把内存吃爆
-            if not _spill(path, False):
-                return None
-        try:
-            _CACHE.update({"path": path, "seq": seq, "size": os.path.getsize(path)})
-        except OSError:
-            _CACHE.update({"path": path, "seq": seq, "size": -1})
-        return seq
+        r = 落盘.append_jsonl(
+            path, rec,
+            fsync=True,                        # 一行一 fsync：taskkill /F 也不丢
+            rotate_bytes=None,                 # 不轮转：增量读只认同一份文件
+            seq=1 if mut == "seq1" else None,  # 变异档：seq 压成 1
+            tail_bytes=1048576,                # 尾部反读 1MB（一行可能很长）
+            lock=(mut != "nolock"),            # 变异档：不抢锁 → 并发撞号
+            write=(mut != "noflush"),          # 变异档：不落盘 → 活着时读不到这一行
+        )
     except Exception:
         return None
-    finally:
-        _unlock_file()
+    return r.get("seq")
 
 
 def emit(phase, verb, target=None, at=None, gate=None, state=None, ms=None,
