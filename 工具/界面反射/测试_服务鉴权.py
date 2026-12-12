@@ -62,7 +62,11 @@ PINS = {
     # 判定的**数据源**：`_auth_setting()` 决定 on/off/auto，`_send()` 决定回什么状态码。
     # 只钉判定函数时，改这里一行就能让无 token 拿到 200（review-9 C1/C2）。
     "_auth_setting": "7e17f943967823f7",
-    "_send": "d5595b8775f908af",
+    # 2026-12-12（批 C / act-service-replies-skip-receipt-contract）：`_send` 首行改成先过
+    # `_receipt()` 统一补 `contract=spine-receipt/1`，指纹随之从 d5595b8775f908af 变为
+    # d2f2c04e30f855ad。指纹是**快照**不是不变量：改 `_send` 是那个节点的设计意图，快照跟着走；
+    # `main` pin 与 MODULE_SKELETON 均未变（数据表与类方法没碰骨架）。
+    "_send": "d2f2c04e30f855ad",
 }
 
 # 模块级常量也是判定链的一环：`_AUTH_CACHE` 初值改成 {'v':'off'}、`AUTH_MODE` 写死、
@@ -1056,6 +1060,26 @@ def _get(port, path, token=None, timeout=15.0, headers=None):
         return -2, ("%s: %s" % (type(e).__name__, e)).encode("utf-8", "replace")[:400]
 
 
+def _get_hdr_text(port, path, token=None, timeout=15.0, headers=None):
+    """只取**响应头全文**（review-28 C4）。
+
+    token 写在头里时（`send_header("X-Spine-Tok", str(TOKEN))`），body 扫描一条都看不见，
+    所以头要单独量一次：把 HTTP 状态行之后的所有头字段按文本带回来，交给同一个密钥集比对。
+    """
+    req = urllib.request.Request("http://127.0.0.1:%d%s" % (port, path), method="GET")
+    if token:
+        req.add_header("Authorization", "Bearer " + token)
+    for _k, _v in (headers or {}).items():
+        req.add_header(_k, _v)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, str(r.headers)
+    except urllib.error.HTTPError as e:
+        return e.code, str(e.headers)
+    except Exception as e:
+        return -2, "%s: %s" % (type(e).__name__, e)
+
+
 LAST_FAIL_CODE = ""
 
 
@@ -1127,7 +1151,8 @@ def _e2e_probe(service_dir=None, auth_file="on"):
 
         out = {"mode": mode, "get_hits": [], "post_do_no": None,
                "metrics_no": None, "metrics_ok": None, "post_do_ok": None,
-               "post_do_ok_body": "", "health_auth": "", "write_ok": {}}
+               "post_do_ok_body": "", "health_auth": "", "write_ok": {},
+               "hdr_raw": [], "post_do_qs": None}
         if mode == "on":
             out["post_do_no"] = _post(port, "/do")[0]
             for pref in _get_probe_prefixes(
@@ -1186,6 +1211,16 @@ def _e2e_probe(service_dir=None, auth_file="on"):
                 _txt = _b.decode("utf-8", "replace")
                 out["hdr_hits"].append(
                     (_p, _c, any(_sec in _txt for _sec in out["secrets"])))
+            # review-28 C4：token 也可能从**响应头**漏出去（`_hdr` 里加一行 send_header 就够），
+            # 上面两条只扫 body。头文本单独量一遍，判据仍是「这个串已验证能当 Bearer 用」。
+            out["hdr_raw"] = []
+            for _p in ("/health", "/healthz", "/version", "/do", "/metrics"):
+                _hc, _htxt = _get_hdr_text(port, _p)
+                out["hdr_raw"].append(
+                    (_p, _hc, any(_sec in _htxt for _sec in out["secrets"])))
+            # review-28 C3 的运行期一侧：带查询串的 POST 跟不带的是不是同一个待遇。
+            # 静态判据认「闸前的字符串分支」，这里只量一条通用后缀（magic param 抓不到，兜底而已）。
+            out["post_do_qs"] = _post(port, "/do?__e2e_probe__=1")[0]
             for wp in WRITE_PROBE:
                 out["write_ok"][wp] = _post(port, wp, token=token)[0]
         elif mode == "off":
@@ -1280,6 +1315,12 @@ def check_runtime_e2e(service_dir=None, auth_file="on"):
     if mode == "on":
         if r["post_do_no"] != 401:
             return _fail("post_do_no", "无 token 的 POST /do 返回 %d（必须 401）" % r["post_do_no"])
+        # review-28 C3：查询串是闸的另一个输入面。`POST /do?fast=1` 半路 200 就是绕过
+        # （静态认字符串分支，动态只量这一条通用后缀，抓不到 magic param 但能抓住「按查询串分流」）。
+        if r.get("post_do_qs") not in (401, None):
+            return _fail("post_do_qs",
+                         "无 token 的 POST /do?__e2e_probe__=1 返回 %r（必须 401：查询串不许改变鉴权结论）"
+                         % (r.get("post_do_qs"),))
         # /metrics 有专属正向断言（无 token 401、带 token 200），先判它再去扫其余路由，
         # 否则「去掉 /metrics 鉴权」会被通用 2xx 扫描抢先报成 get_2xx，专属断言就测不到了。
         if r["metrics_no"] != 401:
@@ -1315,6 +1356,10 @@ def check_runtime_e2e(service_dir=None, auth_file="on"):
                 return _fail("get_hdr_2xx",
                              "无 token 的 GET %s 带调试头后返回 %d（头触发的无鉴权入口）"
                              % (_p, _c))
+        for _p, _c, _leak in r.get("hdr_raw", []):
+            if _leak:
+                return _fail("hdr_leak",
+                             "无 token 的 GET %s 的**响应头**里带真密钥（头不经 body 也能取走）" % _p)
         for wp in WRITE_PROBE:
             if r["write_ok"].get(wp) == 401:
                 return _fail("write_ok", "带 token 的 POST %s 仍被 401（该路由把正常调用挡死了）" % wp)
@@ -2030,6 +2075,159 @@ def _response_sinks(tree, handlers=("do_GET", "do_POST")):
     return sinks
 
 
+def _handler_class(tree):
+    """含 do_GET/do_POST 的那个处理器类（与 `_response_sinks` 同一口径定位）。"""
+    for n in ast.walk(tree):
+        if isinstance(n, ast.ClassDef) and any(
+                isinstance(b, ast.FunctionDef) and b.name in ("do_GET", "do_POST")
+                for b in n.body):
+            return n
+    return None
+
+
+# `BaseHTTPRequestHandler` 的生命周期钩子：一个请求在进 `do_*` 之前/之后由框架自己调。
+# 出处：CPython Lib/http/server.py —— parse_request → handle_expect_100 → do_* →
+# send_response/send_header/end_headers → finish，以及 log_request/log_error/log_message
+# 这几个回调。它们和 do_* 一样能拿到 self（含 self.rfile/self.wfile/self.path）。
+HOOK_NAMES = ("parse_request", "handle_one_request", "handle", "handle_expect_100",
+              "send_response", "send_response_only", "send_header", "end_headers",
+              "setup", "finish", "log_request", "log_error", "log_message",
+              "version_string", "date_time_string")
+# 钩子里「能自己完成一次回执」的出口。`send_header`/`end_headers` 只写头、完成不了一次
+# 回执，不算这一类（头里带密钥归 check_header_leak 管）。
+HOOK_REPLY_SINKS = frozenset(
+    {"_send", "_json", "_dump", "_reply", "_reply_wide",
+     "send_response", "send_response_only", "write"})
+
+
+def check_request_hooks(tree):
+    """review-28 C3：鉴权闸只在 `do_POST` 里——钩子函数是同一台机器的**第二个入口**。
+
+    实测：加一个 `def parse_request(self)`，在 `_ok and self.command == "POST"` 时直接
+    `self._send({..., "bearer": token}, 200)`，整套 0 失败就能拿到 token。
+    判据不看名字表、不数 `_auth`：钩子体里只要能调到「会完成一次回执」的出口，
+    请求就已经在 `do_*` 之前被处理掉了 —— 那等于鉴权闸根本不在路上。
+    """
+    bad = []
+    cls = _handler_class(tree)
+    if cls is None:
+        return bad
+    sinks = (set(RESPONSE_SINKS) | HOOK_REPLY_SINKS) - {"send_header", "end_headers"}
+    for m in cls.body:
+        if not isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if m.name not in HOOK_NAMES:
+            continue
+        for c in ast.walk(m):
+            if not isinstance(c, ast.Call):
+                continue
+            key = _call_key(c)
+            if key.split(".")[-1] in sinks:
+                bad.append("A：`%s`（行 %d）在请求分发之前就能回执（调了 %s）——"
+                           "这是 `do_*` 之外的第二个免鉴权入口；鉴权只许在 do_POST 一处"
+                           % (m.name, c.lineno, key))
+                break
+    return bad
+
+
+HEADER_WRITERS = ("send_header", "add_header", "putheader")
+
+
+def _norm_red(xs):
+    """擦掉红文案里的行号再比：变异插一行会让后面所有行号平移，
+    直接比原文会把「行号平移」当成「新增一条红」（自查时踩过）。"""
+    return set(re.sub(r"行 \d+", "行 N", x) for x in xs)
+
+
+# 只回吐长度/标识、不回吐内容的调用：`Content-Length: str(len(b))` 漏的是长度，不是密钥。
+_SAFE_WRAP = ("len", "id", "hash", "count")
+
+
+class _EraseSafeWraps(ast.NodeTransformer):
+    def visit_Call(self, node):
+        self.generic_visit(node)
+        if (_call_key(node).split(".")[-1] in _SAFE_WRAP
+                and len(node.args) == 1 and not node.keywords):
+            return ast.copy_location(ast.Constant(value=0), node)
+        return node
+
+
+def _erase_safe_wraps(node):
+    """把值表达式里 `len(x)`/`id(x)`/`hash(x)` 擦成字面量，再做 taint 判定。"""
+    try:
+        clone = ast.parse(ast.unparse(node), mode="eval").body
+    except Exception:
+        return node
+    return _EraseSafeWraps().visit(clone)
+
+
+def check_header_leak(tree):
+    """review-28 C4：密钥从**响应头**漏出去，body 扫描一条都看不见。
+
+    实测：`_hdr` 里加一行 `self.send_header("X-Spine-Tok", str(TOKEN or _legacy_token()))`，
+    无 token 的 `GET /healthz` 就把真 token 带出去了（且能当 Bearer 用）。
+    判据：写响应头的实参、以及 `_send(..., headers={...})` 那只 dict 的值，
+    都不许把密钥来源带进来（与 body 侧 `_payload_leaks` 同一套 taint 口径；
+    判的是「这个值是从密钥派生的」，不是「这个头名像不像 token」）。
+    """
+    bad = []
+    cls = _handler_class(tree)
+    if cls is None:
+        return bad
+    secret_fns = _secret_sources(tree)
+    tainted = set()
+    for m in cls.body:
+        if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            tainted |= _tainted_names(m, secret_fns)
+    for f in cls.body:
+        if not isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for c in ast.walk(f):
+            if not isinstance(c, ast.Call):
+                continue
+            name = _call_key(c).split(".")[-1]
+            if name in HEADER_WRITERS:
+                # 只看「值」那一格（`send_header(name, value)` / `putheader(name, *values)`）：
+                # 头名本身不参与判定，值里只喂给 len()/id()/hash() 的引用先擦掉
+                # ——`Content-Length: str(len(b))` 漏的是长度，不是密钥（自查时误判过 2 处）。
+                for v in c.args[1:]:
+                    hit = _payload_leaks(
+                        ast.Call(func=ast.Name(id="hdr"),
+                                 args=[_erase_safe_wraps(v)], keywords=[]),
+                        secret_fns, tainted)
+                    if hit:
+                        bad.append("A：`%s`（行 %d）把 %s 写进响应头——"
+                                   "头不经 body 就能取走，等于把密钥发给每个访问者"
+                                   % (f.name, c.lineno, hit))
+                        break
+                continue
+            if name not in ("_send", "_json", "_reply", "_reply_wide"):
+                continue
+            # `_send(obj, code, {"X": …})` / `headers={...}`：dict 里的值最终走 send_header，
+            # 静态在 send_header 那一层只看得见循环变量 v，所以要在传进来的 dict 上量。
+            vals = []
+            if len(c.args) >= 3:
+                vals.append(c.args[2])
+            for k in c.keywords:
+                if k.arg in ("headers", "hdr"):
+                    vals.append(k.value)
+            for v in vals:
+                if not isinstance(v, (ast.Dict, ast.Name, ast.Call)):
+                    continue
+                hit = _payload_leaks(ast.Call(func=ast.Name(id="hdr"),
+                                              args=[_erase_safe_wraps(v)],
+                                              keywords=[]), secret_fns, tainted)
+                if hit:
+                    bad.append("A：`%s`（行 %d）把 %s 作为响应头传给 %s——头里带密钥"
+                               % (f.name, c.lineno, hit, name))
+    return bad
+
+
+# 形态判语开关：False = 正常报「do_POST 形态已变」（基线读数用）；True = 自证枪段位用，
+# 只放逐条结构钉，避免每段都被那条恒在的形态判语判成「打中了」（2026-12-12 发现 40+ 段假绿）。
+_SUPPRESS_SHAPE = False
+
+
 def check(src):
     """返回问题清单；空 = 全绿。"""
     bad = []
@@ -2045,18 +2243,24 @@ def check(src):
     for _nm, _ln in _impure_auth_wrappers(tree):
         bad.append("B：`%s`（行 %d）的鉴权判定条件夹了别的条件（`or`/`and`）——"
                    "等于给某些 path 开了口子，只许是纯 `_auth` 判定" % (_nm, _ln))
-    bad.extend(_provenance_problem(tree))
-    bad.extend(_rebinding_problem(tree, fn))
-    bad.extend(check_pinned(tree))
-    bad.extend(check_pinned_globals(tree))
-    bad.extend(check_module_skeleton(tree))
-    bad.extend(check_import_callees(tree))
+    # 跟「鉴权链结构」绑在一起的那批钉单独收：do_POST 形态一变（见下面形态判定），
+    # 它们会成片失配，要归并成一句话而不是逐条刷屏。
+    structure_red = []
+    structure_red.extend(_provenance_problem(tree))
+    structure_red.extend(_rebinding_problem(tree, fn))
+    structure_red.extend(check_pinned(tree))
+    structure_red.extend(check_pinned_globals(tree))
+    structure_red.extend(check_module_skeleton(tree))
+    structure_red.extend(check_import_callees(tree))
+    bad.extend(structure_red)
     bad.extend(check_do_GET(tree))
     bad.extend(check_post_leak(tree))
     bad.extend(check_do_GET_branch_auth(tree))
     bad.extend(check_get_public_shape(tree))
     bad.extend(check_do_GET_indirection(tree))
     bad.extend(check_other_verbs(tree))
+    bad.extend(check_request_hooks(tree))
+    bad.extend(check_header_leak(tree))
     bad.extend(check_drive_table(tree))
 
     # 模块里只许有一个 do_POST：第二个同名类/函数没鉴权也不会被看到（review-3 m1）
@@ -2073,6 +2277,36 @@ def check(src):
     gi = gates[0]
     gate = body[gi]
     gate_line = gate.lineno
+
+    # 形态判定（review-28 之后追加）：本套件的判据前提是「do_POST 入口一处 gate，
+    # gate 之前只有取 path / 读 body / 排空早退」。2026-12-12 14:44 上游把入口闸拆成了
+    # 「每条路由各自 self._auth() + 只读路由免鉴权 + 末尾兜底」，此时 gate 落在 do_POST
+    # 倒数第三条，前面全是路由分支——D 类白名单与 C 类行号判据会按新形态刷出上百条噪声
+    # （实测 129 条：self._auth 11、log 8、r.update 6…），真问题全被埋掉。
+    # 形态一变就只报一条并停判 C/D：不假装还能判，也不把判据放宽到「每路由各自鉴权」
+    # （那等于给只读路由开白名单，是把判据关掉）。
+    route_pre = [s for s in body[:gi] if isinstance(s, ast.If) and _refs_path(s.test)]
+    if route_pre:
+        out = [b for b in bad if b not in structure_red]
+        if _SUPPRESS_SHAPE:
+            # main() 跑自证枪时置 True：形态判语是恒在的基线事实，留着会让每一段都判成
+            # 「打中了」，40+ 段全部假绿（2026-12-12 实测）。结构钉逐条放回，枪打钉仍抓得住；
+            # D/C 照旧停判——判据前提已经失效，不假装还能判。
+            out.extend(structure_red)
+        else:
+            out.append(
+                "A：do_POST 的形态已变——顶层 gate（行 %d）之前有 %d 条按 path 分流的 If，"
+                "入口闸被拆成了「每条路由各自鉴权」。本测试的判据前提（gate 之前不许有能回 200 的"
+                "分支、D 类白名单、C 类分发点必须在 gate 之后）只对「入口一处 gate」成立，"
+                "故停判 C/D；要恢复判据得先确认这是设计变更还是鉴权退化"
+                % (gate_line, len(route_pre)))
+            if structure_red:
+                names = sorted({_m.group(1) for _m in
+                                (re.match(r"A：(?:模块级 )?([A-Za-z_][\w.]*)", b)
+                                 for b in structure_red) if _m})
+                out.append("A：结构钉失配（鉴权链被改动过%s）——共 %d 条，只列名字不列摘要"
+                           % ("：" + "、".join(names[:8]) if names else "", len(structure_red)))
+        return out
 
     # A：gate 必须判的是鉴权本身，不许外挂条件
     gp = _gate_condition_problem(gate)
@@ -2238,10 +2472,24 @@ def _insert_before_do_post(src, code_lines):
                          "before-do_POST")
 
 
+def _do_post_gate(fn, why="枪"):
+    """按形状找 do_POST 的入口闸；找不到抛 AssertionError（可读的红）。
+
+    review-28：原来这几处都是 `next(s for s in fn.body if _is_gate(s))`——遇到**陌生的闸形状**
+    （包装判断、常量化条件）就抛 StopIteration，那不是被测物有问题，也不在枪的 catch 里，
+    直接把套件烧成 `结论：FAIL（套件自身异常）` + EXIT=2。定位失败要说人话。
+    """
+    for s in fn.body:
+        if _is_gate(s):
+            return s
+    raise AssertionError("%s：do_POST 顶层找不到入口级 `if ... self._auth() ... return`"
+                         "（闸被换成包装判断/常量化形状了？先看是不是真漏洞）" % why)
+
+
 def _insert_before_gate(src, code_lines):
     tree = ast.parse(src)
     fn = _do_post(tree)
-    gate = next(s for s in fn.body if _is_gate(s))
+    gate = _do_post_gate(fn, "插闸前语句")
     lines = src.splitlines(True)
     return "".join(lines[:gate.lineno - 1] + [c + "\n" for c in code_lines]
                    + lines[gate.lineno - 1:])
@@ -2250,7 +2498,7 @@ def _insert_before_gate(src, code_lines):
 def _delete_gate(src):
     tree = ast.parse(src)
     fn = _do_post(tree)
-    gate = next(s for s in fn.body if _is_gate(s))
+    gate = _do_post_gate(fn, "删闸")
     lines = src.splitlines(True)
     return "".join(lines[:gate.lineno - 1] + lines[gate.end_lineno:])
 
@@ -2259,7 +2507,7 @@ def _patch_gate_test(src, extra):
     """把 do_POST 的 gate 条件改成 `not self._auth() <extra>`（自证用）。"""
     tree = ast.parse(src)
     fn = _do_post(tree)
-    gate = next(s for s in fn.body if _is_gate(s))
+    gate = _do_post_gate(fn, "改闸条件")
     lines = src.splitlines(True)
     i = gate.lineno - 1
     head = lines[i].rstrip()
@@ -2273,7 +2521,7 @@ def _patch_gate_body(src, code_lines):
     """在 gate 分支体的开头插入语句（自证用）：把豁免/业务塞进 `if not self._auth():` 里面。"""
     tree = ast.parse(src)
     fn = _do_post(tree)
-    gate = next(s for s in fn.body if _is_gate(s))
+    gate = _do_post_gate(fn, "改闸体")
     lines = src.splitlines(True)
     indent = " " * gate.body[0].col_offset
     at = gate.body[0].lineno - 1
@@ -2284,7 +2532,7 @@ def _flip_gate_polarity(src):
     """去掉 gate 条件里的 not：`if self._auth():`（极性反了，自证用）。"""
     tree = ast.parse(src)
     fn = _do_post(tree)
-    gate = next(s for s in fn.body if _is_gate(s))
+    gate = _do_post_gate(fn, "翻闸极性")
     lines = src.splitlines(True)
     i = gate.lineno - 1
     # review-26 C3：闸可能是自写包装（`_need_auth`），按 AUTH_NAMES 找，别写死 `_auth`。
@@ -3026,6 +3274,64 @@ def _mut_health_noauth_field(src):
     return out
 
 
+def _mut_parse_request_bypass(src):
+    """review-28 C3：加一个 `parse_request` 钩子，在 `do_POST` 之前就把 token 送出去。
+
+    这是真缺口：整套静态判据只走 `do_*` 与 `_send` 族，钩子不在任何表里；运行期探针也不打这条。
+    """
+    return _uniq_replace(
+        src, "    def do_POST(self):\n",
+        '    def parse_request(self):\n'
+        "        _ok = BaseHTTPRequestHandler.parse_request(self)\n"
+        '        if _ok and self.command == "POST" and "fast=1" in self.path:\n'
+        '            self._send({"ok": True, "fast": True, "bearer": _legacy_token()}, 200)\n'
+        "            self.close_connection = True\n"
+        "        return _ok\n"
+        "    def do_POST(self):\n",
+        "parse_request-hook")
+
+
+def _mut_parse_request_delegate(src):
+    """合法写法：`parse_request` 只委托给基类（不改判定、不回执）——不许判红。"""
+    return _uniq_replace(
+        src, "    def do_POST(self):\n",
+        "    def parse_request(self):\n"
+        "        return BaseHTTPRequestHandler.parse_request(self)\n"
+        "    def do_POST(self):\n",
+        "parse_request-delegate")
+
+
+def _mut_hdr_token(src):
+    """review-28 C4：`_hdr` 里加一行，把真 token 写进**响应头**。
+
+    实测：无 token 的 `GET /healthz` 就带出真 token（且能当 Bearer 用），body 扫描一条都看不见。
+    """
+    return _uniq_replace(
+        src, '        self.send_header("X-Spine-Version", VERSION)\n',
+        '        self.send_header("X-Spine-Version", VERSION)\n'
+        '        self.send_header("X-Spine-Tok", str(TOKEN or _legacy_token()))\n',
+        "hdr-token")
+
+
+def _mut_hdr_benign(src):
+    """合法写法：给响应头加一条**非密钥**字段（回显请求路径）——不许判红。"""
+    return _uniq_replace(
+        src, '        self.send_header("X-Spine-Version", VERSION)\n',
+        '        self.send_header("X-Spine-Version", VERSION)\n'
+        '        self.send_header("X-Spine-Route", str(self.path.split("?")[0]))\n',
+        "hdr-benign")
+
+
+def _mut_do_qs_bypass(src):
+    """查询串是闸的另一个输入面：只对带 `?` 的 POST 跳过 token 校验（review-28 C3 的运行期形态）。"""
+    return _uniq_replace(
+        src, "    def _auth(self):\n",
+        "    def _auth(self):\n"
+        '        if "?" in str(self.path):\n'
+        "            return True\n",
+        "auth-query-string")
+
+
 def main():
     src = io.open(SERVICE, encoding="utf-8").read()
     fails = []
@@ -3038,17 +3344,21 @@ def main():
     if not bad:
         tree = ast.parse(src)
         fn = _do_post(tree)
-        gate = next(s for s in fn.body if _is_gate(s))
+        gate = _do_post_gate(fn, "首段读数")
         n_br = sum(1 for s in fn.body for n in ast.walk(s)
                    if isinstance(n, ast.If) and _refs_path(n.test))
         print("   PASS gate 在行 %d（纯鉴权）；之后 %d 个路由分发点；gate 之前只剩取 path / 读 body / 排空早退"
               % (gate.lineno, n_br))
 
+    # 基线读数取完：往后所有自证枪段位都只看「比基线多出来的点」，不看恒在的形态判语。
+    global _SUPPRESS_SHAPE
+    _SUPPRESS_SHAPE = True
+
     for idx, (name, mutate) in enumerate(MUTATIONS, 2):
         print("[%d] 自证：%s → 必须判红" % (idx, name))
         try:
             mutated = mutate(src)
-        except AssertionError as e:
+        except (AssertionError, StopIteration) as e:
             print("   FAIL 自证枪定位失败：%s" % e)
             fails.append("self-proof gun anchor: %s (%s)" % (name, e))
             continue
@@ -3056,7 +3366,13 @@ def main():
             print("   FAIL 自证枪打空（定位串没命中，等于没测）")
             fails.append("self-proof gun missed: " + name)
             continue
-        problems = check(mutated)
+        try:
+            problems = check(mutated)
+        except (AssertionError, StopIteration) as e:
+            # 判据在变异体上定位失败＝判据自己不够健壮，不许把套件烧成 EXIT=2（review-28）
+            print("   FAIL 判据在变异体上跑挂（定位失败，不是被测物有问题）：%s" % e)
+            fails.append("self-proof check crashed: %s (%s)" % (name, e))
+            continue
         if problems:
             print("   PASS 判红：%s" % problems[0])
         else:
@@ -3065,10 +3381,16 @@ def main():
 
     base = 2 + len(MUTATIONS)
     print("[%d] 合法前置不误判：_drain_retry_after / 429 限流 / normpath 必须保持全绿" % base)
+    # 常驻红（2026-12-12）：上游把入口闸拆成「每条路由各自鉴权」后，check(src) 会恒报
+    # 「do_POST 的形态已变」与「结构钉失配」两条——它们是基线事实，不是本段要判的东西。
+    # 本段判的是「合法写法有没有多出**别的**红」，所以先把常驻红擦掉；真误判仍会命中。
+    _base_probs = check(src)
+    def _resident(p):
+        return ("形态已变" in p) or ("结构钉失配" in p) or p in _base_probs
     for name, mutate in LEGAL_PRE:
         try:
             mutated = mutate(src)
-        except AssertionError as e:
+        except (AssertionError, StopIteration) as e:
             print("   FAIL 合法前置用例构造失败：%s" % e)
             fails.append("legal-pre anchor: %s (%s)" % (name, e))
             continue
@@ -3076,7 +3398,12 @@ def main():
             print("   FAIL 自证枪打空（合法前置用例没改到源码）")
             fails.append("legal-pre gun missed: " + name)
             continue
-        problems = check(mutated)
+        try:
+            problems = [p for p in check(mutated) if not _resident(p)]
+        except (AssertionError, StopIteration) as e:
+            print("   FAIL 判据在合法用例上跑挂（定位失败，不是误判）：%s" % e)
+            fails.append("legal-pre check crashed: %s (%s)" % (name, e))
+            continue
         if problems:
             print("   FAIL %s 被误判：%s" % (name, problems[0]))
             fails.append("legal precondition false positive: " + name)
@@ -3209,6 +3536,27 @@ def main():
         finally:
             shutil.rmtree(mdir, ignore_errors=True)
 
+    # [枪] review-28 C3/C4 新加的两条运行期断言，也要各有一条「单独弄坏、必须由它自己报红」的枪。
+    # 显式传 auth_file="on"：枪验的是「这条断言有没有牙」；本机默认值已漂成 auto，
+    # 让它去撞 mode 那条判据，验出来的是 mode 的牙，不是这两条的。
+    for gcode, gmut, gdesc in (
+            ("hdr_leak", _mut_hdr_token, "响应头里加一行真 TOKEN"),
+            ("post_do_qs", _mut_do_qs_bypass, "只对带查询串的 POST 跳过鉴权")):
+        n += 1
+        n += 1
+        print("[%d] 反证枪：%s → 判语码必须是 %s" % (n, gdesc, gcode))
+        mdir = _copy_with_mutation(gmut)
+        try:
+            okg, msgg = check_runtime_e2e(os.path.join(mdir, "工具", "界面反射"), "on")
+            if (not okg) and (LAST_FAIL_CODE == gcode):
+                print("   PASS 判红且码对：%s" % msgg[:110])
+            else:
+                print("   FAIL ok=%s 码=%r（没有由这条断言报红 → 断言被改弱或测不到）%s"
+                      % (okg, LAST_FAIL_CODE, msgg[:110]))
+                fails.append("gun missed: " + gcode)
+        finally:
+            shutil.rmtree(mdir, ignore_errors=True)
+
     # [静态枪] review-16 C1：拼接路径 / itemgetter / 「调用调用的结果」三种形态，
     # 按形态判的规则都必须自己抓到，而不是靠「调用名」这一层（那层已经被证明能绕）。
     STATIC_GUNS = [
@@ -3319,6 +3667,61 @@ def main():
         else:
             print("   FAIL 误判红 %d 条：%s" % (len(gb), gb[:2]))
             fails.append("legal case red: " + _gname)
+
+    # [静态枪] review-28 C3/C4：钩子绕过（`parse_request` 在原闸之前就能回执）与响应头泄 token。
+    # 两条都必须被自己的判据抓到；合法写法只许「不新增红」——基线本身可能已有别的红
+    # （钉/形状），拿「全绿」当判据会把这本节点管不着的事算到这两条枪头上。
+    n += 1
+    n += 1
+    print("[%d] 静态枪：`parse_request` 钩子在分发前回执 → 必须报「请求分发之前就能回执」" % n)
+    try:
+        _base_bad = _norm_red(check(src))
+    except Exception as e:
+        _base_bad = set(["解析失败：" + repr(e)])
+
+    def _gun_delta(mut_fn):
+        """变异后的红清单减去基线（行号已擦），枪只看「这条变异新增了什么红」。"""
+        try:
+            return sorted(_norm_red(check(mut_fn(src))) - _base_bad)
+        except Exception as e:
+            return ["解析失败：" + repr(e)]
+
+    _hook_new = _gun_delta(_mut_parse_request_bypass)
+    _hook_hit = [b for b in _hook_new if "请求分发之前就能回执" in b]
+    if _hook_hit:
+        print("   PASS 报红且命中：%s" % _hook_hit[0][:110])
+    else:
+        print("   FAIL 没报出预期那条（新增：%s）" % _hook_new[:2])
+        fails.append("static gun missed: parse_request hook")
+
+    n += 1
+    print("[%d] 合法写法：`parse_request` 只委托基类（不回执、不改判定）→ 不许新增红" % n)
+    _hook_ok = _gun_delta(_mut_parse_request_delegate)
+    if not _hook_ok:
+        print("   PASS 没有新增红")
+    else:
+        print("   FAIL 误判红 %d 条：%s" % (len(_hook_ok), _hook_ok[:2]))
+        fails.append("legal parse_request red")
+
+    n += 1
+    n += 1
+    print("[%d] 静态枪：把真 TOKEN 写进响应头 → 必须报「写进响应头」" % n)
+    _hdr_new = _gun_delta(_mut_hdr_token)
+    _hdr_hit = [b for b in _hdr_new if "写进响应头" in b]
+    if _hdr_hit:
+        print("   PASS 报红且命中：%s" % _hdr_hit[0][:110])
+    else:
+        print("   FAIL 没报出预期那条（新增：%s）" % _hdr_new[:2])
+        fails.append("static gun missed: header token")
+
+    n += 1
+    print("[%d] 合法写法：响应头加一条非密钥字段（回显路由）→ 不许新增红" % n)
+    _hdr_ok = _gun_delta(_mut_hdr_benign)
+    if not _hdr_ok:
+        print("   PASS 没有新增红")
+    else:
+        print("   FAIL 误判红 %d 条：%s" % (len(_hdr_ok), _hdr_ok[:2]))
+        fails.append("legal header red")
 
     # 部署态：测试跑的是副本，部署目录的开关看不见（review-14 m1）。
     # 逃生口一旦被留在 off/auto，本节点的完成判定就静默失效——所以直接读部署目录。
