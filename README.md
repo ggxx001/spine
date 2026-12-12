@@ -21,9 +21,9 @@
 
 <div align="center">
 
-<img src="docs/demo.gif" alt="一次查找：框住目标，回执长出来" width="760">
+<img src="docs/demo.gif" alt="扫 → 框 → 点 → 框消失" width="760">
 
-<sub>上面每一帧的数字都是真跑出来的：`rect [1359,262,822,431]`、`layer L1b`、`ms 1307`</sub>
+<sub>框上那行数字是真跑出来的：`L1b` · `rect 1359,262,822,431` · `1307ms` —— 脊髓在屏幕上只留一个框，不留卡片</sub>
 
 </div>
 
