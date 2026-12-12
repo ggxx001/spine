@@ -19,6 +19,14 @@
 
 ---
 
+<div align="center">
+
+<img src="docs/demo.gif" alt="一次查找：框住目标，回执长出来" width="760">
+
+<sub>上面每一帧的数字都是真跑出来的：`rect [1359,262,822,431]`、`layer L1b`、`ms 1307`</sub>
+
+</div>
+
 ## 三十秒看懂
 
 ```powershell
