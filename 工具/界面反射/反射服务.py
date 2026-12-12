@@ -894,7 +894,10 @@ _QEXTRA = {"other": 0}
 # 排空原来一律数不到——/shutdown 0.05s 就退，正在动的界面动作被 os._exit 砍断且一行记录都没有。
 # 这里按 seq 在册：入队即登记（state=queued），worker 取出时置 running + started_at，finally 里删。
 # 排空靠它数「在飞的界面动作」，到点没跑完的照样子写一行 kind=request（见 _request_drain_record）。
-_QLIVE = {}   # seq -> {seq, tag, tid, state, t_in, started_at}（读写都要持 _QLOCK）
+_QLIVE = {}   # seq -> {seq, tag, tid, state, t_in, started_at, age}（读写都要持 _QLOCK）
+# 2026-12-12 fix-batch3b S1：age（秒）= 现在 - t_in，读取时由 _qlive_rows() 刷新并写回册子。
+#   为什么要它：worker 一旦死/卡，这条假 running 会一直挂在册子里，而原来册子只记 t_in、没有任何
+#   输出把「挂了多久」算出来——看板只看到「有一条在跑」，看不出它已经挂了两分钟还是两小时。
 # m7（review-3）：判「被砍断」原来只看「记录这一刻还在不在册」——worker 在记录前后的几毫秒里跑完，
 # 就会被记成 cut_by_exit，而实际上它是排空等到了的。这里让 worker 出册时盖一个**结束时刻**戳，
 # 排空按「结束时刻 ≤ 退出时刻」判 finished，其余才按在册状态判 cut/没轮到。
@@ -902,6 +905,46 @@ _QDONE = {}   # seq -> 结束时刻（time.time()；读写都要持 _QLOCK，只
 EPOCH = {"n": 0, "at": "", "why": "", "pid": os.getpid()}
 _EP_LOCK = threading.Lock()
 _SEQ = itertools.count(1)
+
+# 2026-12-12（execute-2 节点 1a12a1ca）：视觉链无界等待的硬闸。
+#   现场读数（上一棒 temp + 本轮 /healthz）：14:04 重启后队列积 20 个 job、jobs.running=0，
+#   日志里从 14:06:52 起只有「SER 入队 … 前面 M 个（串行等待）」，一条「SER 开始」都没有 ——
+#   单 worker 线程已经死/卡死，serial() 里 job["ev"].wait() 就永远不返回，/icons 200s 后仍是 0 字节。
+#   两道闸：
+#     ① worker 抗 BaseException，不许再静默死亡（死过一次就没人复活它）；线程真死了 _spawn_worker 补一个；
+#     ② wait 有界，到点抛 SerialTimeout，端点把它翻成 reason=no_response（视觉层没应答），
+#        并把这条 job 标 abandon —— worker 之后活过来也不许再替已经放弃的调用方动手。
+#   阈值依据（本轮实测，见 report-2.md A 节）：正常一次 /vision 视觉调用实测 1.34/1.92/2.10s（预热后），
+#   重启前含 worker 重热的上沿 11.02s；按上沿 ≈12s × 5 = 60s 作默认（队列里还可能排着别的活）。
+#   环境变量 SPINE_SER_WAIT_S 可覆盖（探针.py 用同一个变量 +15s 余量）。
+SER_WAIT_S = max(30.0, float(os.environ.get("SPINE_SER_WAIT_S") or 0) or (5.0 * 12.0))
+
+
+class SerialTimeout(Exception):
+    """串行 job 超过 maxtime 还没回执：worker 死了，或者卡在一次视觉调用里"""
+
+    def __init__(self, tag, wait_s):
+        self.tag = tag
+        self.wait_s = wait_s
+        Exception.__init__(self, "视觉链 %ds 未应答（%s 没回执）" % (int(wait_s), tag))
+
+    def receipt(self):
+        return {"ok": False, "reason": "no_response", "tag": self.tag,
+                "why": "视觉链 %ds 未应答（%s 没回执：串行 worker 无响应）" % (int(self.wait_s), self.tag)}
+
+
+_WORKER = {"t": None}
+
+
+def _spawn_worker():
+    """起（或复活）唯一的串行 worker：线程死了才补一个，绝不并存第二个（两只手会打架）。"""
+    t = _WORKER.get("t")
+    if t is not None and t.is_alive():
+        return t
+    t = threading.Thread(target=_worker_loop, name="spine-serial-worker", daemon=True)
+    _WORKER["t"] = t
+    t.start()
+    return t
 
 
 def _bump_epoch(why):
@@ -915,7 +958,21 @@ def _bump_epoch(why):
 def _worker_loop():
     """全程只有一个线程碰手/碰状态：队列里一个个来，出日志 SER 排队/开始/完成"""
     while True:
-        job = _Q.get()
+        try:
+            job = _Q.get()
+        except BaseException as e:      # 队列本身出错也不许把唯一 worker 带走
+            log("SER 取队列出错（worker 继续活着）：%r" % (e,))
+            continue
+        if job.get("abandon"):
+            # 调用方已经等超时放弃（serial 里的硬闸）：这条不许再跑 —— 别在别人收尾后再动手。
+            with _QLOCK:
+                _QLIVE.pop(job["seq"], None)
+                if not job.get("tid"):
+                    _QEXTRA["other"] = max(0, int(_QEXTRA["other"]) - 1)
+            _Q.task_done()
+            job["ev"].set()
+            log("SER 跳过 seq=%d %s（调用方已超时放弃，不执行）" % (job["seq"], job["tag"]))
+            continue
         try:
             # 2026-12-05：出队即结算 —— ① 非任务 job：/healthz 的「未取走」计数减一；
             #                        ② 任务 job：给任务记 started_at（真正的开始执行时刻）。
@@ -940,7 +997,9 @@ def _worker_loop():
             ep = _bump_epoch(job["tag"]) if job["mut"] else EPOCH["n"]
             job["box"]["epoch"] = ep
             log("SER 完成 seq=%d %s %dms epoch=%d" % (job["seq"], job["tag"], ms, ep))
-        except Exception as e:
+        except BaseException as e:
+            # 2026-12-12（execute-2）：原来只接 Exception —— SystemExit/KeyboardInterrupt 之流
+            # 会把这条唯一 worker 直接带走，之后所有端点排队到天荒地老（本轮的 20 条积压就是这么来的）。
             job["box"]["e"] = e
             log("SER 失败 seq=%d %s %r" % (job["seq"], job["tag"], e))
         finally:
@@ -956,7 +1015,7 @@ def _worker_loop():
             job["ev"].set()
 
 
-def serial(fn, tag, mut=False, tid=None):
+def serial(fn, tag, mut=False, tid=None, maxtime=None):
     """把一个活丢进单 worker 队列，等它跑完 -> (结果, epoch)；异常原样抛回调用方
 
     tid：这条 job 属于哪条 TASKS 记录（/task 派进来的才有）。/healthz 靠它避免
@@ -965,17 +1024,33 @@ def serial(fn, tag, mut=False, tid=None):
     「在飞的界面动作」就靠这本册子数，没有 TASKS 记录的动作（/input /icons /locate…）也算在内。
     """
     job = {"seq": next(_SEQ), "tag": tag, "fn": fn, "mut": bool(mut), "tid": tid,
-           "ev": threading.Event(), "box": {}, "t_in": time.time()}
+           "ev": threading.Event(), "box": {}, "t_in": time.time(), "abandon": False}
     depth = _Q.qsize()
     with _QLOCK:
         _QLIVE[job["seq"]] = {"seq": job["seq"], "tag": tag, "tid": tid, "state": "queued",
-                              "t_in": job["t_in"], "started_at": None}
+                              "t_in": job["t_in"], "started_at": None, "age": 0.0}
         if not tid:
             _QEXTRA["other"] = int(_QEXTRA["other"]) + 1
+    _spawn_worker()          # 线程已经死了就补一个（只补死的，不并存）
     _Q.put(job)
     if depth:
         log("SER 入队 seq=%d %s 前面 %d 个（串行等待）" % (job["seq"], tag, depth))
-    job["ev"].wait()
+    wait_s = SER_WAIT_S if maxtime is None else float(maxtime)
+    if not job["ev"].wait(wait_s):
+        # 2026-12-12 fix-batch3b S1：超时＝放弃（abandon），并且**必须留一条能查的账**——
+        # 原来只写「SER 超时」，读日志的人看不出是哪个 job、挂了多久、什么时候进的队。
+        # 三个读数固定带上：job 名、已等秒数、入册时刻（队列剩多少 / worker 活没活是附注）。
+        job["abandon"] = True
+        job["ev"].set()
+        _aged = max(0.0, time.time() - float(job["t_in"]))
+        _in_at = time.strftime("%H:%M:%S", time.localtime(job["t_in"]))
+        with _QLOCK:
+            _QLIVE.pop(job["seq"], None)
+        log("LATE-TIMEOUT seq=%d %s 等了 %.1fs（入册 %s，age=%.1fs；队列剩 %d，worker alive=%s）"
+            "—— 已出册并标 abandon，调用方拿到 no_response，不再继续等"
+            % (job["seq"], tag, wait_s, _in_at, _aged, _Q.qsize(),
+               bool(_WORKER.get("t") is not None and _WORKER["t"].is_alive())))
+        raise SerialTimeout(tag, wait_s)
     box = job["box"]
     if "e" in box:
         raise box["e"]
@@ -1953,15 +2028,20 @@ def _vision_metrics_state():
         _la = "alert"          # 旧 worker 没有这个字段 / 未来新增值：归到 alert，不发明新标签
     # 判据值优先；取不到 /metrics 时退回 /health 的 rss_bytes（= worker 自己算的 max(ws,private)），
     # 只有旧版 worker（既无 /metrics 又无 rss_bytes）才退回工作集 rss。
+    # 2026-12-12 fix-batch3b S2：三个字节字段统一过 _sample_int —— 原来 int(x or 0) 把
+    # None/非数折成 0（未知被显示成「真的没占用」）；现在未知原样 -1 并带 *_ok=0。
     if "rss_bytes" in m:
-        _rss, _src = int(m["rss_bytes"]), "metrics"
+        _rss_raw, _src = m.get("rss_bytes"), "metrics"
     elif j.get("rss_bytes") is not None:
-        _rss, _src = int(j.get("rss_bytes") or 0), "health.rss_bytes"
+        _rss_raw, _src = j.get("rss_bytes"), "health.rss_bytes"
     else:
-        _rss, _src = int(j.get("rss") or 0), "health.rss"
-    _peak = int(m.get("peak_bytes") or 0) if "peak_bytes" in m else int(j.get("peak") or 0)
-    return {"mode": "worker", "up": 1, "rss_bytes": _rss,
-            "peak_bytes": _peak, "ws_bytes": int(j.get("rss") or 0),
+        _rss_raw, _src = j.get("rss"), "health.rss"
+    _rss, _rss_ok = _sample_int(_rss_raw)
+    _peak, _peak_ok = _sample_int(m.get("peak_bytes") if "peak_bytes" in m else j.get("peak"))
+    _ws, _ws_ok = _sample_int(j.get("rss"))
+    return {"mode": "worker", "up": 1, "rss_bytes": _rss, "rss_ok": _rss_ok,
+            "peak_bytes": _peak, "peak_ok": _peak_ok,
+            "ws_bytes": _ws, "ws_ok": _ws_ok,
             "dev": j.get("dev") or _VW.get("dev"), "src": _src,
             "restarts": int(_VW.get("restarts") or 0),
             "budget_bytes": int(m.get("budget_bytes") or j.get("budget_bytes") or 0),
@@ -2319,6 +2399,44 @@ except Exception:      # 非 Windows / 结构建不起来：退化成「没有 r
     _psapi = None
 
 
+# ==== 2026-12-12 fix-batch3b S2：采样值「未知不折叠」的唯一格式化入口 ====
+# 指标口径（指标.py，batch2）：采不到 = -1（未知），不是 0。但本文件里有几处把采样值
+# 又做了一次数值运算/格式化（/1048576、round、int(x or 0)），-1 被折成 -0.0 / 0 ——
+# 看板与告警看到的是「内存几乎为 0」，而不是「采样失败」。改法：所有这类输出都过这两个
+# 函数，未知原样输出 -1 并同时给出 *_ok=0，不在每个调用点各写一遍 if。
+UNKNOWN = -1          # 采样未知的哨兵值（与 指标.py 的 -1 同口径；0 是「真的没有」）
+
+
+def _sample_mb(v, digits=1):
+    """字节采样 → MB，**未知不许折叠**。返回 (值, ok)。
+
+    已知 → (round(v/1048576, digits), 1)；未知（None / 非数 / <0）→ (-1, 0)。
+    旧写法 round(float(v or 0) / 1048576.0, 1) 把 -1 折成 -0.0。
+    """
+    try:
+        n = None if v is None else float(v)
+    except Exception:
+        n = None
+    if n is None or n < 0:
+        return UNKNOWN, 0
+    return round(n / 1048576.0, digits), 1
+
+
+def _sample_int(v):
+    """整数采样值原样透传，未知不许折成 0。返回 (值, ok)。
+
+    已知 → (int(v), 1)；未知（None / 非数 / <0）→ (-1, 0)。
+    旧写法 int(x or 0) 把 None 折成 0（-1 因为是真值反而不折，两套语义混在一起）。
+    """
+    try:
+        n = None if v is None else int(v)
+    except Exception:
+        n = None
+    if n is None or n < 0:
+        return UNKNOWN, 0
+    return n, 1
+
+
 def _proc_rss_mb():
     """当前进程 RSS（MB）。一次 Win32 调用（GetProcessMemoryInfo），失败回 None。
 
@@ -2369,6 +2487,11 @@ def _healthz_snap():
             oldest = t
     with _QLOCK:
         extra = int(_QEXTRA["other"])
+    # 2026-12-12 fix-batch3b S1：串行队列里在册 job 的 age（秒）从这里看得到。
+    #   live=在册条数（含带 tid 的），oldest_age_s=最老那条挂了多久（没活时为 null）。
+    #   worker 卡死时 live>0 且 oldest_age_s 只增不减——这就是「有假 running 挂着」的读数。
+    _live = _qlive_rows()
+    _ages = [r["age"] for r in _live if isinstance(r.get("age"), float)]
     # 2026-12-08（review-2 m2）：`sense` 块就这一处取（感官.py::healthz_block 只读标量，
     # 拿不到锁回上一份并标 stale，所以 /healthz 仍是毫秒级、不阻塞）。
     if _SENSE is not None:
@@ -2378,11 +2501,17 @@ def _healthz_snap():
             sense = {"state": "error", "error": repr(e)[:200]}
     else:
         sense = {"state": "unavailable", "error": _SENSE_ERR}
+    # 2026-12-12 fix-batch3b S2：rss 取不到时 rss_mb 仍是 null（不折成 0），另给 rss_ok=0——
+    #   看门/告警看 rss_ok 就知道「这一格是没采到」而不是「进程内存真的很小」。
+    _rss_mb = _proc_rss_mb()
     return {"ok": True, "pid": os.getpid(), "version": VERSION,
             "uptime_s": round(now - T_START, 3),
             "queue": active + extra, "active": active,
             "oldest_task_age_s": (None if oldest is None else round(now - oldest, 3)),
-            "rss_mb": _proc_rss_mb(),
+            "serial": {"live": len(_live),
+                       "oldest_age_s": (max(_ages) if _ages else None)},
+            "rss_mb": _rss_mb,
+            "rss_ok": (0 if _rss_mb is None else 1),
             "draining": bool(DRAINING), "ts": now,
             # fix-5（E）：预算与实测分开（实测在排空结束那一刻才填，未结束为 null）
             "drain_budget_s": _DRAIN_S,
@@ -2504,14 +2633,37 @@ def _drain_active():
                    if str(v.get("status") or "") not in ("done", "failed"))
 
 
+def _qlive_rows(only_direct=False):
+    """_QLIVE 的可观测视图：每条副本都带 age（秒，= 现在 - t_in），并写回册子。
+
+    2026-12-12 fix-batch3b S1：册子原来只存 t_in，没有任何输出把「挂了多久」算出来。
+    worker 死了/卡死时那条假 running 会一直挂在册子里，age 就是唯一能看出「它已经挂了两分钟」
+    的读数（正常 job 的 age 是毫秒级，异常 job 的 age 只增不减）。
+    only_direct=True 只回不带 tid 的（与 /healthz、排空同一口径：带 tid 的已算进 TASKS）。
+    """
+    now = time.time()
+    out = []
+    with _QLOCK:
+        for v in _QLIVE.values():
+            if only_direct and v.get("tid"):
+                continue
+            row = dict(v)
+            try:
+                row["age"] = round(max(0.0, now - float(v.get("t_in") or now)), 3)
+            except Exception:
+                row["age"] = None
+            v["age"] = row["age"]
+            out.append(row)
+    return out
+
+
 def _serial_inflight():
-    """在飞的界面动作（serial 队列里：排队中 + worker 正在执行）。
+    """在飞的界面动作（serial 队列里：排队中 + worker 正在执行），每条带 age（秒）。
 
     只数不带 tid 的（/input /icons /locate /locate2 /启动预热…）——带 tid 的是 /task 派进来的，
     已经算进 _drain_active 的 active 里，两边都数就重复计数（与 /healthz 同一口径）。
     """
-    with _QLOCK:
-        return [dict(v) for v in _QLIVE.values() if not v.get("tid")]
+    return _qlive_rows(only_direct=True)
 
 
 def _drain_serial():
@@ -3017,7 +3169,8 @@ def _capabilities_doc():
       runtime.uptime_s    ← _core_snap()["uptime_s"]（/health.uptime_s 同源）
       runtime.sense_cursor ← _healthz_snap()["sense"]["cursor"]（/healthz.sense.cursor 同源）
       runtime.rss_mb      ← 指标.proc_sample()["rss_bytes"]/1048576 保留 1 位（/metrics 的
-                            spine_core_rss_bytes 是同一个采样点、同一份缓存）
+                            spine_core_rss_bytes 是同一个采样点、同一份缓存）；**采样未知
+                            （psutil 不可用或该字段失败）报 -1 并带 rss_ok=0**，不折成 -0.0
     """
     _t0 = time.time()
     try:
@@ -3028,12 +3181,19 @@ def _capabilities_doc():
         _hz = _healthz_snap()
     except Exception as e:
         _hz = {"sense": {"state": "error", "error": repr(e)[:120]}}
-    rss_mb = None
+    # 2026-12-12 fix-batch3b S2：这里原来 `round(float(... or 0)/1048576, 1)` —— psutil 采样失败时
+    # rss_bytes=-1（未知）被折成 -0.0，看 /capabilities 的内存曲线看不出「采样失败」。
+    # 现在：未知原样报 -1，并同时给 rss_ok=0（不再有「近似 0」这个中间态）。
+    rss_mb, rss_ok = UNKNOWN, 0
     if _METRICS is not None:
         try:
-            rss_mb = round(float(_METRICS.proc_sample().get("rss_bytes") or 0) / 1048576.0, 1)
+            _ps = _METRICS.proc_sample() or {}
+            rss_mb, rss_ok = _sample_mb(_ps.get("rss_bytes"))
+            if rss_ok and not int(_ps.get("ok") or 0):
+                # psutil 整体不可用：字段值不可信，按未知报（与 指标.py 的 spine_core_psutil_ok 同口径）
+                rss_mb, rss_ok = UNKNOWN, 0
         except Exception:
-            rss_mb = None
+            rss_mb, rss_ok = UNKNOWN, 0
     rows, caps_src = _caps_rows()
     return {"ok": True,
             "policy": _policy_report(),
@@ -3048,7 +3208,7 @@ def _capabilities_doc():
                         "tasks": _snap.get("jobs_running"),
                         "sense_cursor": ((_hz.get("sense") or {}).get("cursor")
                                          if isinstance(_hz, dict) else None),
-                        "rss_mb": rss_mb},
+                        "rss_mb": rss_mb, "rss_ok": rss_ok},
             "ms": int((time.time() - _t0) * 1000) % 100000}
 _JOBS = {}          # tid -> {"owner","started","pid","resume"}：本服务里在飞的 job（唯一权威）
 # 2026-12-08（review-1 m5）：启动扫描的收口结果，/health 里能看（每次启动重算）。
@@ -4262,6 +4422,8 @@ class H(BaseHTTPRequestHandler):
                 return
             try:
                 r, ep = serial(lambda: _input_job(body), "input/" + act, mut=True)
+            except SerialTimeout as e:
+                self._send(e.receipt()); return
             except Exception as e:
                 self._send({"ok": False, "error": str(e)}, 500)
                 return
@@ -4271,6 +4433,8 @@ class H(BaseHTTPRequestHandler):
             return
         if path.startswith("/perceive"):
             try: r, ep = serial(lambda: _perceive_job(body), "perceive", mut=False)
+            except SerialTimeout as e:
+                self._send(e.receipt()); return
             except Exception as e:
                 self._send({"ok": False, "error": str(e)}); return
             self._send(r); return
@@ -4284,11 +4448,15 @@ class H(BaseHTTPRequestHandler):
             return
         if path.startswith("/icons"):
             try: r, ep = serial(lambda: _icons_job(body), "icons", mut=False)
+            except SerialTimeout as e:
+                self._send(e.receipt()); return
             except Exception as e:
                 self._send({"ok": False, "error": str(e)}); return
             self._send(r); return
         if path.startswith("/locate2"):
             try: r, ep = serial(lambda: _locate2_job(body), "locate2", mut=False)
+            except SerialTimeout as e:
+                self._send(e.receipt()); return
             except Exception as e:
                 self._send({"ok": False, "error": str(e)}); return
             self._send(r); return
@@ -4296,12 +4464,16 @@ class H(BaseHTTPRequestHandler):
             if not body.get("shot") or not body.get("template"):
                 self._send({"ok": False, "error": "要 shot 和 template 两个路径"}); return
             try: r, ep = serial(lambda: _locate_job(body), "locate", mut=False)
+            except SerialTimeout as e:
+                self._send(e.receipt()); return
             except Exception as e:
                 self._send({"ok": False, "error": str(e)}); return
             self._send(r); return
         # 其余一律当界面脚本（写操作）：要 token，进队列
         try:
             r, ep = serial(lambda: _run_job(body), "run/" + str(body.get("interface", "?")), mut=True)
+        except SerialTimeout as e:
+            self._send(e.receipt(), 500); return
         except Exception as e:
             self._send({"ok": False, "error": str(e)}, 500)
             return
@@ -4677,7 +4849,7 @@ def main(argv=None):
             log("关键模块指纹启动失败（/version 将报不一致）：%r" % (e,))
     else:
         log("关键模块指纹不可用（/version 将报不一致）：%s" % _MODFP_ERR)
-    threading.Thread(target=_worker_loop, name="spine-serial-worker", daemon=True).start()
+    _spawn_worker()
     threading.Thread(target=warmup, daemon=True).start()
     _start_prewarm()
     _start_vision_prewarm()
