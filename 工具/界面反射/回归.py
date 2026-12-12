@@ -1,5 +1,11 @@
 # -*- coding: utf-8 -*-
-"""一键回归：跑 `工具/界面反射` 下所有 `_测试_*_2026*.py`，逐条解析 JSON 尾行，出表格。
+"""一键回归：跑 `工具/界面反射` 下所有「文件名含『测试』且后缀 .py」的文件，逐条解析 JSON 尾行，出表格。
+
+采集口径（2026-12-12 repair-b1 R2，指挥者裁定）：**单一来源 = `discover_test_files()`**——
+目录里文件名含「测试」的 .py 一律进采集，不改代码就能新增套件。`测试清单.json` 降级为
+「跳过备注表」：只允许给**已采集**的文件写跳过理由（跑的时候出一行 SKIP，理由原样进 note /
+`--ci` 的 `reason`），不再决定准入；它里面写了不在采集面的名字会打 WARN，旧键「采集」「glob」
+出现即 WARN（已废弃）。
 判据：每条 exit 0 且自报「全过」才算过——结构化结果按自报形状分派，认三种形状：
 {"pass":true…}（布尔型：pass===true 且 rc==0 才算过）、{"pass":N,"total":M}（pass==total 且 >0）、
 {"pass":N,"fail":M,"fails":[…]}（M==0 且 N>0，fails 非空按红）；三种都不是就只能读文本，
@@ -8,18 +14,23 @@
   --ci   stdout 只输出一个机器可读 JSON（ok/total/passed/failed/skipped/duration_ms/cases），
          有 failed 时退出码非 0；不打印表格与明细，便于下游节点直接消费。
   --list 只列出会跑的用例文件名（每行一个，stdout 无别的内容），不跑任何用例，退出码 0。
+         列的就是采集面本身（含被跳过表点名的文件——它们跑的时候出一行 SKIP，名字仍在采集面）。
          与 `--ci` 同给时 `--list` 优先：只列名字、不跑、不输出 JSON。`--only` 0 匹配时
          一律 rc=2（`--list` 下同样，stdout 打 `no case matched`）。
   --only <正则>（可写作 --only=<正则>）
          按**用例文件名**筛（忽略大小写，逗号或 `|` 分隔多个 = 或），在拉起子进程之前筛，
          不在跑完之后过滤；只筛用例时不跑末行的「_验文档」对账，故 --ci 的 total 等于筛选条数。
          「_验文档（flag/证据/版本对账）」也可被点名：正则命中 `_验文档` 时只跑这一行对账
-         （它不在 `_测试_*2026*.py` 里，所以此时 files 为空属正常）。
+         （它名字里没有「测试」，不在采集面里，所以此时 files 为空属正常）。
          用例与对账都没匹配到、打印 `no case matched` 并退出码 2。
 """
-import os, re, subprocess, sys, json, glob, time
+import os, re, subprocess, sys, json, time
+
+import 子进程_无窗 as 子进程      # 测试侧统一子进程助手：起进程一律不带控制台窗口
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+# 2026-12-12（repair-b1 R2）：清单只当**跳过备注表**，不决定准入；准入 = discover_test_files()。
+MANIFEST = os.path.join(HERE, "测试清单.json")
 SKIP_HINTS = ("找不到窗口", "没有标题包含", "测试页", "远端变化")
 # 2026-12-08（fix-7）：末行文档对账在表格/--ci 里的名字；--only 也可点名它。
 DOC_ROW_NAME = "_验文档（flag/证据/版本对账）"
@@ -142,14 +153,33 @@ def _case_ran(j):
     return (v + failn) > 0
 
 
-def run_one(path):
+# 2026-12-12（repair-b1 C4）：补登套件的调用参数。`测试_闸门结构.py` 默认 --mode all，其中
+# --mode run 那段会 import 脊髓统、开 tkinter 靶窗抢焦点（等于自己动键鼠），回归批量跑不能这么来；
+# 静态档才是「结构不可绕过」那套断言。
+CASE_ARGS = {"测试_闸门结构.py": ["--mode", "static"]}
+
+
+def run_one(path, args=None):
+    # 2026-12-12（fix-batch1 C3）：一个用例一个子进程，全部走 子进程_无窗 —— 从无控制台的宿主
+    # 拉起时不再逐个闪黑框；孙进程继承隐藏控制台，整棵树都不弹窗。
     try:
-        p = subprocess.run([sys.executable, path], cwd=HERE, capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=600)
+        p = 子进程.跑([sys.executable, path] + list(args or []), cwd=HERE)
     except subprocess.TimeoutExpired:
         return "FAIL", None, None, "超时 600s", ""
     out = (p.stdout or "") + (p.stderr or "")
     j = parse_json(out)
+    # 2026-12-12（fix-batch1 C2）：采集面收进 `契约测试.py` 之后，它的自报形状是
+    # {"ok":true,"passed":45,"failed_n":0,…}（没有 pass/total）。主分派只认 "pass" 键，
+    # 它会掉到文本分支被判红——「收进来却永远红」等于没收。这里单独认 ok 形状，底线不放宽：
+    # ok 为真、failed_n==0、passed>0、rc==0 四者同时成立才 PASS。
+    if (isinstance(j, dict) and "pass" not in j and isinstance(j.get("ok"), bool)
+            and isinstance(j.get("passed"), int) and not isinstance(j.get("passed"), bool)
+            and isinstance(j.get("failed_n"), int)):
+        _pn, _fn = int(j["passed"]), int(j["failed_n"])
+        if j["ok"] is True and _fn == 0 and _pn > 0 and p.returncode == 0:
+            return "PASS", _pn, _pn, "自报 ok=true，passed=%d，failed_n=0" % _pn, out
+        return "FAIL", _pn, _pn + _fn, ("自报 ok=%r，passed=%d，failed_n=%d，rc=%d"
+                                        % (j["ok"], _pn, _fn, p.returncode))[:200], out
     # 2026-12-08（fix-7）：判据认脚本**自报的计数**，两种计数形状都算结构化结果：
     #   ① {"pass":N,"total":M}                     —— 老形状
     #   ② {"pass":N,"fail":M,"fails":[...]}        —— _测试_任务不变量 / _测试_log不打断 的形状
@@ -309,6 +339,51 @@ def compile_only(raw):
         return None, "--only 正则不合法：%s" % e
 
 
+def load_skip_table():
+    """读 测试清单.json 的「跳过」映射：文件名 → 跳过理由。
+
+    2026-12-12（repair-b1 R2，指挥者裁定）：清单**不再决定准入**，只允许给已采集的文件写
+    跳过理由。返回 (跳过字典, 备注字典, 错误)；文件缺 / 坏 JSON / 「跳过」不是对象都算错，
+    由调用方打 WARN 后**全部照跑**（不静默少跑，也不静默全跳）。
+    """
+    empty = ({}, {})
+    try:
+        with open(MANIFEST, encoding="utf-8") as f:
+            doc = json.load(f)
+    except OSError as e:
+        return empty[0], empty[1], "读不到 测试清单.json：%s" % e
+    except ValueError as e:
+        return empty[0], empty[1], "测试清单.json 不是合法 JSON：%s" % e
+    if not isinstance(doc, dict):
+        return empty[0], empty[1], "测试清单.json 顶层不是对象"
+    skips = doc.get("跳过") or {}
+    notes = doc.get("备注") or {}
+    if not isinstance(skips, dict):
+        return empty[0], empty[1], "测试清单.json 的「跳过」不是对象（文件名 → 理由）"
+    if not isinstance(notes, dict):
+        return empty[0], empty[1], "测试清单.json 的「备注」不是对象（文件名 → 备注）"
+    return ({str(k): str(v) for k, v in skips.items()},
+            {str(k): str(v) for k, v in notes.items()}, None)
+
+
+def discover_test_files():
+    """采集的**唯一来源**：目录内文件名含「测试」且有 .py 后缀的文件（排序返回）。
+
+    2026-12-12（repair-b1 R2）：以前这里是「发现存在但没进采集的套件」，准入另由 glob +
+    清单「采集」数组决定——新写的 `测试_弹窗判据.py` / `测试_落盘.py` 只能被打成 WARN。
+    现在它就是采集面本身：加一个 测试_xxx.py 进目录即进采集，不需要改 回归.py、不需要登记。
+    """
+    out = []
+    try:
+        names = os.listdir(HERE)
+    except OSError:
+        return out
+    for fn in names:
+        if fn.endswith(".py") and "测试" in fn and os.path.isfile(os.path.join(HERE, fn)):
+            out.append(fn)
+    return sorted(out)
+
+
 def main():
     ci = "--ci" in sys.argv
     verbose = ("--verbose" in sys.argv) and not ci
@@ -322,18 +397,37 @@ def main():
     if err:
         sys.stderr.write(err + "\n")
         return 2
-    all_files = sorted(glob.glob(os.path.join(HERE, "_测试_*2026*.py")))
-    # 2026-12-11（act-2 复审 m5 fix-2）：`测试_元素库原子写.py` 名字不带 `_测试_…2026`，一直没被
-    # 这个入口收进来（复审实测「全套跑完也没见过它」）。它是元素库写入口的验收件，必须常跑——
-    # 这里显式登记，不靠文件名约定。存在才加，避免别的机器上无此文件时 --list 多一行幽灵。
-    # 2026-12-11（review-2 m2，节点 ce08bb6d）：`测试_假红判据.py` 同样不带 2026 后缀，
-    # glob 收不到——守护测试进不了日常回归等于没写，一并登记。
-    # 2026-12-12（review-2，节点 f91ef855）：`测试_OCR定位.py` 也不带 2026 后缀，
-    # 而 spec 判据 1/3/4/5 全靠它跑真机——必须能被 `--only "OCR定位"` 点名。
-    for _name in ("测试_元素库原子写.py", "测试_假红判据.py", "测试_OCR定位.py"):
-        _extra = os.path.join(HERE, _name)
-        if os.path.exists(_extra) and _extra not in all_files:
-            all_files = sorted(all_files + [_extra])
+    warnings = []
+
+    def _warn(msg):
+        warnings.append(msg)
+        sys.stderr.write("WARN " + msg + "\n")
+
+    # 2026-12-12（repair-b1 R2，指挥者裁定）：采集只有一条路——文件名含「测试」的 .py 全部进。
+    # 以前这里是 glob（_测试_*2026*）+ 清单「采集」数组两路拼，新写的套件只能被打成 WARN；
+    # 现在 测试清单.json 只提供跳过理由，谁都不许再拿它当准入表。
+    _collected_names = discover_test_files()
+    all_files = [os.path.join(HERE, n) for n in _collected_names]
+    _skips, _notes, _sk_err = load_skip_table()
+    if _sk_err:
+        _warn("跳过表不可用（%s），本次全部照跑" % _sk_err)
+    _collected_set = set(_collected_names)
+    for _name in sorted(_skips):
+        if _name not in _collected_set:
+            _warn("跳过表里的 %s 不在采集面（不是含『测试』的 .py），这条理由无效" % _name)
+    for _name in sorted(_notes):
+        if _name not in _collected_set:
+            _warn("备注里的 %s 不在采集面，这条备注不会出现在读数里" % _name)
+    # 旧键「采集」「glob」已废弃：还留着就是「换了个地方决定准入」，必须出声而不是静默生效。
+    try:
+        with open(MANIFEST, encoding="utf-8") as _mf:
+            _mf_doc = json.load(_mf)
+        for _dead in ("采集", "glob"):
+            if isinstance(_mf_doc, dict) and _dead in _mf_doc:
+                _warn("测试清单.json 里的「%s」已废弃（准入 = 文件名含『测试』的 .py，"
+                      "清单只写跳过理由），本次忽略该键" % _dead)
+    except (OSError, ValueError):
+        pass
     # 2026-12-08（节点 d5894fb0）：筛选在拉起子进程之前做，不在跑完之后过滤。
     files = [f for f in all_files if rx.search(os.path.basename(f))] if rx is not None else all_files
     # 2026-12-08（fix-7）：末行对账 `_验文档_20261128.py` 不是 `_测试_*` 文件，但它是
@@ -363,25 +457,21 @@ def main():
     for f in files:
         name = os.path.basename(f)
         _t_one = time.perf_counter()
-        if "_测试_core" in name:
-            add_row(name, "SKIP", None, None, "基准脚本，不计回归")
+        # 跳过理由只来自 测试清单.json 的「跳过」表（原写死在这里的两条老口径已搬进清单）：
+        # 理由原样进 note / --ci.reason，表格里是一行可见的 SKIP —— 不是从采集面里消失。
+        _skip_reason = _skips.get(name)
+        if _skip_reason:
+            add_row(name, "SKIP", None, None, _skip_reason)
             ms_by_name[name] = 0
             continue
-        if "_测试_网页换算" in name:
-            # 2026-11-28.54：这条要一个活着的 Edge 测试页（9333）与未最小化的窗口；
-            # 环境不备时跑它会 FAIL——改成 SKIP，需要时手动跑。
-            add_row(name, "SKIP", None, None, "需要活的 Edge 测试页，手动跑")
-            ms_by_name[name] = 0
-            continue
-        status, passed, total, note, out = run_one(f)
+        status, passed, total, note, out = run_one(f, CASE_ARGS.get(name))
         ms_by_name[name] = int(round((time.perf_counter() - _t_one) * 1000))
         add_row(name, status, passed, total, note, out)
         if status == "FAIL":
             bad += 1
     if os.path.exists(doc) and (rx is None or doc_selected):
         _t_doc = time.perf_counter()
-        p = subprocess.run([sys.executable, doc], cwd=HERE, capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=300)
+        p = 子进程.跑([sys.executable, doc], cwd=HERE, timeout=300)
         j = parse_json((p.stdout or "") + (p.stderr or "")) or {}
         okd = bool(j.get("ok"))
         note = "refs %s / flags %s" % (j.get("report_refs"), j.get("flags_total"))
@@ -428,6 +518,7 @@ def main():
             cases.append(item)
         print(json.dumps({"ok": bad == 0, "total": len(rows), "passed": npass,
                           "failed": bad, "skipped": nskip, "duration_ms": duration_ms,
+                          "warn_n": len(warnings), "warnings": warnings,
                           "cases": cases}, ensure_ascii=False))
         return 0 if bad == 0 else 1
 
