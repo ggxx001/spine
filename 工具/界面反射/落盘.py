@@ -1,0 +1,321 @@
+# -*- coding: utf-8 -*-
+r"""落盘.py —— jsonl 追加写与 seq 续接的唯一实现。
+
+背景（2026-12-12，节点 events-two-seq-jsonl-writers）：两份序列化写者各写一套 ——
+
+  事件流.py   `_put` / `_tail_last_seq` / `_spill`  反读 1MB、每行 fsync、sidecar `.lock` 跨进程串行
+  窗口事件.py `_record` / `_resume_seq`             反读 8KB、不 fsync、8MB 自轮转（保留 2 份）
+
+两边的差异都是业务口径，统一时用实参表达（谁 fsync、谁轮转、反读多大尾巴）；
+落盘语义由本模块保证，改这里之前先想清楚它同时服务两个数据文件：
+
+- 同一 path 并发追加不丢行、不撕行（跨进程 msvcrt 字节锁，按线程可重入）
+- seq 单调不重复（锁内续号；文件变短/被轮转就重算）
+- 轮转后 seq 仍接上（盘上文件空了就看 .1 的尾巴）
+- 坏行（带 seq_bad / mut 标记）不参与取 max —— 那是变异档自己写下的样本，不是真动作
+
+不要在这里做业务判断：调用方拿到的 seq 是它自己那一行的号，含义归调用方。
+"""
+import json
+import os
+import threading
+import time
+
+# 抢锁最多等多久（秒）：到点还没拿到就放弃这一行（返回 seq=None），绝不无锁落盘。
+_LOCK_WAIT = 60.0
+# seq 捷径缓存：只在「真持有 .lock」的临界区里读写，所以多线程/多进程共用这一份也安全。
+_CACHE = {"path": None, "seq": 0, "size": -1}
+# 每线程一把：depth 记账 + 抢到的锁句柄（同线程重入，嵌套写共用一道锁）。
+_TLS = threading.local()
+DEFAULT_SKIP_KINDS = ("seq_bad", "mut")
+
+
+def _st():
+    st = getattr(_TLS, "st", None)
+    if st is None:
+        st = {"depth": 0, "f": None}
+        _TLS.st = st
+    return st
+
+
+def lock_file(path, timeout=_LOCK_WAIT):
+    """抢单文件锁（同**线程**可重入）。返回 True=拿到，False=没拿到。
+
+    拿到锁才许写：没锁却落盘，两个写者就会拿到同一个 seq。
+    """
+    st = _st()
+    if st["depth"] > 0:
+        st["depth"] += 1
+        return True
+    try:
+        import msvcrt
+    except Exception:
+        return False
+    try:
+        f = open(path, "a+b")
+    except Exception:
+        return False
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            # 别人正持有：让出 CPU 再来，不要睡 1 秒（一行 fsync 只要毫秒级）
+            if time.monotonic() >= deadline:
+                try:
+                    f.close()
+                except Exception:
+                    pass
+                return False
+            time.sleep(0.002)
+            continue
+        except Exception:
+            try:
+                f.close()
+            except Exception:
+                pass
+            return False
+        st["depth"] = 1
+        st["f"] = f
+        return True
+
+
+def unlock_file():
+    st = _st()
+    if st["depth"] <= 0:
+        return
+    st["depth"] -= 1
+    if st["depth"] > 0:
+        return
+    f = st["f"]
+    st["f"] = None
+    if f is None:
+        return
+    try:
+        import msvcrt
+        f.seek(0)
+        msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+    except Exception:
+        pass
+    try:
+        f.close()
+    except Exception:
+        pass
+
+
+def size_of(path):
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return 0
+
+
+def _num(v):
+    try:
+        if isinstance(v, bool):
+            return None
+        return int(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def tail_seq(f, size, tail_bytes=1048576, skip_kinds=DEFAULT_SKIP_KINDS):
+    """从文件对象末尾反读，找最后一条能解析、带 int seq、且不是坏行的行。
+
+    不假设「最后一行一定是好的」：写一半被杀会留半行，跳过继续往前找。
+    """
+    if size <= 0:
+        return 0
+    try:
+        f.seek(max(0, size - int(tail_bytes)))
+        tail = f.read()
+    except Exception:
+        return 0
+    for raw in reversed(tail.split(b"\n")):
+        s = raw.strip()
+        if not s:
+            continue
+        try:
+            d = json.loads(s.decode("utf-8", "replace"))
+        except Exception:
+            continue
+        if not isinstance(d, dict):
+            continue
+        if any(d.get(k) for k in (skip_kinds or ())):
+            continue
+        v = _num(d.get("seq"))
+        if v is not None:
+            return v
+    return 0
+
+
+def next_seq(path, tail_bytes=65536, skip_kinds=DEFAULT_SKIP_KINDS, rotated=True):
+    """盘上最后一条真实 seq（没有就是 0）。
+
+    rotated=True 时：主文件空了/不存在就去看轮转出来的 .1 —— 轮转刚发生那一刻，
+    主文件是空的，只读主文件会让 seq 从 1 重来（那正是窗口事件.py 原来要 max 两份的原因）。
+    """
+    n = 0
+    size = size_of(path)
+    if size > 0:
+        try:
+            with open(path, "rb") as rf:
+                n = tail_seq(rf, size, tail_bytes, skip_kinds)
+        except Exception:
+            n = 0
+    if (n or 0) <= 0 and rotated:
+        n = next_seq(path + ".1", tail_bytes, skip_kinds, rotated=False)
+    return int(n or 0)
+
+
+def rotate(path, keep=2):
+    """path → path.1 → path.2 …，最多保留 keep 份历史（keep=2 就是 .1/.2 各一份）。"""
+    if keep < 1:
+        return False
+    ok = True
+    try:
+        top = "%s.%d" % (path, keep)
+        if os.path.exists(top):
+            os.unlink(top)
+    except Exception:
+        ok = False
+    for i in range(keep - 1, 0, -1):
+        s, d = "%s.%d" % (path, i), "%s.%d" % (path, i + 1)
+        try:
+            if os.path.exists(s):
+                os.replace(s, d)
+        except Exception:
+            ok = False
+    try:
+        if os.path.exists(path):
+            os.replace(path, path + ".1")
+    except Exception:
+        ok = False
+    return ok
+
+
+def open_append(path):
+    """追加写句柄（无缓冲）；开不出来返回 None。"""
+    try:
+        d = os.path.dirname(os.path.abspath(path))
+        if d:
+            os.makedirs(d, exist_ok=True)
+    except Exception:
+        pass
+    try:
+        return open(path, "ab", buffering=0)
+    except Exception:
+        return None
+
+
+def _write_bytes(path, data, fsync=False, handle=None):
+    """追加写一段字节。handle 是加速用的常开句柄，不给就每次开/关（和旧 _spill 一样）。"""
+    f = handle
+    if f is not None and not getattr(f, "closed", False):
+        try:
+            f.write(data)
+            if fsync:
+                try:
+                    f.flush()
+                    os.fsync(f.fileno())
+                except Exception:
+                    pass
+            return True
+        except Exception:
+            return False
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0), 0o644)
+    except Exception:
+        return False
+    try:
+        os.write(fd, data)
+        if fsync:
+            try:
+                os.fsync(fd)
+            except Exception:
+                pass
+    except Exception:
+        return False
+    finally:
+        try:
+            os.close(fd)
+        except Exception:
+            pass
+    return True
+
+
+def _next_seq_locked(path, tail_bytes, skip_kinds):
+    """锁内续号：缓存命中就不反读；文件变短/被换/换了路径就重算（并走 .1 兜底）。"""
+    size0 = size_of(path)
+    same = _CACHE.get("path") == path
+    if not same or _CACHE.get("size") != size0 or size0 <= 0:
+        last = 0
+        if size0 > 0:
+            try:
+                with open(path, "rb") as rf:
+                    last = tail_seq(rf, size0, tail_bytes, skip_kinds)
+            except Exception:
+                last = 0
+        if (last or 0) <= 0:
+            last = next_seq(path, tail_bytes, skip_kinds)   # 轮转后主文件空 → 接 .1
+        prev = int(_CACHE.get("seq") or 0) if same else 0
+        _CACHE.update({"path": path, "seq": max(int(last or 0), prev), "size": size0})
+    return int(_CACHE.get("seq") or 0)
+
+
+def append_jsonl(path, rec, fsync=False, rotate_bytes=None, seq=None,
+                 tail_bytes=65536, skip_kinds=DEFAULT_SKIP_KINDS,
+                 lock=True, write=True, handle=None, keep=2):
+    """追加一条 jsonl 记录，返回 {"seq", "bytes", "rotated", "handle"}。
+
+    seq=None        按盘上最后一条真实 seq +1（跳过 skip_kinds 标记的坏行）
+    seq=<int>       用调用方给的号（窗口事件.py 的 STATE["total"] 自己续号）
+    fsync           写后落盘（事件流.py 要；窗口事件.py 不要 —— 8MB 轮转扛得住丢尾巴）
+    rotate_bytes    写这一行会超就先把 path 轮转成 .1（保留 keep 份）；不给就是不轮转
+    write=False     只算号不落盘（事件流.py 的 noflush 变异档靠它，落盘语义不受影响）
+    handle          常开追加句柄（加速）；返回的 handle 要回填给下一次调用，轮转后会换新
+    """
+    res = {"seq": None, "bytes": size_of(path), "rotated": False, "handle": handle}
+    try:
+        d = os.path.dirname(os.path.abspath(path))
+        if d:
+            os.makedirs(d, exist_ok=True)
+    except Exception:
+        pass
+    if lock and not lock_file(path + ".lock"):
+        # 抢不到锁就不写：少一行可以补，两个写者拿同一个 seq 会永久吃掉增量读的游标。
+        return res
+    try:
+        if seq is None:
+            seq = _next_seq_locked(path, tail_bytes, skip_kinds) + 1
+        out = dict(rec)
+        out["seq"] = int(seq)
+        line = (json.dumps(out, ensure_ascii=False) + "\n").encode("utf-8")
+        if write:
+            cur = size_of(path)
+            if rotate_bytes and cur > 0 and (cur + len(line)) > int(rotate_bytes):
+                if res["handle"] is not None:
+                    try:
+                        res["handle"].close()
+                    except Exception:
+                        pass
+                rotate(path, keep)
+                res["rotated"] = True
+                res["handle"] = open_append(path)
+                cur = 0
+            if not _write_bytes(path, line, fsync, res["handle"]):
+                res["seq"] = None
+                _CACHE.update({"path": path, "seq": int(seq), "size": -1})
+                return res
+            res["bytes"] = size_of(path)
+            # 只有真落了盘才记账：write=False 只算号不占号（否则下一行会凭空跳一号）。
+            _CACHE.update({"path": path, "seq": int(seq), "size": size_of(path)})
+        res["seq"] = int(seq)
+        return res
+    except Exception:
+        res["seq"] = None
+        return res
+    finally:
+        if lock:
+            unlock_file()
