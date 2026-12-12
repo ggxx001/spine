@@ -14,7 +14,7 @@
     <text x="60" y="84" font-size="15" fill="#6F7F8E">每一步都能停、都能查；回执不是结论，是证据</text>
 
     <!-- 五张卡 -->
-    <g transform="translate(60 120)">
+    <g transform="translate(34 120)">
       <!-- 1 -->
       <rect x="0" y="0" width="230" height="150" rx="12" fill="#0F1720" stroke="#243642"/>
       <text x="22" y="36" font-size="13" fill="#5E7383" font-family="JetBrains Mono, Consolas, monospace">01</text>

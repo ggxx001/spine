@@ -1,85 +1,93 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1600" height="440" viewBox="0 0 1600 440" role="img" aria-label="脊髓 Spine — 给 AI 一双能读结构的手">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#080B10"/>
-      <stop offset="0.55" stop-color="#0C1119"/>
-      <stop offset="1" stop-color="#0A1418"/>
+      <stop offset="0" stop-color="#07090D"/>
+      <stop offset="0.5" stop-color="#0B1016"/>
+      <stop offset="1" stop-color="#081216"/>
     </linearGradient>
     <linearGradient id="spine" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#7CFFCB"/>
-      <stop offset="1" stop-color="#2E9E8F"/>
+      <stop offset="0" stop-color="#7CFFCB" stop-opacity="0.15"/>
+      <stop offset="0.5" stop-color="#7CFFCB" stop-opacity="0.8"/>
+      <stop offset="1" stop-color="#2E9E8F" stop-opacity="0.15"/>
     </linearGradient>
     <linearGradient id="card" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#111A22"/>
-      <stop offset="1" stop-color="#0D141B"/>
+      <stop offset="0" stop-color="#101A22"/>
+      <stop offset="1" stop-color="#0B1218"/>
     </linearGradient>
-    <filter id="glow" x="-50%" y="-50%" width="200%" height="200%">
-      <feGaussianBlur stdDeviation="9" result="b"/>
+    <filter id="glow" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="7" result="b"/>
       <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
     </filter>
-    <filter id="soft" x="-30%" y="-30%" width="160%" height="160%">
-      <feGaussianBlur stdDeviation="26"/>
+    <filter id="soft" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="30"/>
     </filter>
   </defs>
 
   <rect width="1600" height="440" fill="url(#bg)"/>
-  <circle cx="1310" cy="80" r="260" fill="#7CFFCB" opacity="0.045" filter="url(#soft)"/>
-  <circle cx="1520" cy="420" r="200" fill="#FFC46B" opacity="0.035" filter="url(#soft)"/>
+  <circle cx="1180" cy="60" r="300" fill="#7CFFCB" opacity="0.05" filter="url(#soft)"/>
+  <circle cx="1560" cy="440" r="220" fill="#FFC46B" opacity="0.04" filter="url(#soft)"/>
 
   <!-- 左：标题 -->
   <g font-family="Segoe UI, Noto Sans SC, Microsoft YaHei, sans-serif">
-    <text x="88" y="150" font-size="104" font-weight="700" fill="#EDF3F8" letter-spacing="6">脊髓</text>
-    <text x="330" y="150" font-size="42" font-weight="300" fill="#7CFFCB" letter-spacing="12">SPINE</text>
+    <text x="92" y="152" font-size="100" font-weight="700" fill="#EDF3F8" letter-spacing="8">脊髓</text>
+    <text x="316" y="150" font-size="40" font-weight="200" fill="#7CFFCB" letter-spacing="14">SPINE</text>
 
-    <text x="90" y="205" font-size="27" font-weight="400" fill="#C6D2DE">给 AI 一双能读结构的手</text>
-    <text x="90" y="243" font-size="19" fill="#7E8C9C">结构优先 · 可验证回执 · 人一动就让开</text>
+    <text x="94" y="206" font-size="27" font-weight="400" fill="#C6D2DE">给 AI 一双能读结构的手</text>
+    <text x="94" y="242" font-size="18" fill="#7A8898">结构优先 · 可验证回执 · 人一动就让开</text>
 
-    <!-- chips -->
-    <g font-size="17">
-      <rect x="90" y="285" width="132" height="42" rx="21" fill="#12202A" stroke="#2A4A55"/>
-      <text x="156" y="312" fill="#7CFFCB" text-anchor="middle">43 个动词</text>
+    <g font-size="16">
+      <rect x="94" y="286" width="128" height="40" rx="20" fill="#0F1E26" stroke="#2A4A55"/>
+      <text x="158" y="312" fill="#7CFFCB" text-anchor="middle">52 个动词</text>
 
-      <rect x="238" y="285" width="152" height="42" rx="21" fill="#12202A" stroke="#2A4A55"/>
-      <text x="314" y="312" fill="#7CFFCB" text-anchor="middle">三态回执</text>
+      <rect x="238" y="286" width="140" height="40" rx="20" fill="#0F1E26" stroke="#2A4A55"/>
+      <text x="308" y="312" fill="#7CFFCB" text-anchor="middle">三态回执</text>
 
-      <rect x="406" y="285" width="152" height="42" rx="21" fill="#12202A" stroke="#2A4A55"/>
-      <text x="482" y="312" fill="#7CFFCB" text-anchor="middle">三层刹车</text>
+      <rect x="394" y="286" width="140" height="40" rx="20" fill="#0F1E26" stroke="#2A4A55"/>
+      <text x="464" y="312" fill="#7CFFCB" text-anchor="middle">三层刹车</text>
 
-      <rect x="574" y="285" width="178" height="42" rx="21" fill="#12202A" stroke="#2A4A55"/>
-      <text x="663" y="312" fill="#7CFFCB" text-anchor="middle">Windows 原生</text>
+      <rect x="550" y="286" width="164" height="40" rx="20" fill="#0F1E26" stroke="#2A4A55"/>
+      <text x="632" y="312" fill="#7CFFCB" text-anchor="middle">Windows 原生</text>
     </g>
   </g>
 
   <!-- 右：脊椎节段 -->
-  <g transform="translate(1120 0)">
-    <line x1="70" y1="40" x2="70" y2="400" stroke="url(#spine)" stroke-width="2" opacity="0.35"/>
+  <g transform="translate(1064 0)">
+    <line x1="44" y1="52" x2="44" y2="398" stroke="url(#spine)" stroke-width="2"/>
+    <!-- 神经末梢 -->
+    <path d="M44 90 C90 90, 96 120, 118 128" stroke="#7CFFCB" stroke-width="1.2" fill="none" opacity="0.45"/>
+    <path d="M44 190 C96 190, 104 172, 120 166" stroke="#7CFFCB" stroke-width="1.2" fill="none" opacity="0.45"/>
+    <path d="M44 290 C92 290, 100 300, 120 306" stroke="#7CFFCB" stroke-width="1.2" fill="none" opacity="0.35"/>
     <g filter="url(#glow)">
-      <rect x="40" y="66"  width="60" height="30" rx="8" fill="#0F1E22" stroke="#7CFFCB" stroke-width="1.6" opacity="0.85"/>
-      <rect x="34" y="118" width="72" height="30" rx="8" fill="#0F1E22" stroke="#7CFFCB" stroke-width="1.6" opacity="0.95"/>
-      <rect x="40" y="170" width="60" height="30" rx="8" fill="#102226" stroke="#7CFFCB" stroke-width="2"/>
-      <rect x="28" y="222" width="84" height="30" rx="8" fill="#7CFFCB" stroke="#7CFFCB" stroke-width="2"/>
-      <rect x="40" y="274" width="60" height="30" rx="8" fill="#0F1E22" stroke="#7CFFCB" stroke-width="1.6" opacity="0.85"/>
-      <rect x="34" y="326" width="72" height="30" rx="8" fill="#0F1E22" stroke="#7CFFCB" stroke-width="1.6" opacity="0.6"/>
+      <rect x="24" y="70"  width="40" height="28" rx="7"  fill="#0D1A1E" stroke="#7CFFCB" stroke-width="1.4" opacity="0.55"/>
+      <rect x="18" y="120" width="52" height="28" rx="7"  fill="#0D1A1E" stroke="#7CFFCB" stroke-width="1.4" opacity="0.75"/>
+      <rect x="24" y="170" width="40" height="28" rx="7"  fill="#0D1A1E" stroke="#7CFFCB" stroke-width="1.6" opacity="0.9"/>
+      <rect x="12" y="220" width="64" height="28" rx="7"  fill="#7CFFCB" stroke="#7CFFCB" stroke-width="2"/>
+      <rect x="24" y="270" width="40" height="28" rx="7"  fill="#0D1A1E" stroke="#7CFFCB" stroke-width="1.6" opacity="0.85"/>
+      <rect x="18" y="320" width="52" height="28" rx="7"  fill="#0D1A1E" stroke="#7CFFCB" stroke-width="1.4" opacity="0.6"/>
+      <rect x="26" y="370" width="36" height="24" rx="6"  fill="#0D1A1E" stroke="#7CFFCB" stroke-width="1.2" opacity="0.35"/>
     </g>
-    <circle cx="70" cy="237" r="5" fill="#080B10" stroke="#7CFFCB" stroke-width="2"/>
+    <circle cx="44" cy="234" r="4" fill="#04070A"/>
   </g>
 
-  <!-- 右：目标框 + 回执卡 -->
-  <g transform="translate(1240 60)" font-family="JetBrains Mono, Consolas, monospace">
-    <rect x="0" y="0" width="300" height="190" rx="10" fill="none" stroke="#FFC46B" stroke-width="2" stroke-dasharray="8 6" opacity="0.9"/>
-    <text x="12" y="-12" font-size="14" fill="#FFC46B" font-family="Segoe UI, Microsoft YaHei, sans-serif">目标控件 · rect [527,622,144,80]</text>
-    <circle cx="150" cy="95" r="6" fill="#FFC46B"/>
-    <circle cx="150" cy="95" r="16" fill="none" stroke="#FFC46B" stroke-width="1.5" opacity="0.5"/>
+  <!-- 右：目标框 -->
+  <g transform="translate(1240 44)" font-family="JetBrains Mono, Consolas, monospace">
+    <rect x="0" y="0" width="316" height="164" rx="10" fill="none" stroke="#FFC46B" stroke-width="1.8" stroke-dasharray="7 6" opacity="0.85"/>
+    <text x="4" y="-10" font-size="13" fill="#FFC46B" font-family="Segoe UI, Microsoft YaHei, sans-serif">目标控件 · rect [527,622,144,80]</text>
+    <circle cx="158" cy="82" r="5" fill="#FFC46B"/>
+    <circle cx="158" cy="82" r="15" fill="none" stroke="#FFC46B" stroke-width="1.2" opacity="0.55"/>
+    <line x1="0" y1="82" x2="316" y2="82" stroke="#FFC46B" stroke-width="0.6" opacity="0.18"/>
+    <line x1="158" y1="0" x2="158" y2="164" stroke="#FFC46B" stroke-width="0.6" opacity="0.18"/>
+  </g>
 
-    <g transform="translate(36 150)">
-      <rect x="0" y="0" width="400" height="196" rx="12" fill="url(#card)" stroke="#233642"/>
-      <text x="20" y="34" font-size="15" fill="#5E7383">{"ok": true, "verb": "click",</text>
-      <text x="20" y="62" font-size="15" fill="#5E7383">  "layer": "L1w",</text>
-      <text x="20" y="90" font-size="15" fill="#7CFFCB">  "why": "CDP DOM 精确命中",</text>
-      <text x="20" y="118" font-size="15" fill="#5E7383">  "contract": "spine-receipt/1",</text>
-      <text x="20" y="146" font-size="15" fill="#8A97A6">  "ms": 213}</text>
-      <rect x="20" y="162" width="62" height="20" rx="10" fill="#0E2A22"/>
-      <text x="51" y="177" font-size="12" fill="#7CFFCB" text-anchor="middle">回执</text>
-    </g>
+  <!-- 右：回执卡 -->
+  <g transform="translate(1196 244)" font-family="JetBrains Mono, Consolas, monospace">
+    <rect x="0" y="0" width="368" height="156" rx="12" fill="url(#card)" stroke="#22333E"/>
+    <text x="18" y="30" font-size="13.5" fill="#7E8C9A">{<tspan fill="#7CFFCB">"ok"</tspan>: <tspan fill="#FFC46B">true</tspan>, <tspan fill="#7CFFCB">"verb"</tspan>: <tspan fill="#C6D2DE">"click"</tspan>,</text>
+    <text x="18" y="55" font-size="13.5" fill="#7E8C9A">  <tspan fill="#7CFFCB">"layer"</tspan>: <tspan fill="#C6D2DE">"L1w"</tspan>,</text>
+    <text x="18" y="80" font-size="13.5" fill="#7E8C9A">  <tspan fill="#7CFFCB">"why"</tspan>: <tspan fill="#C6D2DE">"CDP DOM 精确命中"</tspan>,</text>
+    <text x="18" y="105" font-size="13.5" fill="#7E8C9A">  <tspan fill="#7CFFCB">"contract"</tspan>: <tspan fill="#C6D2DE">"spine-receipt/1"</tspan>,</text>
+    <text x="18" y="130" font-size="13.5" fill="#7E8C9A">  <tspan fill="#7CFFCB">"ms"</tspan>: <tspan fill="#FFC46B">213</tspan> }</text>
+    <rect x="296" y="112" width="54" height="24" rx="12" fill="#0E2A22" stroke="#2E9E8F"/>
+    <text x="323" y="129" font-size="11" fill="#7CFFCB" text-anchor="middle">回执</text>
   </g>
 </svg>
