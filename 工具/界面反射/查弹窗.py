@@ -25,6 +25,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 WL = os.path.join(HERE, "弹窗白名单.json")
 DEFAULT_ALLOW = ["另存为", "打开", "选择文件", "Save As", "Open"]
 
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+import 弹窗判据  # noqa: E402  （弹窗判据的唯一口径：见 弹窗判据.py）
+
 
 def load_allow():
     try:
@@ -101,31 +105,20 @@ def input_desktop_name():
 
 
 def dialogs():
+    """可见的标准对话框（#32770）。
+
+    2026-12-12（节点 events-dialog-judgement-four-copies）：枚举口径搬到 弹窗判据.visible_popups，
+    本处差异用实参表达 —— 只认 #32770、不要空标题过滤、屏内用粗判（-2000 slack）。
+    输出形状保持原样（只有 hwnd/cls/title/rect 四个键）：CLI 的 JSON 是别人的输入，不许变。
+    """
     out = []
-    EP = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
-
-    def cb(h, l):
-        if not u.IsWindowVisible(h):
-            return True
-        cls = ctypes.create_unicode_buffer(64)
-        u.GetClassNameW(h, cls, 64)
-        n = u.GetWindowTextLengthW(h)
-        title = ""
-        if n:
-            b = ctypes.create_unicode_buffer(n + 1)
-            u.GetWindowTextW(h, b, n + 1)
-            title = b.value
-        if cls.value == "#32770":
-            l, t, r, b = rect_of(h)
-            # 排除跑到屏幕外的哨兵/隐藏辅助窗口（同花顺的 hexin_UserEnum 矩形是几百万级坐标）
-            vx, vy = u.GetSystemMetrics(76), u.GetSystemMetrics(77)
-            vw, vh = u.GetSystemMetrics(78), u.GetSystemMetrics(79)
-            if r <= l or b <= t or l > vx + vw or t > vy + vh or r < vx - 2000 or b < vy - 2000:
-                return True
-            out.append({"hwnd": int(h), "cls": cls.value, "title": title, "rect": [l, t, r, b]})
-        return True
-
-    u.EnumWindows(EP(cb), 0)
+    try:
+        for d in 弹窗判据.visible_popups(classes=(弹窗判据.POPUP_CLASS,),
+                                     drop_offscreen=True,
+                                     onscreen=弹窗判据.onscreen_gross):
+            out.append({"hwnd": d["hwnd"], "cls": d["cls"], "title": d["title"], "rect": d["rect"]})
+    except Exception:
+        pass
     return out
 
 

@@ -30,6 +30,10 @@ OUT = os.path.join(BASE, "训练", "ui-detect", "突发阻挡.jsonl")
 WL = os.path.join(HERE, "弹窗白名单.json")
 DEFAULT_ALLOW = ["另存为", "打开", "选择文件", "Save As", "Open"]
 
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+import 弹窗判据  # noqa: E402  （弹窗判据的唯一口径：见 弹窗判据.py）
+
 u = ctypes.windll.user32
 k32 = ctypes.windll.kernel32
 try:
@@ -206,18 +210,21 @@ def find_target(title=None, hwnd=0):
 
 
 def enum_dialogs():
-    out = []
-    EP = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+    """可见的标准对话框（#32770），带按钮文字。
 
-    def cb(h, l):
-        try:
-            if u.IsWindowVisible(h) and _cls(h) == "#32770" and _onscreen(h):
-                out.append({"hwnd": int(h), "title": _text(h), "cls": "#32770",
-                            "pid": _pid(h), "rect": _rect(h), "buttons": _buttons(h)})
-        except Exception:
-            pass
-        return True
-    u.EnumWindows(EP(cb), 0)
+    2026-12-12（节点 events-dialog-judgement-four-copies）：枚举口径搬到 弹窗判据.visible_popups，
+    本处差异用实参表达 —— 只认 #32770、可见 + 粗判屏内（-2000 slack）；
+    按钮文字是本模块自己的事（弹窗判据不管控件），仍由 _buttons 取。
+    """
+    out = []
+    try:
+        for d in 弹窗判据.visible_popups(classes=(弹窗判据.POPUP_CLASS,),
+                                     drop_offscreen=True,
+                                     onscreen=弹窗判据.onscreen_gross):
+            out.append({"hwnd": d["hwnd"], "title": d["title"], "cls": d["cls"],
+                        "pid": d["pid"], "rect": d["rect"], "buttons": _buttons(d["hwnd"])})
+    except Exception:
+        pass
     return out
 
 

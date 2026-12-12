@@ -43,6 +43,7 @@ BASE = r"D:\嘎嘎大鱼"
 PY = r"C:\Users\28579\AppData\Local\Programs\Python\Python311\python.exe"
 ENV = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
 NO_WIN = 0x08000000
+import 弹窗判据  # noqa: E402  （弹窗判据的唯一口径：见 弹窗判据.py；sys.path 上面已插 HERE）
 
 # ==== 脊髓控制台 v2（2026-11-22）：结构化轨迹 / 失败归类 / 模型开关 / 动作编排 ====
 # 轨迹是**给界面看的**：每次动作落一条 JSONL，带每个阶段的耗时与结果；
@@ -3328,8 +3329,9 @@ def check_rules(action, interface=""):
 # 设计：click / rclick / dbl / drag / scroll 共用同一个 guard_common。判决顺序对 click
 # 完全保持旧样（置前 → 让位闸 → --rel → 弹窗覆盖 → 落点归属 → 控件类型 → 桌面 → dry），
 # 新增的只有「弹窗覆盖」这一条（可 --allow-covering 放行）。
-POPUP_CLASS = "#32770"
-POPUP_MIN = 120   # 小于 120x120 的 #32770 多半是进度条/提示条，不当挡路
+# 弹窗判据的常量只有一份（弹窗判据.py）；这里是别名，别在本文件另写一套类名/尺寸阈值。
+POPUP_CLASS = 弹窗判据.POPUP_CLASS
+POPUP_MIN = 弹窗判据.POPUP_MIN   # 小于 120x120 的 #32770 多半是进度条/提示条，不当挡路
 
 
 def _popup_allow_list():
@@ -3362,9 +3364,25 @@ def _wl_match(title, entry):
     return t.casefold() == e.casefold()
 
 
+def _popup_allowed_any(title, allow):
+    """标题是否命中白名单（any）；判定异常 fail-closed —— 照旧当弹窗挡路，并留一条 mark。
+
+    2026-11-23（t7 F2）：白名单判定异常不许静默吞掉（异常时若判「已放行」，
+    弹窗就等于消失了）。本函数同时是 弹窗判据.visible_popups 的 whitelist_match 回调。
+    """
+    try:
+        return any(_wl_match(title, s) for s in (allow or ()))
+    except Exception as _we:
+        try:
+            mark("弹窗白名单判定异常", False, title=(title or "")[:40], err=str(_we)[:80])
+        except Exception:
+            pass
+        return False
+
+
 def _popup_allowed(title, allow=None):
     allow = _popup_allow_list() if allow is None else allow
-    return any(_wl_match(title, s) for s in allow)
+    return _popup_allowed_any(title, allow)
 
 
 def _screen_rect():
@@ -3438,53 +3456,23 @@ def _drag_bounds_error(which, x, y):
 
 
 def _dialogs_visible():
-    """当前可见的 #32770 对话框（popups 动词与弹窗覆盖判定共用这一份枚举）。"""
+    """当前可见的 #32770 对话框（popups 动词与弹窗覆盖判定共用这一份枚举）。
+
+    2026-12-12（节点 events-dialog-judgement-four-copies）：枚举口径搬到 弹窗判据.visible_popups，
+    本处差异用实参表达 —— 只认 #32770（POPUP_CLASS）、白名单走 _wl_match 口径、
+    离屏条目照收（drop_offscreen=False：挡路判定要靠 on_screen 字段自己看，
+    屏内用「与屏相交 ≥16px」那条，不是查弹窗/突发阻挡的粗判）。
+    """
     import ctypes
-    from ctypes import wintypes
     u = ctypes.windll.user32
     _dpi()  # 2026-12-06：并入统一入口（重复设 DPI 感知会把 pmv2 降成 v1）
-    fg = u.GetForegroundWindow()
-    allow = _popup_allow_list()
-    _sr = _screen_rect()   # 2026-11-24：屏幕外的隐藏 #32770（同花顺 hexin_UserEnum，rect 三百万量级）不该混进「挡路」名单
-    out = []
-    EnumProc = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
-    def cb(h, l):
-        try:
-            if not u.IsWindowVisible(h):
-                return True
-            cls = ctypes.create_unicode_buffer(128)
-            u.GetClassNameW(h, cls, 128)
-            if cls.value != POPUP_CLASS:
-                return True
-            n = u.GetWindowTextLengthW(h)
-            b = ctypes.create_unicode_buffer(n + 1)
-            u.GetWindowTextW(h, b, n + 1)
-            r = wintypes.RECT(); u.GetWindowRect(h, ctypes.byref(r))
-            pid = wintypes.DWORD(); u.GetWindowThreadProcessId(h, ctypes.byref(pid))
-            title = b.value
-            # 2026-11-23（t7 F2）：白名单判定异常必须 fail-closed——照旧枚举这条弹窗、allowed=False
-            # （宁可挡路也不让弹窗「消失」），并且留一条 mark 便于回看，不再静默吞掉。
-            try:
-                _allowed = any(_wl_match(title, s) for s in allow)
-            except Exception as _we:
-                _allowed = False
-                try:
-                    mark("弹窗白名单判定异常", False, title=(title or "")[:40], err=str(_we)[:80])
-                except Exception:
-                    pass
-            _on = True
-            if _sr:
-                _iw = min(r.right, _sr[2]) - max(r.left, _sr[0])
-                _ih = min(r.bottom, _sr[3]) - max(r.top, _sr[1])
-                _on = (_iw >= 16 and _ih >= 16)   # 与屏幕相交不足 16px 视同不在屏上
-            out.append({"title": title, "cls": cls.value, "hwnd": int(h), "pid": pid.value,
-                        "rect": [r.left, r.top, r.right, r.bottom], "foreground": int(h) == int(fg or 0),
-                        "allowed": _allowed, "on_screen": _on})
-        except Exception:
-            pass
-        return True
-    u.EnumWindows(EnumProc(cb), 0)
-    return out
+    return 弹窗判据.visible_popups(classes=(POPUP_CLASS,),
+                                whitelist=_popup_allow_list(),
+                                whitelist_match=_popup_allowed_any,
+                                screen=_screen_rect(),
+                                drop_offscreen=False,
+                                onscreen=弹窗判据.onscreen_16,
+                                u=u)
 
 
 def _popup_alive(hwnd):
