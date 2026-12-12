@@ -135,6 +135,15 @@ def ensure_plan():
 
 
 def fresh(path):
+    """清掉一个**临时**账本。真交付账本 EV 一律拒绝——见 2026-12-12 事故。
+
+    事故：case_delivery 在 --真账本 档下把 tgt 设成 EV（主树生产账本）后仍走 fresh()，
+    os.remove() 直接把 13577 行历史删成一空文件（只剩随后写的 2 行 probe）。
+    os.remove 不进回收站，D:\ 无卷影副本，不可恢复。所以护栏放在这里：
+    任何调用点想让 EV 走清空路径，当场抛错，而不是删完再靠断言发现。
+    """
+    if os.path.abspath(path) == os.path.abspath(EV):
+        raise RuntimeError("拒绝清空真交付账本 %s（历史不可恢复；只能追加）" % path)
     for p in (path, path + ".lock"):
         try:
             os.remove(p)
@@ -274,7 +283,14 @@ def case_delivery(target=None):
         sys.path.insert(0, TOOLDIR)
     tgt = os.path.abspath(target or DLV)
     os.makedirs(os.path.dirname(tgt), exist_ok=True)
-    fresh(tgt)
+    to_real = tgt == os.path.abspath(EV)
+    if to_real:
+        # 真账本：只追加，绝不清空。fresh() 里另有硬护栏会把这条路直接拦下。
+        # 代价是它会永久多出本次两行 probe —— 这是显式 --真账本 档的已知副作用，
+        # 默认档写 DLV（临时账本），EV 一行都不碰。
+        print("[delivery] 真账本模式：不清空历史，只在末尾追加本次两行")
+    else:
+        fresh(tgt)
     denv = dict(ENV, SPINE_EV_PATH=tgt)
     print("[delivery] 落点 %s（%s）" % (tgt, "真账本 EV" if tgt == os.path.abspath(EV) else "临时账本，不碰 EV"))
     # 本用例在**测试进程内**调 emit，所以落点必须靠 os.environ 钉住 —— 否则 事件流.DEFAULT_PATH
@@ -293,8 +309,9 @@ def case_delivery(target=None):
         after = ev_lines(denv)
         ev1 = len(ev_lines())
         mine = [d for d in after[len(before):] if d.get("pid") == me]
-        to_real = tgt == os.path.abspath(EV)
         ok_ev = (ev1 >= ev0 + 2) if to_real else (ev1 == ev0)     # 默认档必须一行都没写进 EV
+        check(ev1 >= ev0, "[delivery] 跑完账本行数没有减少（真账本只能追加，绝不清空）",
+              "行数 %d → %d（减了就是把历史删了）" % (ev0, ev1))
         check(len(mine) == 2 and a is not None and b is not None and ok_ev,
               "[delivery] 本次两行可按 pid %d 认领，且 EV 行数 %d → %d（%s）"
               % (me, ev0, ev1, "--真账本 落 EV" if to_real else "默认档不碰 EV"),
