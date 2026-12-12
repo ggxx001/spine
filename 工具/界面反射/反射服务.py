@@ -12,8 +12,11 @@
 #      Authorization: Bearer <token>（默认 auto：生成+上报但先不拦，等插件改了、DSH 重启过一次再切 on）
 #      兼容旧 服务token.txt（X-Spine-Token 头也认）；SPINE_AUTH=off 可整体关掉校验（逃生开关）
 #      所有响应带 X-Spine-Version / X-Spine-Epoch / X-Spine-Pid 头
-import argparse, hashlib, hmac, io, itertools, json, os, queue, secrets, socket, subprocess, sys, threading, time
-import urllib.error, urllib.request
+# 2026-12-12（P0 service-auth-default-weakened-in-tree / service-unauth-response-leaks-secret）：
+#   ① 默认值回到 on（spine-auth.txt 缺失时也拦），文档里「默认 auto」的说法一并改掉；
+#   ② 回执出口统一脱敏：没凭证的请求拿不到凭据值，/panel 的活 token 只发给认证通过的一方。
+import argparse, hashlib, hmac, io, itertools, json, os, queue, re, secrets, socket, subprocess, sys, threading, time
+import urllib.error, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # ==== DPI 感知（2026-11-20 知鱼知乐补）：保证坐标与截图同坐标系 ====
@@ -162,15 +165,17 @@ STOPF_ALT = os.path.join(HERE, "STOP")            # 动作_本地.py 的 STOPF �
 TOKEN_FILE = os.path.join(SPINE_DIR, "spine-token.txt")
 TOKEN_META = os.path.join(SPINE_DIR, "spine-token.json")
 LEGACY_TOKEN_FILE = os.path.join(HERE, "服务token.txt")
-# AUTH_MODE：auto（默认）/ on / off
+# AUTH_MODE：on（默认）/ auto / off
 #   auto —— token 照样生成、/health 照样带版本头，但**不拦**请求。理由：DSH 插件 dsh-spine-console 的
 #           Host 代理只转发 content-type，不带 Authorization；本轮不改插件、不重启 DSH 的话，
 #           一上来就 on 会让 reflex_status/reflex_run 直接 401。
 #           → 插件 index.js 的 call() 已在 2026-11-24 改成带 Bearer（由 lead 手工补，engineer 那版没落盘）；
 #             DSH 重启加载新插件后，把 spine-auth.txt 写成 on（或设 SPINE_AUTH=on）才真正强制校验。
+#           ⇒ 2026-12-12 起 auto 只作显式降级用（spine-auth.txt 写 auto）：默认值是 on，
+#             文件缺失也按 on 走 —— 「没配置」不该等于「不校验」。
 #   on  —— 强制 Authorization: Bearer <token>（token 在 SPINE_DIR/spine-token.txt），不通过 401
 #   off —— 谁都不拦（逃生开关，调试用）
-# 取值顺序：环境变量 SPINE_AUTH > SPINE_DIR/spine-auth.txt > auto。
+# 取值顺序：环境变量 SPINE_AUTH > SPINE_DIR/spine-auth.txt > on。
 # 为什么多一个文件：反射服务-重启.ps1 用 WMI Win32_Process.Create 起进程，不继承调用方环境变量，
 # 所以「改脚本里的 $env:」不会生效；落文件才可靠（看门.ps1 / 她手动重启 / 自愈都能读到）。
 def _auth_setting():
@@ -295,6 +300,87 @@ def _token_ok_str(got):
         if want and hmac.compare_digest(got, want):
             return True
     return False
+
+
+def _token_matches(headers):
+    """只看「这次请求有没有带对 token」，**不看 auth_mode**。
+
+    为什么单开一个：_token_ok 在 auto/off 下恒 True（放行用），拿它当「是否认证过」的判据，
+    auto 模式下无凭证的请求也会被当成已认证 —— 那正是 P0 里「auto 下拿到真密钥」的成因。
+    回执脱敏和 /panel 发页面都用这个，模式再怎么降级，凭据也不会发给没凭证的人。
+    """
+    got = (headers.get("Authorization") or "").strip()
+    if got[:7].lower() == "bearer ":
+        got = got[7:].strip()
+    if not got:
+        got = (headers.get("X-Spine-Token") or "").strip()
+    return _token_ok_str_raw(got)
+
+
+def _token_ok_str_raw(got):
+    """纯比对（不看 auth_mode）：_token_ok_str 和 _token_matches 共用这一份。"""
+    got = str(got or "").strip()
+    if not got:
+        return False
+    for want in (TOKEN, _legacy_token()):
+        if want and hmac.compare_digest(got, want):
+            return True
+    return False
+
+
+# ── 回执脱敏（2026-12-12，P0 service-unauth-response-leaks-secret）────────────────────────────
+# 为什么要有这一层：鉴权只管「进门」，管不住「出门」。原来 /panel 把活 token 直接写进 HTML，
+# 任何本机进程一条 GET 就拿到写接口凭据；别处只要哪天顺手把 token 放进回执，同一个洞就再开一次。
+# 所以出口统一过一次：凭据类字段换占位符、真值在字符串里被抹掉、没认证的请求连 ok 都翻 0。
+#
+# 白名单口径（不是黑名单）：_SECRET_KEY_OK 里的键是**元信息**（路径/模式/布尔），照常出现；
+# 只有其余命中 _SECRET_KEY_RE 的键才脱。加字段时先问一句「这是凭据还是元信息」，凭据别进白名单。
+_SECRET_KEY_OK = frozenset({
+    "token_file", "token_meta", "token_path", "legacy_token_file", "token_hint",
+    "auth", "auth_mode", "token_seen", "has_token", "has_legacy_token", "token_ok",
+})
+_SECRET_KEY_RE = re.compile(
+    r"(token|secret|passwd|password|passphrase|pwd|api[_-]?key|apikey|credential|"
+    r"authorization|cookie|session[_-]?key|private[_-]?key)", re.I)
+_SECRET_MASK = "<redacted>"
+
+
+def _scrub_secrets(obj, secret_values=(), mask_keys=True):
+    """把回执里像凭据的东西换掉。返回 (新对象, 命中次数)；不改原对象（调用方可能还要用）。
+
+    - mask_keys=True：键名命中 _SECRET_KEY_RE 且不在 _SECRET_KEY_OK 里 → 值换成 "<redacted>"。
+    - 任何字符串里出现 secret_values 的真值 → 一律替换（这条不看键名、不看 auth 状态：
+      回执本来就不需要 token，能抹就抹）。
+    """
+    secrets_ = tuple(s for s in (secret_values or ()) if isinstance(s, str) and s)
+    hits = [0]
+
+    def walk(node):
+        if isinstance(node, dict):
+            out = {}
+            for k, v in node.items():
+                ks = str(k)
+                if (mask_keys and ks not in _SECRET_KEY_OK
+                        and _SECRET_KEY_RE.search(ks) and v not in (None, "", [], {})):
+                    out[k] = _SECRET_MASK
+                    hits[0] += 1
+                    continue
+                out[k] = walk(v)
+            return out
+        if isinstance(node, list):
+            return [walk(x) for x in node]
+        if isinstance(node, tuple):
+            return tuple(walk(x) for x in node)
+        if isinstance(node, str):
+            s = node
+            for sec in secrets_:
+                if sec in s:
+                    s = s.replace(sec, _SECRET_MASK)
+                    hits[0] += 1
+            return s
+        return node
+
+    return walk(obj), hits[0]
 
 
 
@@ -3782,6 +3868,15 @@ class H(BaseHTTPRequestHandler):
         self.send_header("X-Spine-Pid", str(os.getpid()))
 
     def _send(self, obj, code=200, headers=None):
+        # 2026-12-12（P0 service-unauth-response-leaks-secret）：所有 JSON 回执出门前统一脱敏。
+        # 没带 token 的请求：凭据类键换 "<redacted>"、回执里出现的 token 真值抹掉，并且 ok 翻 0
+        # （回执本身不再能当拿凭据的通道）。带 token 的请求也只抹真值、不抹键。
+        _authed = _token_matches(self.headers)
+        if isinstance(obj, dict):
+            obj, _hits = _scrub_secrets(obj, (TOKEN, _legacy_token()), mask_keys=not _authed)
+            if _hits and not _authed:
+                obj["ok"] = 0
+                obj["redacted_fields"] = _hits
         b = json.dumps(obj, ensure_ascii=False, indent=2).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -3805,6 +3900,20 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?")[0]
         if path.startswith("/panel"):
+            # 2026-12-12（P0 service-unauth-response-leaks-secret）：原来这里无条件把**活 token**
+            # 塞进面板 HTML —— 本机任何进程（含任何用户态脚本）GET /panel 就拿到写接口凭据，
+            # 鉴权在那条路上等于没有。现在：认证通过（Bearer / X-Spine-Token / ?token=）才发页面，
+            # 没通过的只回 401 一行，既不吐 token，也不吐页面。
+            _q = self.path.split("?", 1)[1] if "?" in self.path else ""
+            _ptok = ""
+            for _kv in _q.split("&"):
+                if _kv.startswith("token="):
+                    _ptok = urllib.parse.unquote(_kv[6:])
+            if not (_token_matches(self.headers) or _token_ok_str_raw(_ptok)):
+                log("AUTH-401 /panel 来自 " + str(self.client_address))
+                self._send({"ok": False, "auth": "bearer",
+                            "error": "需要 token：/panel?token=<token>（token 在 " + TOKEN_FILE + "）"}, 401)
+                return
             b = PANEL_HTML.replace("__SPINE_TOKEN__", TOKEN).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
