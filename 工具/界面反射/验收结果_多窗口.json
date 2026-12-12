@@ -1,0 +1,724 @@
+{
+  "tool": "验收_多窗口.py",
+  "when": "2026-11-29 22:17:10",
+  "spine_version": "2026-11-29.61",
+  "env": {
+    "python": "3.11.9",
+    "exe": "C:\\Users\\28579\\AppData\\Local\\Programs\\Python\\Python311\\python.exe",
+    "cwd": "D:\\嘎嘎大鱼\\工具\\界面反射",
+    "windows_enum": {
+      "via": "目标.py windows",
+      "ms": 106
+    }
+  },
+  "constraints": {
+    "dry": true,
+    "mouse_keyboard": "未触碰",
+    "per_call_timeout_s": 20.0,
+    "launch_program": false,
+    "reps": 3
+  },
+  "rows": [
+    {
+      "id": "win32_notepad",
+      "class": "原生 Win32",
+      "label": "记事本",
+      "element": "文件",
+      "window_spec": "记事本",
+      "expect_channel": "uia（UIA 控件树，经典 Win32 才给树）",
+      "procs_running": {},
+      "cdp_ports_open": {},
+      "status": "N/A",
+      "reason": "进程未运行（notepad.exe），按约束不启动程序"
+    },
+    {
+      "id": "electron_dsh",
+      "class": "Electron",
+      "label": "DSH",
+      "element": "新会话",
+      "window_spec": "DeepSeek Harness",
+      "expect_channel": "cdp（Chromium 不把渲染层交给 UIA）",
+      "procs_running": {
+        "dsh next.exe": [
+          37788,
+          29392,
+          34632
+        ]
+      },
+      "cdp_ports_open": {
+        "9223": true,
+        "9222": false,
+        "9333": false,
+        "9300": false
+      },
+      "status": "measured",
+      "window_found": {
+        "hwnd": 23465410,
+        "title": "评估脊髓与桌面自动化能力 — DeepSeek Harness",
+        "cls": "Chrome_WidgetWin_1",
+        "match": "substr",
+        "rect": [
+          -11,
+          -11,
+          2582,
+          1390
+        ]
+      },
+      "window_spec_used": "DeepSeek Harness",
+      "element_used": "新会话",
+      "measurements": [
+        {
+          "ok": true,
+          "wall_ms": 454,
+          "internal_ms": 334,
+          "startup_ms": 120,
+          "source": "web",
+          "tier": "L1w",
+          "engine": "cdp",
+          "by": "web",
+          "tiers": {
+            "web": 190
+          },
+          "rect": [
+            156,
+            213,
+            73,
+            33
+          ],
+          "center": [
+            192,
+            229
+          ],
+          "degraded": [],
+          "auto_pick": "web",
+          "auto_why": "进程 dsh next.exe + 端口 9223 已登记 → 先试 CDP；L1w 命中（190ms）",
+          "why": "L1w(web): CDP DOM 里精确命中「新会话」（span「新会话」，text）；屏幕矩形 [156, 213, 73, 33] = 视口 [0, 0, 2561, 1368] + CSS×1.5",
+          "layer_budgets": null,
+          "text_budget_ms": null,
+          "vision_budget_ms": null,
+          "cmd": "D:\\嘎嘎大鱼\\工具\\界面反射\\目标.py resolve --name 新会话 --window DeepSeek Harness --dry --json"
+        },
+        {
+          "ok": true,
+          "wall_ms": 309,
+          "internal_ms": 199,
+          "startup_ms": 110,
+          "source": "web",
+          "tier": "L1w",
+          "engine": "cdp",
+          "by": "web",
+          "tiers": {
+            "web": 87
+          },
+          "rect": [
+            156,
+            213,
+            73,
+            33
+          ],
+          "center": [
+            192,
+            229
+          ],
+          "degraded": [],
+          "auto_pick": "web",
+          "auto_why": "进程 dsh next.exe + 端口 9223 已登记 → 先试 CDP；L1w 命中（87ms）",
+          "why": "L1w(web): CDP DOM 里精确命中「新会话」（span「新会话」，text）；屏幕矩形 [156, 213, 73, 33] = 视口 [0, 0, 2561, 1368] + CSS×1.5",
+          "layer_budgets": null,
+          "text_budget_ms": null,
+          "vision_budget_ms": null,
+          "cmd": "D:\\嘎嘎大鱼\\工具\\界面反射\\目标.py resolve --name 新会话 --window DeepSeek Harness --dry --json"
+        },
+        {
+          "ok": true,
+          "wall_ms": 315,
+          "internal_ms": 205,
+          "startup_ms": 110,
+          "source": "web",
+          "tier": "L1w",
+          "engine": "cdp",
+          "by": "web",
+          "tiers": {
+            "web": 78
+          },
+          "rect": [
+            156,
+            213,
+            73,
+            33
+          ],
+          "center": [
+            192,
+            229
+          ],
+          "degraded": [],
+          "auto_pick": "web",
+          "auto_why": "进程 dsh next.exe + 端口 9223 已登记 → 先试 CDP；L1w 命中（78ms）",
+          "why": "L1w(web): CDP DOM 里精确命中「新会话」（span「新会话」，text）；屏幕矩形 [156, 213, 73, 33] = 视口 [0, 0, 2561, 1368] + CSS×1.5",
+          "layer_budgets": null,
+          "text_budget_ms": null,
+          "vision_budget_ms": null,
+          "cmd": "D:\\嘎嘎大鱼\\工具\\界面反射\\目标.py resolve --name 新会话 --window DeepSeek Harness --dry --json"
+        }
+      ],
+      "median_wall_ms": 315,
+      "median_internal_ms": 205,
+      "hit_rate": "3/3",
+      "timeouts": 0,
+      "channel_used": [
+        "L1w"
+      ],
+      "stages": {
+        "web": 190
+      },
+      "rect": [
+        156,
+        213,
+        73,
+        33
+      ],
+      "center": [
+        192,
+        229
+      ],
+      "auto_why": "进程 dsh next.exe + 端口 9223 已登记 → 先试 CDP；L1w 命中（190ms）",
+      "uia_probe": {
+        "ok": true,
+        "nodes": 1,
+        "named": 1,
+        "types": {
+          "Window": 1
+        },
+        "blocked": {
+          "node": "评估脊髓与桌面自动化能力 — DeepSeek Harness",
+          "type": "Window",
+          "cls": "Chrome_WidgetWin_1",
+          "waited_ms": 120,
+          "why": "UIA provider 不响应 GetChildren（Chromium 渲染层特征）"
+        },
+        "ms": 217
+      },
+      "verdict": "快（<500ms）"
+    },
+    {
+      "id": "browser_edge",
+      "class": "浏览器",
+      "label": "Edge",
+      "element": "收藏",
+      "window_spec": "Edge",
+      "expect_channel": "cdp（浏览器开了 DevTools 端口）或 uia",
+      "procs_running": {},
+      "cdp_ports_open": {
+        "9222": false,
+        "9333": false,
+        "9444": false
+      },
+      "status": "N/A",
+      "reason": "进程未运行（msedge.exe），按约束不启动程序"
+    },
+    {
+      "id": "electron_doubao",
+      "class": "Electron（第二个）",
+      "label": "豆包",
+      "element": "新对话",
+      "window_spec": "豆包",
+      "expect_channel": "cdp（有端口才有解；没有只能 OCR）",
+      "procs_running": {
+        "Doubao.exe": [
+          4860,
+          24336,
+          14240,
+          7004,
+          31680,
+          40012,
+          34716
+        ]
+      },
+      "cdp_ports_open": {
+        "9300": false,
+        "9230": false,
+        "9229": false,
+        "9333": false
+      },
+      "status": "N/A",
+      "reason": "窗口在但不显示（托盘/已关窗）：AR像素小游戏制作流程咨询 - 豆包|Chrome_WidgetWin_1|hwnd=2687460; 钉钉|Qt51511QWindowIcon|hwnd=3998664; 钉钉 - 文档|Chrome_WidgetWin_1|hwnd=69142334 —— 主链路只枚举可见窗口，取不到就 N/A",
+      "hidden_windows": [
+        {
+          "hwnd": 2687460,
+          "pid": 15600,
+          "title": "AR像素小游戏制作流程咨询 - 豆包",
+          "cls": "Chrome_WidgetWin_1",
+          "visible": false,
+          "rect": [
+            473,
+            149,
+            1849,
+            1217
+          ]
+        },
+        {
+          "hwnd": 3998664,
+          "pid": 40188,
+          "title": "钉钉",
+          "cls": "Qt51511QWindowIcon",
+          "visible": false,
+          "rect": [
+            0,
+            0,
+            2560,
+            1368
+          ]
+        },
+        {
+          "hwnd": 69142334,
+          "pid": 20920,
+          "title": "钉钉 - 文档",
+          "cls": "Chrome_WidgetWin_1",
+          "visible": false,
+          "rect": [
+            320,
+            84,
+            1920,
+            1200
+          ]
+        },
+        {
+          "hwnd": 14876928,
+          "pid": 40188,
+          "title": "钉钉",
+          "cls": "Qt51511QWindowIcon",
+          "visible": false,
+          "rect": [
+            801,
+            324,
+            960,
+            720
+          ]
+        },
+        {
+          "hwnd": 35784794,
+          "pid": 20920,
+          "title": "钉钉 - 文档",
+          "cls": "Chrome_WidgetWin_1",
+          "visible": false,
+          "rect": [
+            1100,
+            541,
+            360,
+            285
+          ]
+        }
+      ]
+    }
+  ],
+  "supplement": [
+    {
+      "id": "uwp_settings",
+      "class": "UWP / XAML",
+      "label": "设置",
+      "element": "系统",
+      "window_spec": "设置",
+      "expect_channel": "uia（XAML 有 UIA provider）",
+      "procs_running": {},
+      "cdp_ports_open": {},
+      "status": "measured",
+      "window_found": {
+        "hwnd": 8716360,
+        "title": "设置",
+        "cls": "ApplicationFrameWindow",
+        "match": "exact+cls",
+        "rect": [
+          365,
+          363,
+          1621,
+          771
+        ]
+      },
+      "window_spec_used": "8716360",
+      "element_used": "系统",
+      "measurements": [
+        {
+          "ok": false,
+          "wall_ms": 727,
+          "internal_ms": 593,
+          "startup_ms": 134,
+          "source": null,
+          "tier": null,
+          "engine": null,
+          "by": null,
+          "tiers": {
+            "uia": 165,
+            "uia_py": 104,
+            "win32": 0,
+            "vision": 211
+          },
+          "rect": null,
+          "center": null,
+          "degraded": [],
+          "auto_pick": "win32",
+          "auto_why": "进程 applicationframehost.exe 不在浏览器/Electron 名单 → 本地层（未探 CDP）",
+          "why": "L1(uia): 0 个命中（find-exact-none，扫 4 节点，候选 0）；L1(uia): 按 class= 命中 0 个（find-exact-none）；L1b(py-uia): 也 0 命中（104ms，候选 0）；L1/L2: 元素库/树里没找到「系统」；L3: 没有同名元素",
+          "layer_budgets": null,
+          "text_budget_ms": null,
+          "vision_budget_ms": 800,
+          "cmd": "D:\\嘎嘎大鱼\\工具\\界面反射\\目标.py resolve --name 系统 --window 8716360 --dry --json"
+        },
+        {
+          "ok": false,
+          "wall_ms": 687,
+          "internal_ms": 585,
+          "startup_ms": 102,
+          "source": null,
+          "tier": null,
+          "engine": null,
+          "by": null,
+          "tiers": {
+            "uia": 158,
+            "uia_py": 102,
+            "win32": 0,
+            "vision": 204
+          },
+          "rect": null,
+          "center": null,
+          "degraded": [],
+          "auto_pick": "win32",
+          "auto_why": "进程 applicationframehost.exe 不在浏览器/Electron 名单 → 本地层（未探 CDP）",
+          "why": "L1(uia): 0 个命中（find-exact-none，扫 4 节点，候选 0）；L1(uia): 按 class= 命中 0 个（find-exact-none）；L1b(py-uia): 也 0 命中（102ms，候选 0）；L1/L2: 元素库/树里没找到「系统」；L3: 没有同名元素",
+          "layer_budgets": null,
+          "text_budget_ms": null,
+          "vision_budget_ms": 800,
+          "cmd": "D:\\嘎嘎大鱼\\工具\\界面反射\\目标.py resolve --name 系统 --window 8716360 --dry --json"
+        },
+        {
+          "ok": false,
+          "wall_ms": 714,
+          "internal_ms": 609,
+          "startup_ms": 105,
+          "source": null,
+          "tier": null,
+          "engine": null,
+          "by": null,
+          "tiers": {
+            "uia": 173,
+            "uia_py": 104,
+            "win32": 0,
+            "vision": 220
+          },
+          "rect": null,
+          "center": null,
+          "degraded": [],
+          "auto_pick": "win32",
+          "auto_why": "进程 applicationframehost.exe 不在浏览器/Electron 名单 → 本地层（未探 CDP）",
+          "why": "L1(uia): 0 个命中（find-exact-none，扫 4 节点，候选 0）；L1(uia): 按 class= 命中 0 个（find-exact-none）；L1b(py-uia): 也 0 命中（104ms，候选 0）；L1/L2: 元素库/树里没找到「系统」；L3: 没有同名元素",
+          "layer_budgets": null,
+          "text_budget_ms": null,
+          "vision_budget_ms": 800,
+          "cmd": "D:\\嘎嘎大鱼\\工具\\界面反射\\目标.py resolve --name 系统 --window 8716360 --dry --json"
+        }
+      ],
+      "median_wall_ms": 714,
+      "median_internal_ms": 593,
+      "hit_rate": "0/3",
+      "timeouts": 0,
+      "channel_used": [],
+      "stages": {
+        "uia": 165,
+        "uia_py": 104,
+        "win32": 0,
+        "vision": 211
+      },
+      "rect": null,
+      "center": null,
+      "auto_why": "进程 applicationframehost.exe 不在浏览器/Electron 名单 → 本地层（未探 CDP）",
+      "uia_probe": {
+        "ok": true,
+        "nodes": 1,
+        "named": 1,
+        "types": {
+          "Window": 1
+        },
+        "blocked": {
+          "node": "设置",
+          "type": "Window",
+          "cls": "ApplicationFrameWindow",
+          "waited_ms": 600,
+          "why": "UIA provider 不响应 GetChildren（Chromium 渲染层特征）"
+        },
+        "ms": 608
+      },
+      "verdict": "未命中但快速失败（<5s）"
+    },
+    {
+      "id": "electron_noport",
+      "class": "Electron（无 CDP 端口）",
+      "label": "dsh-pet 桌宠",
+      "element": "新会话",
+      "window_spec": "dsh-pet",
+      "expect_channel": "只能 vision/OCR 兜底 —— 这行的耗时就是最坏情况",
+      "procs_running": {
+        "dsh next.exe": [
+          37788,
+          29392,
+          34632
+        ]
+      },
+      "cdp_ports_open": {
+        "9223": true
+      },
+      "status": "measured",
+      "window_found": {
+        "hwnd": 7804540,
+        "title": "dsh-pet 桌宠（桌面模式）",
+        "cls": "Chrome_WidgetWin_1",
+        "match": "substr",
+        "rect": [
+          1485,
+          -313,
+          1386,
+          1232
+        ]
+      },
+      "window_spec_used": "dsh-pet",
+      "element_used": "新会话",
+      "measurements": [
+        {
+          "ok": false,
+          "wall_ms": 1916,
+          "internal_ms": 1788,
+          "startup_ms": 128,
+          "source": null,
+          "tier": null,
+          "engine": null,
+          "by": null,
+          "tiers": {
+            "uia": 477,
+            "win32": 0,
+            "vision": 973
+          },
+          "rect": null,
+          "center": null,
+          "degraded": [
+            "uia_ax_blocked"
+          ],
+          "auto_pick": "win32",
+          "auto_why": "进程 electron.exe 是网页壳，登记表没有它的端口 → 探 9223,9222,9333,9300,9230,9229；CDP 绑不上（CDP 端口 [9223, 9222, 9333, 9300, 9230, 9229] 上没有标题对得上的 page（窗口当前页标题=「dsh-pet 桌宠（桌…(100字)）→ 退回本地层",
+          "why": "L1w(web): CDP 端口 [9223, 9222, 9333, 9300, 9230, 9229] 上没有标题对得上的 page（窗口当前页标题=「dsh-pet 桌宠（桌面模式）」；端口异常=无；重试 2 次）；L1(uia): 0 个命中（find-exact-none，扫 6 节点，候选 0）；L1ax: 该窗口是 Chromium 类（Chrome_WidgetWin_1），只暴露 2 个窗口级节点，没有把渲染层无障碍树交给 UIA（试过 WM_GETOBJECT，UIA 监听标志=True；热路径不注册事件监听，因为注册后同窗查询会阻塞约 60s） → 只能应用侧开 AX，外部打不开；L1/L2: 元素库/树里没找到「新会话」；L3: 模板没匹配上（最高分 0.45 < 0.80）",
+          "layer_budgets": null,
+          "text_budget_ms": null,
+          "vision_budget_ms": 800,
+          "cmd": "D:\\嘎嘎大鱼\\工具\\界面反射\\目标.py resolve --name 新会话 --window dsh-pet --dry --json"
+        },
+        {
+          "ok": false,
+          "wall_ms": 1865,
+          "internal_ms": 1756,
+          "startup_ms": 109,
+          "source": null,
+          "tier": null,
+          "engine": null,
+          "by": null,
+          "tiers": {
+            "uia": 447,
+            "win32": 0,
+            "vision": 965
+          },
+          "rect": null,
+          "center": null,
+          "degraded": [
+            "uia_ax_blocked"
+          ],
+          "auto_pick": "win32",
+          "auto_why": "进程 electron.exe 是网页壳，登记表没有它的端口 → 探 9223,9222,9333,9300,9230,9229；CDP 绑不上（CDP 端口 [9223, 9222, 9333, 9300, 9230, 9229] 上没有标题对得上的 page（窗口当前页标题=「dsh-pet 桌宠（桌…(100字)）→ 退回本地层",
+          "why": "L1w(web): CDP 端口 [9223, 9222, 9333, 9300, 9230, 9229] 上没有标题对得上的 page（窗口当前页标题=「dsh-pet 桌宠（桌面模式）」；端口异常=无；重试 2 次）；L1(uia): 0 个命中（find-exact-none，扫 6 节点，候选 0）；L1ax: 该窗口是 Chromium 类（Chrome_WidgetWin_1），只暴露 2 个窗口级节点，没有把渲染层无障碍树交给 UIA（试过 WM_GETOBJECT，UIA 监听标志=True；热路径不注册事件监听，因为注册后同窗查询会阻塞约 60s） → 只能应用侧开 AX，外部打不开；L1/L2: 元素库/树里没找到「新会话」；L3: 模板没匹配上（最高分 0.45 < 0.80）",
+          "layer_budgets": null,
+          "text_budget_ms": null,
+          "vision_budget_ms": 800,
+          "cmd": "D:\\嘎嘎大鱼\\工具\\界面反射\\目标.py resolve --name 新会话 --window dsh-pet --dry --json"
+        },
+        {
+          "ok": false,
+          "wall_ms": 1829,
+          "internal_ms": 1722,
+          "startup_ms": 107,
+          "source": null,
+          "tier": null,
+          "engine": null,
+          "by": null,
+          "tiers": {
+            "uia": 466,
+            "win32": 0,
+            "vision": 927
+          },
+          "rect": null,
+          "center": null,
+          "degraded": [
+            "uia_ax_blocked"
+          ],
+          "auto_pick": "win32",
+          "auto_why": "进程 electron.exe 是网页壳，登记表没有它的端口 → 探 9223,9222,9333,9300,9230,9229；CDP 绑不上（CDP 端口 [9223, 9222, 9333, 9300, 9230, 9229] 上没有标题对得上的 page（窗口当前页标题=「dsh-pet 桌宠（桌…(100字)）→ 退回本地层",
+          "why": "L1w(web): CDP 端口 [9223, 9222, 9333, 9300, 9230, 9229] 上没有标题对得上的 page（窗口当前页标题=「dsh-pet 桌宠（桌面模式）」；端口异常=无；重试 2 次）；L1(uia): 0 个命中（find-exact-none，扫 6 节点，候选 0）；L1ax: 该窗口是 Chromium 类（Chrome_WidgetWin_1），只暴露 2 个窗口级节点，没有把渲染层无障碍树交给 UIA（试过 WM_GETOBJECT，UIA 监听标志=True；热路径不注册事件监听，因为注册后同窗查询会阻塞约 60s） → 只能应用侧开 AX，外部打不开；L1/L2: 元素库/树里没找到「新会话」；L3: 模板没匹配上（最高分 0.45 < 0.80）",
+          "layer_budgets": null,
+          "text_budget_ms": null,
+          "vision_budget_ms": 800,
+          "cmd": "D:\\嘎嘎大鱼\\工具\\界面反射\\目标.py resolve --name 新会话 --window dsh-pet --dry --json"
+        }
+      ],
+      "median_wall_ms": 1865,
+      "median_internal_ms": 1756,
+      "hit_rate": "0/3",
+      "timeouts": 0,
+      "channel_used": [],
+      "stages": {
+        "uia": 477,
+        "win32": 0,
+        "vision": 973
+      },
+      "rect": null,
+      "center": null,
+      "auto_why": "进程 electron.exe 是网页壳，登记表没有它的端口 → 探 9223,9222,9333,9300,9230,9229；CDP 绑不上（CDP 端口 [9223, 9222, 9333, 9300, 9230, 9229] 上没有标题对得上的 page（窗口当前页标题=「dsh-pet 桌宠（桌…(100字)）→ 退回本地层",
+      "uia_probe": {
+        "ok": true,
+        "nodes": 1,
+        "named": 1,
+        "types": {
+          "Window": 1
+        },
+        "blocked": {
+          "node": "dsh-pet 桌宠（桌面模式）",
+          "type": "Window",
+          "cls": "Chrome_WidgetWin_1",
+          "waited_ms": 120,
+          "why": "UIA provider 不响应 GetChildren（Chromium 渲染层特征）"
+        },
+        "ms": 129
+      },
+      "verdict": "未命中但快速失败（<5s）"
+    }
+  ],
+  "reference": [
+    {
+      "class": "原生 Win32",
+      "label": "经典 Win32 自建窗口（STATIC+BUTTON）",
+      "channel": "uia",
+      "hit": true,
+      "ms": "18-23",
+      "source": "T1 坐标来源表_数据.json（自建窗口，非跨进程记事本）"
+    },
+    {
+      "class": "Electron",
+      "label": "DSH 整窗 OCR",
+      "channel": "ocr（整窗 114 行字）",
+      "hit": true,
+      "ms": "3400-7800",
+      "source": "T1 坐标来源表_数据.json"
+    },
+    {
+      "class": "Electron",
+      "label": "DSH --by text",
+      "channel": "text（1.5s 硬超时后降级）",
+      "hit": false,
+      "ms": "3370",
+      "source": "T3 任务回执"
+    },
+    {
+      "class": "Electron",
+      "label": "DSH --by uia",
+      "channel": "uia（py_uia 单次 COM 挂 60s）",
+      "hit": false,
+      "ms": "61700",
+      "source": "T3 遗留项（本轮按 20s 上限直接杀，不复现）"
+    },
+    {
+      "class": "任意",
+      "label": "优化前找元素",
+      "channel": "OCR 全屏",
+      "hit": true,
+      "ms": "≈13000",
+      "source": "团队任务基线（13 秒）"
+    }
+  ],
+  "gates": [
+    {
+      "id": "electron_dsh",
+      "check": "Electron+CDP 命中 < 1s（任务判据：13s → 1s 内）",
+      "result": "pass"
+    },
+    {
+      "id": "win32_notepad",
+      "check": "Win32 UIA 命中 < 1s",
+      "result": "skip(N/A)"
+    },
+    {
+      "id": "browser_edge",
+      "check": "浏览器命中 < 1.5s",
+      "result": "skip(N/A)"
+    },
+    {
+      "id": "electron_doubao",
+      "check": "第二个 Electron 命中 < 1.5s",
+      "result": "skip(N/A)"
+    },
+    {
+      "id": "electron_dsh",
+      "check": "auto 不卡死：未命中也要 < 5s（原病：62s）",
+      "result": "pass"
+    }
+  ],
+  "summary": {
+    "measured": [
+      {
+        "id": "electron_dsh",
+        "label": "DSH",
+        "class": "Electron",
+        "channel": [
+          "L1w"
+        ],
+        "median_wall_ms": 315,
+        "median_internal_ms": 205,
+        "hit_rate": "3/3",
+        "verdict": "快（<500ms）"
+      },
+      {
+        "id": "uwp_settings",
+        "label": "设置",
+        "class": "UWP / XAML",
+        "channel": [],
+        "median_wall_ms": 714,
+        "median_internal_ms": 593,
+        "hit_rate": "0/3",
+        "verdict": "未命中但快速失败（<5s）"
+      },
+      {
+        "id": "electron_noport",
+        "label": "dsh-pet 桌宠",
+        "class": "Electron（无 CDP 端口）",
+        "channel": [],
+        "median_wall_ms": 1865,
+        "median_internal_ms": 1756,
+        "hit_rate": "0/3",
+        "verdict": "未命中但快速失败（<5s）"
+      }
+    ],
+    "na": [
+      {
+        "id": "win32_notepad",
+        "label": "记事本",
+        "reason": "进程未运行（notepad.exe），按约束不启动程序"
+      },
+      {
+        "id": "browser_edge",
+        "label": "Edge",
+        "reason": "进程未运行（msedge.exe），按约束不启动程序"
+      },
+      {
+        "id": "electron_doubao",
+        "label": "豆包",
+        "reason": "窗口在但不显示（托盘/已关窗）：AR像素小游戏制作流程咨询 - 豆包|Chrome_WidgetWin_1|hwnd=2687460; 钉钉|Qt51511QWindowIcon|hwnd=3998664; 钉钉 - 文档|Chrome_WidgetWin_1|hwnd=69142334 —— 主链路只枚举可见窗口，取不到就 N/A"
+      }
+    ],
+    "fastest": "DSH",
+    "slowest": "dsh-pet 桌宠",
+    "slowest_ms": 1865
+  },
+  "table_md": "## 四类窗口找元素基线（2026-11-29 22:17:10，脊髓 2026-11-29.61）\n\n| 类 | 窗口 | 元素 | 状态 | 命中 | 走的通道 | 中位墙钟 | 进程内 | 各阶段(ms) | 坐标 |\n|---|---|---|---|---|---|---|---|---|---|\n| 原生 Win32 | 记事本 | 文件 | **N/A** | - | - | - | - | - | 进程未运行（notepad.exe），按约束不启动程序 |\n| Electron | DSH | 新会话 | 实测 | 3/3 | L1w | **315ms** | 205ms | {\"web\": 190} | [156, 213, 73, 33] |\n| 浏览器 | Edge | 收藏 | **N/A** | - | - | - | - | - | 进程未运行（msedge.exe），按约束不启动程序 |\n| Electron（第二个） | 豆包 | 新对话 | **N/A** | - | - | - | - | - | 窗口在但不显示（托盘/已关窗）：AR像素小游戏制作流程咨询 - 豆包/Chrome_WidgetWin_1/hwnd=2687460; 钉钉/Qt51511QWindowIcon/hwnd=3998664; 钉钉 - 文档/Chrome_WidgetWin_1/hwnd=69142334 —— 主链路只枚举可见窗口，取不到就 N/A |\n| UWP / XAML | 设置 | 系统 | 实测 | 0/3 | — | **714ms** | 593ms | {\"uia\": 165, \"uia_py\": 104, \"win32\": 0, \"vision\": 211} | None |\n| Electron（无 CDP 端口） | dsh-pet 桌宠 | 新会话 | 实测 | 0/3 | — | **1865ms** | 1756ms | {\"uia\": 477, \"win32\": 0, \"vision\": 973} | None |\n\n引用（别的实测/任务基线，本轮没条件复现 —— 用来对照「优化前后」）：\n\n| 类 | 窗口 | 通道 | 命中 | 耗时(ms) | 出处 |\n|---|---|---|---|---|---|\n| 原生 Win32 | 经典 Win32 自建窗口（STATIC+BUTTON） | uia | ✓ | 18-23 | T1 坐标来源表_数据.json（自建窗口，非跨进程记事本） |\n| Electron | DSH 整窗 OCR | ocr（整窗 114 行字） | ✓ | 3400-7800 | T1 坐标来源表_数据.json |\n| Electron | DSH --by text | text（1.5s 硬超时后降级） | ✗ | 3370 | T3 任务回执 |\n| Electron | DSH --by uia | uia（py_uia 单次 COM 挂 60s） | ✗ | 61700 | T3 遗留项（本轮按 20s 上限直接杀，不复现） |\n| 任意 | 优化前找元素 | OCR 全屏 | ✓ | ≈13000 | 团队任务基线（13 秒） |\n\n| 回归门槛 | 结果 |\n|---|---|\n| Electron+CDP 命中 < 1s（任务判据：13s → 1s 内） | pass |\n| Win32 UIA 命中 < 1s | skip(N/A) |\n| 浏览器命中 < 1.5s | skip(N/A) |\n| 第二个 Electron 命中 < 1.5s | skip(N/A) |\n| auto 不卡死：未命中也要 < 5s（原病：62s） | pass |\n\n- 最快：**DSH** 315ms ｜ 最慢：**dsh-pet 桌宠** 1865ms\n- N/A 记事本：进程未运行（notepad.exe），按约束不启动程序\n- N/A Edge：进程未运行（msedge.exe），按约束不启动程序\n- N/A 豆包：窗口在但不显示（托盘/已关窗）：AR像素小游戏制作流程咨询 - 豆包|Chrome_WidgetWin_1|hwnd=2687460; 钉钉|Qt51511QWindowIcon|hwnd=3998664; 钉钉 - 文档|Chrome_WidgetWin_1|hwnd=69142334 —— 主链路只枚举可见窗口，取不到就 N/A"
+}

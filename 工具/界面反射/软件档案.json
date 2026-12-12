@@ -1,0 +1,34 @@
+{
+ "updated": "2026-11-19T00:5x+08:00",
+ "apps": {
+  "剪映": {
+   "exe": "E:\\JianyingPro\\JianyingPro.exe",
+   "window": "剪映专业版",
+   "probe_tag": "剪映",
+   "exit": "taskkill 全部 JianyingPro 进程（语义关窗无效，Alt+F4 只关内层）",
+   "notes": "启动先弹 AI Ultra 会员推广（点右上 ✕）；剪映Hub 要邀请码；点「开始创作」会建空草稿"
+  },
+  "钉钉": {
+   "exe": "C:\\Program Files (x86)\\DingDing\\DingtalkLauncher.exe",
+   "args": "/run:desktop",
+   "window": "钉钉",
+   "probe_tag": "钉钉",
+   "exit": "关闭按钮可按名字点（语义可用）",
+   "notes": "内容区是 Chromium，语义只到窗口按钮"
+  },
+  "记事本": {
+   "exe": "C:\\Windows\\System32\\notepad.exe",
+   "window": "Notepad",
+   "probe_tag": "Notepad",
+   "exit": "语义点关闭",
+   "notes": "内容是 Pane，编辑区读不到"
+  },
+  "DSH": {
+   "exe": "E:\\DSH-NEXT\\DSH NEXT.exe",
+   "window": "DeepSeek Harness",
+   "probe_tag": "DSH",
+   "exit": "【重启】应用 → 退出并重启 → 确认框点「继续」。别用 WMI 拉起（三次都没起来）。不要直接关闭",
+   "notes": "Electron 只有 3 个节点全靠像素；重启会断所有会话进行中轮次；菜单「应用」约 (180,28)"
+  }
+ }
+}

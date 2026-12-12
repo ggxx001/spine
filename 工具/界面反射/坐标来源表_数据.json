@@ -1,0 +1,155 @@
+{
+  "when": "2026-11-29 22:11:00",
+  "want": "新会话",
+  "rows": [
+    {
+      "window": "DSH (Electron/Chromium)",
+      "hwnd": 23465410,
+      "title": "评估脊髓与桌面自动化能力 — DeepSeek Harness",
+      "win32_rect": [
+        -11,
+        -11,
+        2582,
+        1390
+      ],
+      "uia": {
+        "ok": false,
+        "ms": 201,
+        "how": "none",
+        "rect": null,
+        "note": "UIA 树里没有「新会话」：扫了 1 个节点，其中 1 个有名字；在 Window/Chrome_WidgetWin_1 上 GetChildren 超过 120ms 不返回，该支子树不可读",
+        "scan_ms": null
+      },
+      "cdp": {
+        "ok": true,
+        "rect": [
+          18,
+          186,
+          318,
+          87
+        ],
+        "screen": [
+          177,
+          229
+        ],
+        "ms": 74,
+        "how": "cdp",
+        "err": null,
+        "text_hit": "新会话",
+        "port": 9223
+      },
+      "ocr": {
+        "ok": true,
+        "ms": 7774,
+        "n": 114,
+        "ms_engine": 6572,
+        "hit": {
+          "text": "新会话",
+          "score": 0.997,
+          "box": [
+            123,
+            212,
+            110,
+            34
+          ],
+          "center": [
+            178,
+            229
+          ]
+        }
+      }
+    },
+    {
+      "window": "经典 Win32（自建 STATIC+BUTTON）",
+      "hwnd": 11927648,
+      "title": "spine_win32_probe（自建）",
+      "note": "记事本一类经典 Win32 程序的替身；本会话沙箱里 notepad/charmap 拉不起来",
+      "win32_rect": [
+        80,
+        80,
+        460,
+        300
+      ],
+      "uia": {
+        "ok": true,
+        "ms": 18,
+        "how": "self",
+        "rect": [
+          121,
+          205,
+          220,
+          64
+        ],
+        "note": null,
+        "scan_ms": 11
+      },
+      "cdp": {
+        "ok": false,
+        "err": "不适用（该程序没有 DevTools 端口）"
+      },
+      "ocr": {
+        "ok": true,
+        "ms": 1553,
+        "n": 4,
+        "ms_engine": 1512,
+        "hit": {
+          "text": "新会话",
+          "score": 0.999,
+          "box": [
+            201,
+            226,
+            59,
+            22
+          ],
+          "center": [
+            230,
+            237
+          ]
+        }
+      },
+      "cross_check_uia_vs_ocr_px": [
+        80,
+        21,
+        81,
+        21
+      ]
+    },
+    {
+      "window": "Edge (Chromium 浏览器)",
+      "err": "沙箱内 Edge 拉不起来（进程退出码 2147483651，无窗口）",
+      "devtools_ok": false
+    },
+    {
+      "window": "豆包 (Electron)",
+      "err": "沙箱内拉不起窗口（进程退出码 0）"
+    },
+    {
+      "window": "DSH 重复测量（热）",
+      "cdp_ms": [
+        62,
+        41,
+        53
+      ],
+      "ocr_ms": [
+        5970,
+        3456,
+        6694
+      ],
+      "uia_ms": [
+        128,
+        125
+      ]
+    },
+    {
+      "window": "端口不通（9299 无监听）",
+      "cdp": {
+        "ok": false,
+        "ms": 155,
+        "内部ms": 155,
+        "how": "err",
+        "err": "端口 9299 未开放（CDP 没开）"
+      }
+    }
+  ],
+  "notes": []
+}

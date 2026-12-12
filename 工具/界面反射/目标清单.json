@@ -1,0 +1,269 @@
+{
+ "updated": "2026-11-18T21:35+08:00",
+ "goals": [
+  {
+   "goal": "self_check",
+   "why": "自动补货：四套界面就绪",
+   "tries": 1,
+   "status": "failed",
+   "at": "2026-12-01T02:01:08+08:00",
+   "note": "1 项失败"
+  },
+  {
+   "goal": "self_check",
+   "why": "自动补货：四套界面就绪",
+   "tries": 1,
+   "status": "failed",
+   "at": "2026-12-02T02:01:13+08:00",
+   "note": "1 项失败"
+  },
+  {
+   "goal": "self_check",
+   "why": "自动补货：四套界面就绪",
+   "tries": 1,
+   "status": "failed",
+   "at": "2026-12-03T02:00:15+08:00",
+   "note": "1 项失败"
+  },
+  {
+   "goal": "self_check",
+   "why": "自动补货：四套界面就绪",
+   "tries": 1,
+   "status": "failed",
+   "at": "2026-12-04T02:01:08+08:00",
+   "note": "1 项失败"
+  },
+  {
+   "goal": "snapshot",
+   "why": "自动补货：留一张底",
+   "tries": 1,
+   "status": "failed",
+   "at": "2026-12-04T02:01:09+08:00",
+   "note": "snap_020108.png"
+  },
+  {
+   "goal": "self_check",
+   "why": "自动补货：四套界面就绪",
+   "tries": 1,
+   "status": "failed",
+   "at": "2026-12-05T02:00:14+08:00",
+   "note": "1 项失败"
+  },
+  {
+   "goal": "self_check",
+   "why": "自动补货：四套界面就绪",
+   "tries": 1,
+   "status": "failed",
+   "at": "2026-12-06T02:00:25+08:00",
+   "note": "1 项失败"
+  },
+  {
+   "goal": "self_check",
+   "why": "自动补货：四套界面就绪",
+   "tries": 1,
+   "status": "failed",
+   "at": "2026-12-08T02:00:06+08:00",
+   "note": "1 项失败"
+  },
+  {
+   "goal": "self_check",
+   "why": "自动补货：四套界面就绪",
+   "tries": 1,
+   "status": "failed",
+   "at": "2026-12-09T02:00:24+08:00",
+   "note": "1 项失败"
+  },
+  {
+   "goal": "self_check",
+   "why": "自动补货：四套界面就绪",
+   "tries": 1,
+   "status": "failed",
+   "at": "2026-12-11T02:00:13+08:00",
+   "note": "1 项失败"
+  },
+  {
+   "goal": "show_ready",
+   "why": "自动补货：看清当前屏幕",
+   "tries": 1,
+   "status": "done",
+   "at": "2026-12-01T02:00:59+08:00",
+   "note": "屏幕 [2560, 1440]，input_box 3，overlay False"
+  },
+  {
+   "goal": "snapshot",
+   "why": "自动补货：留一张底",
+   "tries": 1,
+   "status": "done",
+   "at": "2026-12-01T02:01:09+08:00",
+   "note": "snap_020108.png"
+  },
+  {
+   "goal": "show_ready",
+   "why": "自动补货：看清当前屏幕",
+   "tries": 1,
+   "status": "done",
+   "at": "2026-12-02T02:01:02+08:00",
+   "note": "屏幕 [2560, 1440]，input_box 3，overlay False"
+  },
+  {
+   "goal": "snapshot",
+   "why": "自动补货：留一张底",
+   "tries": 1,
+   "status": "done",
+   "at": "2026-12-02T02:01:14+08:00",
+   "note": "snap_020113.png"
+  },
+  {
+   "goal": "show_ready",
+   "why": "自动补货：看清当前屏幕",
+   "tries": 1,
+   "status": "done",
+   "at": "2026-12-03T02:00:05+08:00",
+   "note": "屏幕 [2560, 1440]，input_box 2，overlay False"
+  },
+  {
+   "goal": "snapshot",
+   "why": "自动补货：留一张底",
+   "tries": 1,
+   "status": "done",
+   "at": "2026-12-03T02:00:16+08:00",
+   "note": "snap_020015.png"
+  },
+  {
+   "goal": "show_ready",
+   "why": "自动补货：看清当前屏幕",
+   "tries": 1,
+   "status": "done",
+   "at": "2026-12-04T02:00:58+08:00",
+   "note": "屏幕 [2560, 1440]，input_box 1，overlay False"
+  },
+  {
+   "goal": "show_ready",
+   "why": "自动补货：看清当前屏幕",
+   "tries": 1,
+   "status": "done",
+   "at": "2026-12-05T02:00:07+08:00",
+   "note": "屏幕 [2560, 1440]，input_box 3，overlay True"
+  },
+  {
+   "goal": "snapshot",
+   "why": "自动补货：留一张底",
+   "tries": 1,
+   "status": "done",
+   "at": "2026-12-05T02:00:15+08:00",
+   "note": "snap_020014.png"
+  },
+  {
+   "goal": "show_ready",
+   "why": "自动补货：看清当前屏幕",
+   "tries": 1,
+   "status": "done",
+   "at": "2026-12-06T02:00:09+08:00",
+   "note": "屏幕 [2560, 1440]，input_box 3，overlay True"
+  },
+  {
+   "goal": "snapshot",
+   "why": "自动补货：留一张底",
+   "tries": 1,
+   "status": "done",
+   "at": "2026-12-06T02:00:27+08:00",
+   "note": "snap_020025.png"
+  },
+  {
+   "goal": "show_ready",
+   "why": "自动补货：看清当前屏幕",
+   "tries": 1,
+   "status": "done",
+   "at": "2026-12-07T02:00:04+08:00",
+   "note": "屏幕 [2560, 1440]，input_box 3，overlay False"
+  },
+  {
+   "goal": "self_check",
+   "why": "自动补货：四套界面就绪",
+   "tries": 1,
+   "status": "done",
+   "at": "2026-12-07T02:00:10+08:00",
+   "note": "0 项失败"
+  },
+  {
+   "goal": "snapshot",
+   "why": "自动补货：留一张底",
+   "tries": 1,
+   "status": "done",
+   "at": "2026-12-07T02:00:10+08:00",
+   "note": "snap_020010.png"
+  },
+  {
+   "goal": "show_ready",
+   "why": "自动补货：看清当前屏幕",
+   "tries": 1,
+   "status": "done",
+   "at": "2026-12-08T02:00:01+08:00",
+   "note": "屏幕 [2560, 1440]，input_box 1，overlay False"
+  },
+  {
+   "goal": "snapshot",
+   "why": "自动补货：留一张底",
+   "tries": 1,
+   "status": "done",
+   "at": "2026-12-08T02:00:06+08:00",
+   "note": "snap_020006.png"
+  },
+  {
+   "goal": "show_ready",
+   "why": "自动补货：看清当前屏幕",
+   "tries": 1,
+   "status": "done",
+   "at": "2026-12-09T02:00:10+08:00",
+   "note": "屏幕 [2560, 1440]，input_box 1，overlay False"
+  },
+  {
+   "goal": "snapshot",
+   "why": "自动补货：留一张底",
+   "tries": 1,
+   "status": "done",
+   "at": "2026-12-09T02:00:27+08:00",
+   "note": "snap_020024.png"
+  },
+  {
+   "goal": "show_ready",
+   "why": "自动补货：看清当前屏幕",
+   "tries": 1,
+   "status": "done",
+   "at": "2026-12-11T02:00:07+08:00",
+   "note": "屏幕 [2560, 1440]，input_box 0，overlay False"
+  },
+  {
+   "goal": "snapshot",
+   "why": "自动补货：留一张底",
+   "tries": 1,
+   "status": "done",
+   "at": "2026-12-11T02:00:13+08:00",
+   "note": "snap_020013.png"
+  },
+  {
+   "goal": "show_ready",
+   "why": "自动补货：看清当前屏幕",
+   "tries": 1,
+   "status": "done",
+   "at": "2026-12-12T02:00:50+08:00",
+   "note": "屏幕 [2560, 1440]，input_box 2，overlay False"
+  },
+  {
+   "goal": "self_check",
+   "why": "自动补货：四套界面就绪",
+   "tries": 1,
+   "status": "failed",
+   "at": "2026-12-12T02:01:28+08:00",
+   "note": "1 项失败"
+  },
+  {
+   "goal": "snapshot",
+   "why": "自动补货：留一张底",
+   "tries": 1,
+   "status": "done",
+   "at": "2026-12-12T02:01:29+08:00",
+   "note": "snap_020128.png"
+  }
+ ]
+}

@@ -1,0 +1,135 @@
+{
+  "_说明": "界面元素表（world 层）：执行器只读这张表，不写死坐标。offsets 用窗口矩形的相对位置（右下角为负），selectors 给浏览器端用。改界面只改这里。",
+  "version": 1,
+  "updated": "2026-11-18T18:30+08:00",
+  "interfaces": {
+    "钉钉": {
+      "kind": "desktop",
+      "match": {
+        "title": "钉钉",
+        "class": "Qt*"
+      },
+      "window": {
+        "maximize": true,
+        "verify_foreground": true
+      },
+      "elements": {
+        "input_box": {
+          "type": "offset",
+          "from": "right_bottom",
+          "dx": -470,
+          "dy": -132,
+          "note": "150% 缩放下实测命中"
+        },
+        "upload_menu": {
+          "type": "offset",
+          "from": "right_bottom",
+          "dx": -1100,
+          "dy": -60,
+          "note": "工具行「文件夹↑」，B 路用"
+        },
+        "send_enter": {
+          "type": "key",
+          "key": "ENTER"
+        }
+      },
+      "checks": {
+        "after_paste": "预览缩略图出现（截图存档人工/哈希复核）",
+        "after_send": "气泡出现「时长 | 体积」"
+      },
+      "script": "钉钉-发文件.ps1",
+      "status": "可用（DryRun 通过）"
+    },
+    "B站": {
+      "kind": "browser",
+      "url": "https://member.bilibili.com/platform/upload/video/frame",
+      "require": {
+        "cdp": 9222,
+        "logged_in": true
+      },
+      "elements": {
+        "upload_input": {
+          "type": "selector",
+          "value": "input[type=file]",
+          "note": "大文件走 DOM.setFileInputFiles"
+        },
+        "partition": {
+          "type": "selector",
+          "value": "#partition",
+          "note": "默认沿用上次的「音乐」，必须手动改"
+        },
+        "cover_entry": {
+          "type": "selector",
+          "value": "#cover-upload",
+          "note": "画布编辑器会卡死；实测「添加封面」按钮的选择器不唯一（Rect 抓到整页容器），站内 UI 自动化不稳 —— 退回：脚本生成 16:9 封面图，人工点一次上传"
+        },
+        "publish": {
+          "type": "selector",
+          "value": "#submit-btn"
+        }
+      },
+      "checks": {
+        "auto": "上传完成（等「上传完成」文本）+ 标题写入并读回",
+        "manual": "封面（选择器不唯一）、创作声明（含AI生成内容选项 rect 全是 0，钩不住）、分区（默认沿用上次，必须人工改）",
+        "note": "2026-11-18 实测：分区字段能读到文本（例：科技数码），但下拉替换没做；声明面板两次点不开 → 停手"
+      },
+      "script": "B站-投稿.ps1",
+      "status": "可用到待发布（封面/声明/分区人工）"
+    },
+    "抖音": {
+      "kind": "browser",
+      "url": "https://creator.douyin.com/creator-micro/content/upload",
+      "require": {
+        "cdp": 9222,
+        "logged_in": true
+      },
+      "elements": {
+        "upload_input": {
+          "type": "selector",
+          "value": "input[type=file]"
+        },
+        "cover_tab": {
+          "type": "selector",
+          "value": "[data-e2e=cover-tab]"
+        },
+        "cover_upload": {
+          "type": "selector",
+          "value": "[data-e2e=cover-upload]"
+        },
+        "publish": {
+          "type": "selector",
+          "value": "[data-e2e=publish-btn]"
+        },
+        "cover_flow": {
+          "type": "flow",
+          "steps": [
+            "点 设置封面/选择封面",
+            "set_file(input[type=file][accept*=bmp])",
+            "点面板里最后一个 完成",
+            "竖版自动生成"
+          ],
+          "note": "2026-11-18 实测通过"
+        }
+      },
+      "checks": {
+        "after_publish": "作品管理列表出现新条目；封面竖版在站内弹窗点「完成」才算保存",
+        "auto": "上传完成 + 标题（原生 setter）+ 横封面（竖版自动生成）",
+        "manual": "自主声明、合集、位置等"
+      },
+      "script": "抖音-投稿.ps1",
+      "status": "可用到待发布（封面自动，声明待验）"
+    },
+    "Edge": {
+      "kind": "app",
+      "exe": "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+      "profile": "D:\\嘎嘎大鱼\\edgeprof",
+      "port": 9222,
+      "checks": {
+        "ready": "http://127.0.0.1:9222/json/version 返回 200",
+        "close": "走 CDP Browser.close，不强杀（强杀会弹「继续使用」向导）"
+      },
+      "script": "Edge-启动.ps1",
+      "status": "已通（启动/优雅关闭）"
+    }
+  }
+}

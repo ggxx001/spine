@@ -1,0 +1,21 @@
+[
+ {
+  "wait": 0.4
+ },
+ {
+  "click_rel": [
+   0.5,
+   0.6
+  ],
+  "window": "_e2e_target"
+ },
+ {
+  "type": "端到端自检 123"
+ },
+ {
+  "expect": {
+   "window": "_e2e_target",
+   "text": "端到端自检"
+  }
+ }
+]

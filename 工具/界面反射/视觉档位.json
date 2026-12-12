@@ -1,0 +1,19 @@
+{
+  "mode": "worker",
+  "_说明": "视觉栈档位。worker=YOLO+OCR 住独立进程（默认，核心 <300MB）；inproc=回滚到进程内旧路径。解析顺序：环境变量 SPINE_VISION_MODE > 本文件 > 默认 worker。看门/自愈重启用 pythonw 拉起不传环境变量，所以回滚改这里才持久。改完下次重启生效，当前进程用 /health 的 vision_mode_src 看是不是 file。",
+  "_改法": "mode 改这里；内存预算键 rss_budget_mb / over_budget_action / over_budget_cooldown_s / ready_wait_s / growth_* 也只改值、别改名（视觉进程.py 里 TIER_FILE 写死 视觉档位.json）。预算优先级：worker 的 --rss-budget > SPINE_VISION_RSS_BUDGET > 本文件 > 默认 3584。",
+  "rss_budget_mb": 3584,
+  "over_budget_action": "downgrade",
+  "over_budget_cooldown_s": 60,
+  "ready_wait_s": 30,
+  "growth_action": "restart",
+  "growth_warmup_s": 60,
+  "growth_pct": 8.0,
+  "growth_cooldown_s": 60,
+  "growth_max": 40,
+  "growth_window_s": 1800,
+  "drain_wait_s": 10,
+  "_预算说明": "rss_budget_mb：worker 内存预算（MB），判据 max(私有提交,工作集)；默认 3584 = CUDA 档实测峰值 3.12GB + 约 12% 余量（交接\\脊髓-内存预算.md）。over_budget_action：downgrade=降档(cuda→cpu)+告警（默认，已是 cpu 档就只告警）/ restart=重启 worker（10 分钟最多 3 次 + 5/15/60s 退避）/ alert=只告警不发动作。over_budget_cooldown_s：同一超限状态里两个动作的最小间隔秒数。",
+  "_增长说明": "ready_wait_s：/vision 在模型未就绪（降档重载/重启恢复窗口）时最多等 ready 的秒数，超时才回 503，body 写原因与已等待秒数。growth_action：增长回收动作（restart/downgrade/alert/off，默认 restart；off=只观测不动作，只记录/暴露涨幅、不 restart 不降档，用于量「单进程连续跑 30 分钟到底涨多少」，env 也支持 SPINE_VISION_GROWTH=off）——以 worker 本次生命期的**预热后基线**（ready 后再等 growth_warmup_s=60s，窗口内只记录不判定，窗口结束取窗口上沿并冻结；/health.baseline_source=warm，设 growth_warmup_s=0 才回退旧 cold 口径，旧口径 ready+20s 取点会落在 1040–1060MB 冷启动低点、把稳态 1228–1469MB 读成 +18%~+40%）为参照，涨幅 ≥ growth_pct% 时**立刻进入 draining（新 /vision 回 503+Retry-After）**，再等 inflight 归零，最多等 drain_wait_s 秒，超时强制回收；growth_cooldown_s=两次动作最小间隔，growth_max/growth_window_s=滑动窗口内次数上限（现在 40 次/30 分钟，与下面值一致）。重载或重启会把基线清零。growth_pct 必须小于外部判据 10%（默认 8%）——回收阈值高于判据，等于回收发生在越线之后。drain_wait_s：draining 最长等 inflight==0 的秒数（fix-4 新增，0=不等直接强制）。",
+  "_历史": "2026-12-05 C7：由 SPINE_VISION_MODE 环境变量改为文件兜底，起因是回滚写在环境里，看门重启后静默失效。 ｜ 2026-12-06（节点 1c753d90）：加内存预算三键（rss_budget_mb / over_budget_action / over_budget_cooldown_s），默认 3584MB·降档+告警。 ｜ 2026-12-06 fix-1（review-1 C1/C3）：加 ready_wait_s=30 与增长回收五键（growth_action=restart / growth_pct=10 / growth_cooldown_s=120 / growth_max=10 / growth_window_s=1800）。 ｜ 2026-12-06 fix-3（review-2 C2/B1）：growth_pct 10→8——**当时**的外部判据是「任意时刻（含推理尖峰）采样涨幅 ≤10%」，回收阈值必须落在判据之下，否则回收动作发生在越线之后（实测旧阈值触发 +10.1%）。8% 是默认值，仍由本键配置；配置成 >10 会被测试 T12 拦下。⚠️ 这句话里的「≤10% 含峰」判据 **2026-12-07 已被指挥者裁定推翻**，现行判据是常驻漂移 max_growth_steady_pct≤10%（含峰只作披露）。 ｜ 2026-12-06 fix-4（review-2 C1）：加 drain_wait_s=10；增长回收从「等 inflight==0 才决策」改成「越线立刻 draining 拒绝新请求 → 等排空（≤drain_wait_s）→ 动作」，采样 1s→250ms。 ｜ 2026-12-06 fix-4b（review-3 m4）：growth_cooldown_s 120→60、growth_max 10→40；_增长说明 与文档 §6/§7.4 曾写「默认 10 次/30 分钟」，与文件实际值矛盾，2026-12-07 fix-5 按文件改正。 ｜ 2026-12-07 fix-9（review-7 C1/m6）：加 growth_warmup_s=60（预热后基线，窗口内不判，取窗口上沿；baseline_source=warm/cold）与 growth_action=off（纯漂移诊断，只记不动作）；本条历史里 fix-3 的「含峰≤10%」判据已按上文标注为已推翻。"
+}

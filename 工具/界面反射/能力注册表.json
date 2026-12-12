@@ -1,0 +1,621 @@
+{
+  "schema": "spine-capability-registry/0",
+  "saved_at": "2026-11-25T21:34:51+08:00",
+  "note": "脊髓能力注册表 v0.1（target_zone + name_hints）。由 _研究\\build_registry.py 从 v0.example 生成；数字全部有 provenance。",
+  "defaults": {
+    "integrity": "medium",
+    "dpi_pct": 100,
+    "screen": "2560x1440",
+    "os": "Windows 11"
+  },
+  "windows": {
+    "DSH NEXT|Chrome_WidgetWin_1": {
+      "key": "DSH NEXT|Chrome_WidgetWin_1",
+      "match": {
+        "exe": "DSH NEXT",
+        "cls": "Chrome_WidgetWin_1",
+        "title_regex": "DeepSeek Harness"
+      },
+      "display": "DSH（Electron 会话窗）",
+      "env": {
+        "integrity": "medium",
+        "dpi_pct": 100,
+        "screen": "2560x1440",
+        "os": "Windows 11"
+      },
+      "recommended_order": [
+        "L0",
+        "L1t",
+        "L1",
+        "L2",
+        "L3"
+      ],
+      "fastest": "L0",
+      "most_accurate": "L1",
+      "confidence": "partial",
+      "measured_at": "2026-11-25T21:06:00+08:00",
+      "notes": "文本层最省时但锚是 weak；身份最可信的是 L1（名字来自控件树）。",
+      "layers": {
+        "L0": {
+          "tier": "L0",
+          "status": "measured",
+          "n": 2,
+          "ok": 2,
+          "ok_rate": 1.0,
+          "p50_ms": 7,
+          "p95_ms": 63,
+          "wrong_rect": 0,
+          "ambiguous_silent": false,
+          "locate_only": false,
+          "notes": "命中回执 ms=7、cache.validate_ms=5；进程内热调用整条 63ms，服务首次 245ms（含模块 import）。键含标题，标题变即 miss。",
+          "provenance": {
+            "doc": "交接\\脊髓-变更日志.md",
+            "line": 146,
+            "tool": "反射服务 8811 auth=on",
+            "measured_at": "2026-11-25T21:06:00+08:00",
+            "n": 2,
+            "env": {
+              "integrity": "medium",
+              "dpi_pct": 100,
+              "screen": "2560x1440"
+            }
+          },
+          "target_zone": "any"
+        },
+        "L1t": {
+          "tier": "L1t",
+          "status": "measured",
+          "n": 4,
+          "ok": 3,
+          "ok_rate": 0.75,
+          "p50_ms": 382,
+          "p95_ms": 903,
+          "wrong_rect": 0,
+          "ambiguous_silent": false,
+          "locate_only": false,
+          "notes": "--by text 查「插件」364/382/416ms，rect 均为 [96,305,381,48]；第 4 次是反例 903ms（text_miss 后全链降级）。glyph_trusted=false、strength=weak，字形框不可点。",
+          "provenance": {
+            "doc": "交接\\脊髓-文本层覆盖实测-20261125.md",
+            "line": 80,
+            "tool": "目标.py resolve / 脊髓统.py find（Blender Medium IL 链起 python 3.11，--no-write）",
+            "measured_at": "2026-11-25T20:47:00+08:00",
+            "n": 4,
+            "env": {
+              "integrity": "medium",
+              "dpi_pct": 100,
+              "screen": "2560x1440"
+            }
+          },
+          "target_zone": "any"
+        },
+        "L1": {
+          "tier": "L1",
+          "status": "measured",
+          "n": 1,
+          "ok": 1,
+          "ok_rate": 1.0,
+          "p50_ms": 668,
+          "p95_ms": 668,
+          "wrong_rect": 0,
+          "ambiguous_silent": false,
+          "locate_only": false,
+          "notes": "--by auto 668ms = uia 415 + uia_py 240；Electron 上 .NET helper 只有 3–4 节点（Low IL 会话），命中靠 python 兜底。",
+          "provenance": {
+            "doc": "交接\\脊髓-文本层覆盖实测-20261125.md",
+            "line": 82,
+            "tool": "目标.py resolve --by auto",
+            "measured_at": "2026-11-25T20:47:00+08:00",
+            "n": 1,
+            "env": {
+              "integrity": "medium",
+              "dpi_pct": 100,
+              "screen": "2560x1440"
+            }
+          },
+          "target_zone": "any"
+        }
+      },
+      "name_hints": {
+        "插件": {
+          "zone": "shallow",
+          "p50_ms": 364,
+          "note": "Button[96,305,381,48]；text 364ms / L0 7ms"
+        },
+        "会话": {
+          "zone": "shallow",
+          "p50_ms": 60,
+          "note": "Tree[92,480,397,602]；L1t 60ms"
+        },
+        "新建会话": {
+          "zone": "shallow",
+          "p50_ms": 31,
+          "note": "Button[117,108,346,37]；DFS 31ms"
+        },
+        "最小化": {
+          "zone": "shallow",
+          "p50_ms": 11,
+          "note": "标题栏；DFS 11ms"
+        },
+        "已完成": {
+          "zone": "deep",
+          "p50_ms": 200,
+          "note": "虚拟化列表 y=-8180；DFS 200ms 打满 cap 未命中"
+        }
+      }
+    },
+    "explorer|CabinetWClass": {
+      "key": "explorer|CabinetWClass",
+      "match": {
+        "exe": "explorer",
+        "cls": "CabinetWClass",
+        "title_regex": null
+      },
+      "display": "资源管理器（文件列表）",
+      "env": {
+        "integrity": "medium",
+        "dpi_pct": 100,
+        "screen": "2560x1440",
+        "os": "Windows 11"
+      },
+      "recommended_order": [
+        "L0",
+        "L1",
+        "L2",
+        "L3"
+      ],
+      "fastest": "L1",
+      "most_accurate": "L1",
+      "confidence": "partial",
+      "measured_at": "2026-11-25T20:47:00+08:00",
+      "notes": "文本层在这个窗口要花 100ms 左右才判 miss，auto 应跳过它或把它的预算压到 120ms 以内。 文本层只读到地址栏 3 字（文件列表无文本层）；L1 的 605ms 是工具栏搜索按钮，属浅层。",
+      "layers": {
+        "L1": {
+          "tier": "L1",
+          "status": "measured",
+          "n": 2,
+          "ok": 2,
+          "ok_rate": 1.0,
+          "p50_ms": 605,
+          "p95_ms": 616,
+          "wrong_rect": 0,
+          "ambiguous_silent": false,
+          "locate_only": false,
+          "notes": "--by text 降级后 uia 命中 Button「搜索」[1240,1374,45,33] 616ms；--by auto 同 rect 593ms。",
+          "provenance": {
+            "doc": "交接\\脊髓-文本层覆盖实测-20261125.md",
+            "line": 85,
+            "tool": "脊髓统.py find",
+            "measured_at": "2026-11-25T20:47:00+08:00",
+            "n": 2,
+            "env": {
+              "integrity": "medium",
+              "dpi_pct": 100,
+              "screen": "2560x1440"
+            }
+          },
+          "target_zone": "shallow"
+        },
+        "L1t": {
+          "tier": "L1t",
+          "status": "measured",
+          "n": 1,
+          "ok": 0,
+          "ok_rate": 0.0,
+          "p50_ms": null,
+          "p95_ms": null,
+          "wrong_rect": 0,
+          "ambiguous_silent": false,
+          "locate_only": false,
+          "notes": "text_miss：只读到地址栏 3 个字，文件列表没有 TextPattern。",
+          "provenance": {
+            "doc": "交接\\脊髓-文本层覆盖实测-20261125.md",
+            "line": 85,
+            "tool": "脊髓统.py find --by text",
+            "measured_at": "2026-11-25T20:47:00+08:00",
+            "n": 1,
+            "env": {
+              "integrity": "medium",
+              "dpi_pct": 100,
+              "screen": "2560x1440"
+            }
+          },
+          "target_zone": "any"
+        }
+      }
+    },
+    "Notepad|Notepad": {
+      "key": "Notepad|Notepad",
+      "match": {
+        "exe": "Notepad",
+        "cls": "Notepad",
+        "title_regex": null
+      },
+      "display": "记事本（Win11 新版）",
+      "env": {
+        "integrity": "medium",
+        "dpi_pct": 100,
+        "screen": "2560x1440",
+        "os": "Windows 11"
+      },
+      "recommended_order": [
+        "L0",
+        "L1t",
+        "L1",
+        "L2",
+        "L3"
+      ],
+      "fastest": "L1t",
+      "most_accurate": "L1t",
+      "confidence": "partial",
+      "measured_at": "2026-11-25T20:33:00+08:00",
+      "notes": "标题栏按钮必须先走 L2，别在 L1 里空等超时。",
+      "layers": {
+        "L1": {
+          "tier": "L1",
+          "status": "partial",
+          "wrong_rect": 0,
+          "ambiguous_silent": false,
+          "locate_only": false,
+          "notes": "正文可枚举；但标题栏的最小化/最大化/关闭不在 UIA 树里（走 L2 Win32 兜底）。",
+          "provenance": {
+            "doc": "交接\\脊髓-固定失败弧修复-20261124.md",
+            "line": 22,
+            "tool": "uia_helper / 语义.py tree",
+            "measured_at": "2026-11-24T23:30:00+08:00",
+            "n": 3,
+            "env": {
+              "integrity": "medium",
+              "dpi_pct": 100,
+              "screen": "2560x1440"
+            }
+          },
+          "target_zone": "shallow"
+        },
+        "L1t": {
+          "tier": "L1t",
+          "status": "measured",
+          "n": 1,
+          "ok": 1,
+          "ok_rate": 1.0,
+          "p50_ms": 3,
+          "p95_ms": 3,
+          "wrong_rect": 0,
+          "ambiguous_silent": false,
+          "locate_only": false,
+          "notes": "GetText(400) 3ms / 扫描 49 节点。",
+          "provenance": {
+            "doc": "交接\\脊髓-文本层覆盖实测-20261125.md",
+            "line": 12,
+            "tool": "_text_probe 覆盖扫描",
+            "measured_at": "2026-11-25T20:33:00+08:00",
+            "n": 1,
+            "env": {
+              "integrity": "medium",
+              "dpi_pct": 100,
+              "screen": "2560x1440"
+            }
+          },
+          "target_zone": "shallow"
+        },
+        "L2": {
+          "tier": "L2",
+          "status": "measured",
+          "wrong_rect": 0,
+          "ambiguous_silent": false,
+          "locate_only": false,
+          "notes": "标题栏按钮用 ShowWindow/WM_SYSCOMMAND 兜底，回执 mode=win32（未单独计时）。",
+          "provenance": {
+            "doc": "交接\\脊髓-固定失败弧修复-20261124.md",
+            "line": 22,
+            "tool": "语义.py win32_action",
+            "measured_at": "2026-11-24T23:30:00+08:00",
+            "n": 3,
+            "env": {
+              "integrity": "medium",
+              "dpi_pct": 100,
+              "screen": "2560x1440"
+            }
+          },
+          "target_zone": "shallow"
+        }
+      }
+    },
+    "msedge|Chrome_WidgetWin_1": {
+      "key": "msedge|Chrome_WidgetWin_1",
+      "match": {
+        "exe": "msedge",
+        "cls": "Chrome_WidgetWin_1",
+        "title_regex": null
+      },
+      "display": "Edge / Chromium 浏览器",
+      "env": {
+        "integrity": "medium",
+        "dpi_pct": 100,
+        "screen": "2560x1440",
+        "os": "Windows 11"
+      },
+      "external_routes": [
+        {
+          "id": "cdp",
+          "budget_ms": 50,
+          "why": "TextPattern 与 Invoke 在 renderer 上都不成立；DOM/CDP 才是这条路。",
+          "provenance": {
+            "doc": "交接\\脊髓-文本层覆盖实测-20261125.md",
+            "line": 48,
+            "tool": null,
+            "measured_at": null,
+            "n": null,
+            "env": {
+              "integrity": "medium",
+              "dpi_pct": 100,
+              "screen": "2560x1440"
+            }
+          }
+        }
+      ],
+      "recommended_order": [
+        "L0",
+        "L1",
+        "L3"
+      ],
+      "fastest": "cdp",
+      "most_accurate": "cdp",
+      "confidence": "partial",
+      "measured_at": "2026-11-25T20:33:00+08:00",
+      "notes": "10–50ms 是提案区间，未在本机实测；标 partial 而不是 measured。 L1 只能定位不能激活（locate_only），文本层 unavailable。",
+      "layers": {
+        "L1": {
+          "tier": "L1",
+          "status": "partial",
+          "wrong_rect": 0,
+          "ambiguous_silent": false,
+          "locate_only": true,
+          "notes": "可定位，但 Chromium 的 Invoke 是假绿（返回 ok、URL 不变）。只能拿 rect，动作走 CDP。",
+          "provenance": {
+            "doc": "交接\\脊髓-通用性实测.md",
+            "line": 11,
+            "tool": "语义.py click",
+            "measured_at": "2026-11-21T18:00:00+08:00",
+            "n": 3,
+            "env": {
+              "integrity": "medium",
+              "dpi_pct": 100,
+              "screen": "2560x1440"
+            }
+          },
+          "target_zone": "shallow"
+        },
+        "L1t": {
+          "tier": "L1t",
+          "status": "unavailable",
+          "wrong_rect": 0,
+          "ambiguous_silent": false,
+          "locate_only": false,
+          "notes": "BFS 2000 节点找到 6 个 DocumentControl，GetTextPattern 全返回 None 或 COMError(-2147220991)；开屏幕阅读器标志后仍拿不到。renderer 不实现 TextPattern。",
+          "provenance": {
+            "doc": "交接\\脊髓-文本层覆盖实测-20261125.md",
+            "line": 23,
+            "tool": "_text_probe 覆盖扫描",
+            "measured_at": "2026-11-25T20:33:00+08:00",
+            "n": 2,
+            "env": {
+              "integrity": "medium",
+              "dpi_pct": 100,
+              "screen": "2560x1440"
+            }
+          },
+          "target_zone": "any"
+        }
+      }
+    },
+    "unknown|custom:复测靶场": {
+      "key": "unknown|custom:复测靶场",
+      "match": {
+        "exe": null,
+        "cls": null,
+        "title_regex": "复测靶场 ABC-123"
+      },
+      "display": "verifier 自建 Win32 靶场（78 UIA 节点，900x620）",
+      "env": {
+        "integrity": "low",
+        "dpi_pct": 100,
+        "screen": "2560x1440",
+        "os": "Windows 11"
+      },
+      "recommended_order": [
+        "L1",
+        "L3"
+      ],
+      "fastest": "L1",
+      "most_accurate": "L1",
+      "confidence": "partial",
+      "measured_at": "2026-11-25T19:39:00+08:00",
+      "notes": "浅层目标 L1 102–553ms 最快；深层/屏外 L1 要 5.7–5.9s 但只有它能找到，L3 0.6s 也找不到。p50 排序在这里会误导，需按目标位置分档。 同一层里 搜索 102ms 与 关闭 5851ms 差 57 倍，所以 L1 标 target_zone=shallow；深层/屏外见 name_hints（关闭 5851ms、屏幕外 5675ms）。",
+      "layers": {
+        "L1": {
+          "tier": "L1",
+          "status": "measured",
+          "n": 35,
+          "ok": 30,
+          "ok_rate": 0.857,
+          "p50_ms": 306,
+          "p95_ms": 5851,
+          "wrong_rect": 0,
+          "ambiguous_silent": true,
+          "locate_only": false,
+          "notes": "7 个目标各 5 次：搜索 102 / 刷新 204 / 查看 306（重名 2 个只返回第一个，不报数）/ Static 553 / 关闭 5851 / 屏外项 5675 / 隐藏按钮 0/5(5912)。FindAll(78 节点) 2086ms。",
+          "provenance": {
+            "doc": "交接\\脊髓-UIA独立复测-20261125.md",
+            "line": 24,
+            "line_range": "24-30",
+            "tool": ".NET UIAutomationClient FindFirst",
+            "measured_at": "2026-11-25T19:39:00+08:00",
+            "n": 35,
+            "env": {
+              "integrity": "low",
+              "dpi_pct": 100,
+              "screen": "2560x1440"
+            }
+          },
+          "target_zone": "shallow"
+        },
+        "L3": {
+          "tier": "L3",
+          "status": "measured",
+          "n": 28,
+          "ok": 23,
+          "ok_rate": 0.821,
+          "p50_ms": 596,
+          "p95_ms": 624,
+          "wrong_rect": 0,
+          "ambiguous_silent": false,
+          "locate_only": false,
+          "engines": {
+            "template": {
+              "status": "measured",
+              "n": 28,
+              "ok": 23,
+              "ok_rate": 0.821,
+              "p50_ms": 596,
+              "p95_ms": 624,
+              "wrong_rect": 0,
+              "ambiguous_silent": false,
+              "locate_only": false,
+              "notes": "按 Win32 GetWindowRect 真值裁模板后 5/5 精确命中；屏外项 0/5；重名只能命中学到的那一个（3/3）。",
+              "provenance": {
+                "doc": "交接\\脊髓-UIA独立复测-20261125.md",
+                "line": 24,
+                "line_range": "24-29",
+                "tool": "手眼.locate_any",
+                "measured_at": "2026-11-25T19:39:00+08:00",
+                "n": 28,
+                "env": {
+                  "integrity": "low",
+                  "dpi_pct": 100,
+                  "screen": "2560x1440"
+                }
+              }
+            },
+            "ocr": {
+              "status": "partial",
+              "n": null,
+              "ok": null,
+              "ok_rate": null,
+              "p50_ms": 585,
+              "p95_ms": 600,
+              "wrong_rect": 4,
+              "ambiguous_silent": false,
+              "locate_only": false,
+              "notes": "「搜索」命中但 box [565,423] 与真值 [528,311] 不符；「关闭」box [1054,698,502,18] 错；「刷新」0/5；Static 0/5。wrong_rect=4，禁止用于点击。",
+              "provenance": {
+                "doc": "交接\\脊髓-UIA独立复测-20261125.md",
+                "line": 24,
+                "line_range": "24-30",
+                "tool": "手眼.locate_text",
+                "measured_at": "2026-11-25T19:39:00+08:00",
+                "n": 25,
+                "env": {
+                  "integrity": "low",
+                  "dpi_pct": 100,
+                  "screen": "2560x1440"
+                }
+              }
+            }
+          },
+          "notes": "L3 整体 568–624ms，屏外 0/5；OCR 子引擎有假阳性，见 engines.ocr。",
+          "provenance": {
+            "doc": "交接\\脊髓-UIA独立复测-20261125.md",
+            "line": 24,
+            "tool": "手眼 locate_any/locate_text",
+            "measured_at": "2026-11-25T19:39:00+08:00",
+            "n": 28,
+            "env": {
+              "integrity": "low",
+              "dpi_pct": 100,
+              "screen": "2560x1440"
+            }
+          },
+          "target_zone": "any"
+        }
+      },
+      "name_hints": {
+        "搜索": {
+          "zone": "shallow",
+          "p50_ms": 102,
+          "note": "靶场直读"
+        },
+        "刷新": {
+          "zone": "shallow",
+          "p50_ms": 204,
+          "note": "靶场直读"
+        },
+        "查看": {
+          "zone": "shallow",
+          "p50_ms": 306,
+          "note": "靶场直读"
+        },
+        "关闭": {
+          "zone": "deep",
+          "p50_ms": 5851,
+          "note": "靶场直读；深层列表"
+        },
+        "屏幕外": {
+          "zone": "offscreen",
+          "p50_ms": 5675,
+          "note": "靶场直读"
+        },
+        "隐藏": {
+          "zone": "offscreen",
+          "p50_ms": 5912,
+          "note": "靶场直读"
+        }
+      }
+    },
+    "JianyingPro|unknown": {
+      "key": "JianyingPro|unknown",
+      "match": {
+        "exe": "JianyingPro",
+        "cls": null,
+        "title_regex": "剪映"
+      },
+      "display": "剪映（Qt/QML 自绘）",
+      "env": {
+        "integrity": "medium",
+        "dpi_pct": 100,
+        "screen": "2560x1440",
+        "os": "Windows 11"
+      },
+      "recommended_order": [
+        "L3"
+      ],
+      "fastest": "L3",
+      "most_accurate": "L3",
+      "confidence": "guess",
+      "measured_at": "2026-11-21T18:00:00+08:00",
+      "notes": "只确认了「UIA 不可用」，没测 L3 成绩——confidence 只能是 guess。",
+      "layers": {
+        "L1": {
+          "tier": "L1",
+          "status": "unavailable",
+          "wrong_rect": 0,
+          "ambiguous_silent": false,
+          "locate_only": false,
+          "notes": "QML 自绘，UIA 树 0 节点——结构上不存在可枚举控件，不是「没测」。",
+          "provenance": {
+            "doc": "交接\\反射层-操作手册.md",
+            "line": 284,
+            "tool": "语义.py tree",
+            "measured_at": "2026-11-21T18:00:00+08:00",
+            "n": 2,
+            "env": {
+              "integrity": "medium",
+              "dpi_pct": 100,
+              "screen": "2560x1440"
+            }
+          },
+          "target_zone": "any"
+        }
+      }
+    }
+  }
+}

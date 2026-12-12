@@ -1,0 +1,2690 @@
+# 序列.py —— 连续操作：按步骤跑「找→过闸→动→验」，每步重新定位（画面变了也不怕）
+# 用法: python 序列.py steps.json
+# 步骤格式: [{"click":"模板路径"},{"wait":1.0},{"stable":true},{"key":"^v"},{"expect_change":true}]
+import sys, os, json, time, socket, uuid, subprocess, tempfile as _tempfile
+import random      # 2026-12-09：成功步证据图抽样
+import threading   # 2026-12-08（节点 4ebc9ba6）：看门线程（signal kill / 配额 / 父任务）
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+try:
+    import 本地鉴权  # noqa: F401  （给访问 :8811 的请求自动加 token，服务开 SPINE_AUTH=on 时必需）
+except Exception:
+    pass
+import numpy as np, cv2
+from PIL import ImageGrab
+
+# 2026-12-07（任务对象）：回执里偶尔带 U+FFFD（窗口标题编码残留），
+# Windows 下 stdout 是 gbk 时 print 会抛 UnicodeEncodeError 把整个 runner 打死。
+# 只放宽错误处理，不改编码——调用方仍按原编码解。
+try:
+    sys.stdout.reconfigure(errors="replace")
+except Exception:
+    pass
+
+# ==== DPI 感知（2026-11-20 知鱼知乐补）：保证坐标与截图同坐标系 ====
+try:
+    import ctypes as _dpi_ct
+    try:
+        _dpi_ct.windll.shcore.SetProcessDpiAwareness(2)
+    except Exception:
+        _dpi_ct.windll.user32.SetProcessDPIAware()
+except Exception:
+    pass
+# ==== DPI 结束 ====
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+BASE = r"D:\嘎嘎大鱼"
+SHOTS = os.path.join(BASE, "训练", "ui-detect", "shots", "_手眼")
+PY = r"C:\Users\28579\AppData\Local\Programs\Python\Python311\python.exe"
+NO_WIN = 0x08000000
+# 2026-12-07 fix4b（M2）：单步墙钟上限。--step-timeout 覆盖，默认 60s。
+# 一处定义、act() 默认值与任务路径的「超上限即 failed」都用它，免得两处各写一个数。
+_STEP_TIMEOUT = 60.0
+
+# ==== 2026-12-07（fix3 B）子进程一律不露脸 ====
+# CREATE_NO_WINDOW 之外再叠 STARTUPINFO(SW_HIDE)：本节点（序列.py / 验收脚本）拉起的
+# 每个子进程都不许出现可见控制台，避免自己制造「抢前台」的源头。
+_SI_CACHE = []
+
+
+def _SI_HIDE():
+    """返回一个 STARTF_USESHOWWINDOW + SW_HIDE 的 STARTUPINFO（缓存一份，构不出来返回 None）。"""
+    if _SI_CACHE:
+        return _SI_CACHE[0]
+    try:
+        import ctypes as _ct
+        si = subprocess.STARTUPINFO()
+        si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        si.wShowWindow = 0          # SW_HIDE
+        _SI_CACHE.append(si)
+        return si
+    except Exception:
+        _SI_CACHE.append(None)
+        return None
+
+# ==== 2026-12-07（fix2）EcoQoS 执行节流：服务是 WMI 拉起的（工具\起程序.py），
+# 那条进程树里 Windows 给子进程套 EcoQoS，同一个 pwsh 动作从 1.1s 变成 2.4s、CPU 翻倍。
+# 实测（temp\fix2-wmi3.json，WMI 起 pythonw）：plain 2383/1906ms、关执行节流 1027ms、
+# 提到 ABOVE_NORMAL 1046ms。动作语义一字没动，只是别让系统把子进程降速。
+_PTS_T = None
+
+
+def _unthrottle(pid):
+    """给某个 pid 关掉 EcoQoS 执行速度节流（失败就当没这回事，绝不抛）。"""
+    global _PTS_T
+    try:
+        import ctypes as _ct
+        if _PTS_T is None:
+            class _PTS(_ct.Structure):
+                _fields_ = [("Version", _ct.c_ulong), ("ControlMask", _ct.c_ulong),
+                            ("StateMask", _ct.c_ulong)]
+            _PTS_T = _PTS
+        h = _ct.windll.kernel32.OpenProcess(0x0200, False, int(pid))
+        if not h:
+            return False
+        st = _PTS_T()
+        st.Version = 1
+        st.ControlMask = 0x1   # PROCESS_POWER_THROTTLING_EXECUTION_SPEED
+        st.StateMask = 0       # 0 = 不节流
+        ok = _ct.windll.kernel32.SetProcessInformation(_ct.c_void_p(h), 4,
+                                                       _ct.byref(st), _ct.sizeof(st))
+        _ct.windll.kernel32.CloseHandle(_ct.c_void_p(h))
+        return bool(ok)
+    except Exception:
+        return False
+
+
+try:
+    if __name__ == "__main__":
+        _unthrottle(os.getpid())   # runner 自己的截图/解码也别被降速
+except Exception:
+    pass
+
+
+# ==== 2026-12-09（节点 854e874d）单步时延：开关 / 分段计时 / 内存截图 / 常驻 pwsh 通道 ====
+# 口径与读数见 交接\脊髓-单步时延-20261209.md。三件事都不改动作语义：动作.ps1 一行没动，
+# 让位闸、前台复核、读回文本校验、幂等/效果判定、回执字段都还在；只换「谁来跑 pwsh」
+# 和「截图在哪算哈希」。开关默认开，可在 时延配置.json 或环境变量里关（不写死在代码里）。
+PWSH = "pwsh"
+_DELAY_CFG_FILE = os.path.join(HERE, "时延配置.json")
+_DELAY_CFG = {
+    "daemon": {"enabled": True, "idle_exit_s": 600.0, "start_timeout_s": 20.0},
+    "cap": {"evidence_sample": 0.05},
+    "observe": {"early_exit": True, "max_s": 0.8, "poll_s": 0.2, "confirm_s": 0.12},
+}
+_CFG_STATE = {"loaded": False, "path": _DELAY_CFG_FILE, "why": ""}
+_DAEMON_STATE_FILE = os.path.join(BASE, "运行", "守护", "pwsh通道.json")
+_STEP_JSONL = os.path.join(BASE, "运行", "时延", "steps.jsonl")
+
+# 段名固定 15 个：两跑之间段名集合必须一模一样，否则 p50 对不上（时延分解.py 按这张表出表）。
+SEG_NAMES = ("resolve", "gate", "foreground", "act", "observe", "cap", "hash", "effect",
+             "text", "verify", "retry", "evidence", "persist", "other", "total")
+
+
+def _delay_cfg_load():
+    """读 时延配置.json；缺文件/坏 json 都退回内置默认并把原因留在 _CFG_STATE（不装成功）。"""
+    try:
+        with open(_DELAY_CFG_FILE, encoding="utf-8") as f:
+            j = json.load(f)
+        for sec in ("daemon", "cap", "observe"):
+            if isinstance(j.get(sec), dict):
+                _DELAY_CFG.setdefault(sec, {}).update(j[sec])
+        _CFG_STATE.update(loaded=True, why="file")
+    except FileNotFoundError:
+        _CFG_STATE.update(loaded=False, why="缺文件，用内置默认")
+    except Exception as e:
+        _CFG_STATE.update(loaded=False, why="读不了：%s" % repr(e)[:120])
+
+
+def _cfg(path, default):
+    cur = _DELAY_CFG
+    for k in str(path).split("."):
+        if not isinstance(cur, dict) or k not in cur:
+            return default
+        cur = cur[k]
+    return cur
+
+
+def _env_flag(name):
+    """环境变量开关：None=没设；1/on/true/yes=开；0/off/false/no=关（其余当没设）。"""
+    v = os.environ.get(name)
+    if v is None or str(v).strip() == "":
+        return None
+    return str(v).strip().lower() not in ("0", "off", "false", "no")
+
+
+def cfg_daemon_on():
+    v = _env_flag("SPINE_PWSH_DAEMON")
+    return bool(_cfg("daemon.enabled", True)) if v is None else bool(v)
+
+
+def cfg_float(env, path, default):
+    v = os.environ.get(env)
+    if v is not None and str(v).strip() != "":
+        try:
+            return float(v)
+        except Exception:
+            pass
+    try:
+        return float(_cfg(path, default))
+    except Exception:
+        return float(default)
+
+
+def cfg_observe_on():
+    v = _env_flag("SPINE_OBSERVE_EARLY")
+    return bool(_cfg("observe.early_exit", True)) if v is None else bool(v)
+
+
+class _Prof(object):
+    """一步之内按段累计毫秒。段名固定（SEG_NAMES），未发生的段记 0——集合恒定才可比。
+
+    other = 本步墙钟 - 已记段之和（python 自身开销/没归段的零碎），不是误差掩盖：
+    它单列报出来，落在回执里谁都看得见。
+    """
+
+    def __init__(self):
+        self.started = time.time()
+        self.t = {k: 0.0 for k in SEG_NAMES if k not in ("other", "total")}
+
+    def add(self, seg, ms):
+        if seg in self.t:
+            self.t[seg] += max(0.0, float(ms))
+
+    def snapshot(self, total_ms=None):
+        d = {k: int(round(v)) for k, v in self.t.items()}
+        if total_ms is None:
+            total_ms = (time.time() - self.started) * 1000.0
+        d["total"] = int(round(max(0.0, float(total_ms))))
+        d["other"] = max(0, d["total"] - sum(d[k] for k in self.t))
+        return d
+
+
+_PROF = {"cur": None}
+
+
+def _prof_add(seg, ms):
+    p = _PROF["cur"]
+    if p is not None:
+        try:
+            p.add(seg, ms)
+        except Exception:
+            pass
+
+
+class _Shot(object):
+    """一次整屏快照：像素留在内存里，哈希进程内算；只有要留证时才落盘。
+
+    2026-12-09：原来每步固定 1 张 PNG（cap）+ 一个 脊髓.py hash 子进程 + 两次 imdecode 读回。
+    现在这三笔都省了：png 只在「失败」或「成功抽样命中」时写，哈希直接从内存数组算
+    （算法与 脊髓.py ahash 逐字一致：灰度 → 8x8 INTER_AREA → 与均值比 → 64 位 0/1 串）。
+    """
+
+    __slots__ = ("img", "path", "t", "_h")
+
+    def __init__(self, img):
+        self.img = img
+        self.path = ""
+        self.t = time.time()
+        self._h = None
+
+    def hash(self):
+        if self._h is None:
+            _t = time.time()
+            self._h = _phash(self.img)
+            _prof_add("hash", (time.time() - _t) * 1000.0)
+        return self._h
+
+    def save(self, tag="seq"):
+        if self.path:
+            return self.path
+        _t = time.time()
+        try:
+            d = os.path.join(SHOTS, time.strftime("%Y%m%d"))
+            os.makedirs(d, exist_ok=True)
+            if self.img is not None:
+                ok, buf = cv2.imencode(".png", self.img)
+                if ok:
+                    # 2026-12-09（节点 854e874d fix-2）：原来的名字只到毫秒，同一毫秒里的两张图
+                    # （抽样连拍、失败+抽样同刻）会**互相覆盖**——盘上文件比证据少，事后看上去像
+                    # 「少存了一张」，没有任何报错。改成 O_EXCL 独占创建，撞名就换下一个名字。
+                    data = buf.tobytes()
+                    base = "%s-%s-%03d" % (time.strftime("%H%M%S"), tag,
+                                           int(time.time() * 1000) % 1000)
+                    for _n in range(1000):
+                        p = os.path.join(d, base + ("" if not _n else "-%d" % _n) + ".png")
+                        try:
+                            fd = os.open(p, os.O_CREAT | os.O_EXCL | os.O_WRONLY
+                                         | getattr(os, "O_BINARY", 0), 0o666)
+                        except FileExistsError:
+                            continue
+                        try:
+                            with os.fdopen(fd, "wb") as f:
+                                f.write(data)
+                        except Exception:
+                            try:
+                                os.unlink(p)      # 写一半失败别留半张图冒充证据
+                            except Exception:
+                                pass
+                            raise
+                        self.path = p
+                        break
+                    else:
+                        # 撞名 1000 次还拿不到名字 = 落盘没成；不许返回空串装成「不需要证据」。
+                        log("证据落盘失败 tag=%s：1000 次撞名仍未拿到文件名" % tag)
+                else:
+                    log("证据落盘失败 tag=%s：cv2.imencode 返回 False（图坏了？）" % tag)
+        except Exception:
+            pass
+        finally:
+            _prof_add("evidence", (time.time() - _t) * 1000.0)
+        return self.path
+
+    def __str__(self):
+        return self.path or ""
+
+
+def _phash(img, size=8):
+    """进程内 8x8 均值哈希（与 脊髓.py ahash 同口径，输出同一串 64 位 0/1）。"""
+    try:
+        if img is None:
+            return None
+        g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if getattr(img, "ndim", 0) == 3 else img
+        small = cv2.resize(g, (int(size), int(size)), interpolation=cv2.INTER_AREA)
+        return "".join("1" if x else "0" for x in (small > small.mean()).flatten())
+    except Exception:
+        return None
+
+
+def _sp_img(x):
+    """_Shot / 路径 / ndarray → BGR 数组。effect 与哈希都从这里拿图，不再经 PNG 落盘读回。"""
+    try:
+        if x is None:
+            return None
+        if isinstance(x, _Shot):
+            return x.img
+        if isinstance(x, str):
+            return _imread(x)
+        return x
+    except Exception:
+        return None
+
+
+def _ev(x, tag="fail"):
+    """证据路径：_Shot 立刻落盘（失败必存、成功抽样存）；字符串原样返回；None → 空串。
+
+    2026-12-09（节点 854e874d fix-1）：签名带 tag。调用点 `_ev(after, "sample")` 以前撞上
+    单参签名 → TypeError 被外层 `except: pass` 吞掉，抽样证据一张都没落地。现在 tag 透传给
+    `_Shot.save(tag)`，文件名里的标记就是「谁要的这张图」。
+    """
+    try:
+        if isinstance(x, _Shot):
+            return x.save(tag)
+        return str(x or "")
+    except Exception as e:          # 落盘失败不许再静默：留一行，别让「没证据」看起来像「不需要证据」
+        log("证据落盘失败 tag=%s：%s: %s" % (tag, type(e).__name__, e))
+        return ""
+
+
+_DAEMON = {"obj": None, "last_src": "off", "last_err": "", "spawned": 0}
+_DAEMON_TOK = {"v": "", "at": 0.0}
+_DAEMON_TRY = {"at": 0.0}
+_DAEMON_TOKEN_FILE = os.path.join(BASE, "运行", "守护", "pwsh通道.token")
+_DAEMON_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_pwsh守护.py")
+
+
+def _daemon_port():
+    try:
+        return int(os.environ.get("SPINE_DAEMON_PORT") or _cfg("daemon.port", 8899))
+    except Exception:
+        return 8899
+
+
+def _daemon_token():
+    """读共享密钥（守护启动时写；读不到就空串，守护会拒，调用方回退短命 pwsh）。"""
+    if _DAEMON_TOK["v"] and (time.time() - _DAEMON_TOK["at"]) < 30:
+        return _DAEMON_TOK["v"]
+    try:
+        with open(_DAEMON_TOKEN_FILE, encoding="utf-8") as f:
+            _DAEMON_TOK.update(v=f.read().strip(), at=time.time())
+        return _DAEMON_TOK["v"]
+    except Exception:
+        return ""
+
+
+def _daemon_send(req, timeout=3.0):
+    """一次请求一行 JSON（127.0.0.1）；回 dict，连不上/回包坏 → None。"""
+    try:
+        s = socket.create_connection(("127.0.0.1", _daemon_port()), timeout=timeout)
+    except Exception as e:
+        _DAEMON["last_err"] = repr(e)[:160]
+        return None
+    try:
+        s.settimeout(timeout)
+        s.sendall((json.dumps(req, ensure_ascii=False) + "\n").encode("utf-8"))
+        buf = b""
+        while b"\n" not in buf and len(buf) < 8 * 1024 * 1024:
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            buf += chunk
+        if b"\n" not in buf:
+            return None
+        try:
+            return json.loads(buf.split(b"\n", 1)[0].decode("utf-8", "replace"))
+        except Exception:
+            return None
+    except Exception as e:
+        _DAEMON["last_err"] = repr(e)[:160]
+        return None
+    finally:
+        try:
+            s.close()
+        except Exception:
+            pass
+
+
+def _daemon_ping(timeout=0.5):
+    """探活。token 对不上（守护换过一代）就地刷新密钥重试一次——
+    否则会拿旧 token 一直敲到 20s 超时，白等一轮（2026-12-09 实测 21.5s 白等）。"""
+    tok = _daemon_token()
+    r = _daemon_send({"token": tok, "ping": True}, timeout=timeout)
+    if r and r.get("ok"):
+        return r
+    _err = str((r or {}).get("error") or "")
+    if "token" in _err:
+        _DAEMON_TOK.update(v="", at=0.0)
+        r = _daemon_send({"token": _daemon_token(), "ping": True}, timeout=timeout)
+        if r and r.get("ok"):
+            return r
+    return None
+
+
+def _daemon_spawn():
+    """按需拉起共享守护（detached：本进程退出后它继续活着，空闲自退）。"""
+    tok = uuid.uuid4().hex
+    try:
+        os.makedirs(os.path.dirname(_DAEMON_STATE_FILE), exist_ok=True)
+    except Exception:
+        pass
+    args = [sys.executable, _DAEMON_SCRIPT, "--port", str(_daemon_port()),
+            "--idle", str(cfg_float("SPINE_DAEMON_IDLE_S", "daemon.idle_exit_s", 600.0)),
+            "--token", tok]
+    flags = 0x00000008 | 0x00000200 | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    try:
+        subprocess.Popen(args, cwd=BASE, creationflags=flags, close_fds=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)
+    except Exception as e:
+        _DAEMON["last_err"] = "拉起守护失败：%s" % repr(e)[:150]
+        return False
+    _DAEMON["spawned"] = int(_DAEMON["spawned"]) + 1
+    _DAEMON_TRY["at"] = time.time()
+    _DAEMON_TOK.update(v="", at=0.0)     # 新守护会重写 token 文件，别用上一代的
+    return True
+
+
+def _daemon_ensure():
+    """确认有一条能用的守护；没有就拉一次。返回 True/False，绝不抛。"""
+    if not cfg_daemon_on():
+        _DAEMON["last_src"] = "off"
+        return False
+    if _daemon_ping():
+        _DAEMON["last_err"] = ""      # 通了就不留上次「连不上」的噪声
+        return True
+    if time.time() - _DAEMON_TRY["at"] < 3.0:      # 刚试过且没成，本步别再 spawn
+        return False
+    _DAEMON_TRY["at"] = time.time()
+    if not _daemon_spawn():
+        return False
+    deadline = time.time() + cfg_float("SPINE_DAEMON_START_S", "daemon.start_timeout_s", 8.0)
+    while time.time() < deadline:
+        time.sleep(0.12)
+        if _daemon_ping():
+            return True
+    _DAEMON["last_err"] = "守护 %.1fs 内没就绪" % cfg_float(
+        "SPINE_DAEMON_START_S", "daemon.start_timeout_s", 8.0)
+    return False
+
+
+def _pwsh_call(args, timeout):
+    """走常驻通道；返回 (rc, out, "daemon")。接不上/超时/出错 → None，调用方回退短命 pwsh。
+
+    None 不静默：last_src 记成 off（开关关着）或 fallback（该在却没用上），act() 把
+    daemon=off / fallback=short-lived 写进回执。
+    """
+    if not _daemon_ensure():
+        if _DAEMON["last_src"] != "off":
+            _DAEMON["last_src"] = "fallback"
+        return None
+    r = _daemon_send({"token": _daemon_token(), "argv": [str(x) for x in args],
+                      "timeout": float(timeout)}, timeout=float(timeout) + 5.0)
+    if not r or not r.get("ok"):
+        _DAEMON["last_src"] = "fallback"
+        _DAEMON["last_err"] = str((r or {}).get("error") or "回包坏")[:200]
+        return None
+    _DAEMON["last_src"] = "daemon"
+    _DAEMON["last_err"] = ""
+    return int(r.get("rc") or 0), str(r.get("out") or ""), "daemon"
+
+
+def daemon_status():
+    """一行状态：开关、这条调用用的通道、守护是否在、重启次数（读状态文件，不打网络）。"""
+    st = {}
+    try:
+        with open(_DAEMON_STATE_FILE, encoding="utf-8") as f:
+            st = json.load(f) or {}
+    except Exception:
+        st = {}
+    return {"on": bool(cfg_daemon_on()), "src": _DAEMON["last_src"],
+            "up": bool(st.get("up")), "pid": int(st.get("pid") or 0),
+            "pwsh_pid": int(st.get("pwsh_pid") or 0),
+            "spawns": int(_DAEMON["spawned"]), "restarts": int(st.get("restarts_total") or 0),
+            "served": int(st.get("served") or 0), "why": str(st.get("why") or ""),
+            "err": _DAEMON["last_err"], "cfg": _CFG_STATE.get("why")}
+
+
+def _step_timing_log(i, name, prof, ms):
+    """把这一步的 12 段写进 运行/时延/steps.jsonl（/metrics 的直方图与时延分解都读它）。"""
+    try:
+        d = os.path.dirname(_STEP_JSONL)
+        os.makedirs(d, exist_ok=True)
+        try:
+            if os.path.getsize(_STEP_JSONL) > 8 * 1024 * 1024:
+                os.replace(_STEP_JSONL, _STEP_JSONL + ".1")
+        except OSError:
+            pass
+        rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S+08:00"), "task": _CUR_TASK.get("id") or "",
+               "step": int(i), "kind": str(name), "ms": int(ms or 0),
+               "src": _DAEMON["last_src"], "seg": dict(prof or {})}
+        with open(_STEP_JSONL, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
+_delay_cfg_load()
+
+_TRACE_TIMING = "--trace-timing" in sys.argv
+
+
+def _trace_print(i, name, r):
+    """--trace-timing：每步把 12 段按「耗时多的在前」打一行，便于人眼定位是谁慢。"""
+    try:
+        p = r.get("prof") or {}
+        segs = [(k, v) for k, v in p.items() if k not in ("total", "other")]
+        segs.sort(key=lambda kv: -kv[1])
+        body = " ".join("%s=%d" % (k, v) for k, v in segs)
+        print("[trace] step %-3d %-9s total=%dms %s" % (i, name, int(p.get("total") or r.get("ms") or 0), body),
+              flush=True)
+    except Exception:
+        pass
+
+
+def _fg_lock(hwnd, tries=8, wait=0.15):
+    """把指定 hwnd 抢回前台，并复核到「GetForegroundWindow()==hwnd」（2026-12-07 fix3）。
+    为什么要有 AttachThreadInput：外部控制台一闪而过时，前台锁在别的线程手里，
+    单纯 SetForegroundWindow 常常只闪一下就弹回；把自己挂进那个前台线程的输入队列再抢才稳。
+    失败返回 False，调用方自己决定是记失败步还是继续。"""
+    try:
+        import ctypes as _ct
+        u = _ct.windll.user32
+        k = _ct.windll.kernel32
+        hwnd = int(hwnd or 0)
+        if not hwnd:
+            return False
+        for _ in range(max(1, int(tries))):
+            if int(u.GetForegroundWindow() or 0) == hwnd:
+                return True
+            u.ShowWindow(_ct.c_void_p(hwnd), 9)          # SW_RESTORE
+            _fg = int(u.GetForegroundWindow() or 0)
+            _t1 = u.GetWindowThreadProcessId(_ct.c_void_p(_fg), None) if _fg else 0
+            _t2 = k.GetCurrentThreadId()
+            _att = False
+            if _t1 and int(_t1) != int(_t2):
+                _att = bool(u.AttachThreadInput(int(_t1), int(_t2), True))
+            u.SetForegroundWindow(_ct.c_void_p(hwnd))
+            u.BringWindowToTop(_ct.c_void_p(hwnd))
+            # 2026-12-07 fix3：SwitchToThisWindow 是不产生输入事件里最强的一招（老 API，
+            # 绕过前台锁），控制台窗口抢走前台时比 SetForegroundWindow 稳。
+            try:
+                u.SwitchToThisWindow(_ct.c_void_p(hwnd), True)
+            except Exception:
+                pass
+            if _att:
+                u.AttachThreadInput(int(_t1), int(_t2), False)
+            time.sleep(wait)
+            if int(u.GetForegroundWindow() or 0) == hwnd:
+                return True
+            # 2026-12-07 fix3（关键）：**不许**在这里按 ALT 松锁。
+            # 输入序列.ps1:109 的让位闸读 GetLastInputInfo，keybd_event 也算「刚有人动键鼠」，
+            # 于是下一条 act() 直接被它拦成 `SKIP 她 1.5 秒前还在动键鼠`（rc=1，动作根本没发），
+            # 整步记失败——temp\%TEMP%\序列-act-fail.log 里两条 12:30:2x / 12:30:3x 就是它，
+            # 而这两次正好都是「刚有控制台抢过前台、_fg_lock 走了 ALT 分支」的步。
+            # 现在只重试窗口 API（SetForegroundWindow / BringWindowToTop），不产生任何输入事件。
+            u.ShowWindow(_ct.c_void_p(hwnd), 5)          # SW_SHOW
+            u.SetWindowPos(_ct.c_void_p(hwnd), _ct.c_void_p(-1), 0, 0, 0, 0, 0x0003)  # HWND_TOPMOST→noback
+            u.SetWindowPos(_ct.c_void_p(hwnd), _ct.c_void_p(-2), 0, 0, 0, 0, 0x0003)  # HWND_NOTOPMOST
+        return int(u.GetForegroundWindow() or 0) == hwnd
+    except Exception:
+        return False
+
+
+def _fg_lock_timed(hwnd, tries=8, wait=0.15):
+    """_fg_lock 的计时壳（2026-12-09）：抢前台整段记在 foreground 段。
+    口径不变——只是把耗时记下来，成功与否仍由 _fg_lock 自己决定。"""
+    t = time.time()
+    try:
+        return _fg_lock(hwnd, tries, wait)
+    finally:
+        _prof_add("foreground", (time.time() - t) * 1000.0)
+
+
+_EDIT_CACHE = {}
+
+
+def _edit_child(hwnd):
+    """在窗口 hwnd 下找真正的输入控件（class 含 Edit）；找不到就退回 hwnd 自己。
+    带缓存 + IsWindow 复核：每一步都重枚举子控件是白花的钱。"""
+    try:
+        import ctypes as _ct
+        u = _ct.windll.user32
+        top = int(hwnd or 0)
+        if not top:
+            return 0
+        _e = _EDIT_CACHE.get(top)
+        if _e and u.IsWindow(_ct.c_void_p(int(_e))):
+            return int(_e)
+        for ch in _children(top):
+            buf = _ct.create_unicode_buffer(64)
+            u.GetClassNameW(_ct.c_void_p(int(ch)), buf, 63)
+            if "edit" in (buf.value or "").lower():
+                _EDIT_CACHE[top] = int(ch)
+                return int(ch)
+        return top
+    except Exception:
+        return int(hwnd or 0)
+
+
+def _edit_sel(hwnd):
+    """只读复核：对输入控件发 EM_GETSEL(0xB0) + WM_GETTEXTLENGTH(0xE) → (sel_start, sel_end, len)。
+    用途是「补打前确认上一次的字到底落没落」：不发任何输入、不改控件。取不到返回 None。"""
+    try:
+        import ctypes as _ct
+        u = _ct.windll.user32
+        h = _edit_child(hwnd)
+        if not h:
+            return None
+        _r = int(u.SendMessageW(_ct.c_void_p(h), 0x00B0, 0, 0))
+        _n = int(u.SendMessageW(_ct.c_void_p(h), 0x000E, 0, 0))
+        return (_r & 0xFFFF, (_r >> 16) & 0xFFFF, _n)
+    except Exception:
+        return None
+
+
+def _fg_focus():
+    """前台线程的焦点控件句柄（跨进程只读）。用途：确认键盘焦点真在正文控件上——
+    2026-12-07 fix3：有一次前台已经是靶窗、抢回来了，但焦点落在窗口框而不是正文，
+    SendInput(unicode) 连发 3 次一个字没进（WM_GETTEXT 100 字一个字没变）。取不到返回 0。"""
+    try:
+        import ctypes as _ct
+        u = _ct.windll.user32
+        fg = int(u.GetForegroundWindow() or 0)
+        if not fg:
+            return 0
+        tid = int(u.GetWindowThreadProcessId(_ct.c_void_p(fg), None))
+
+        class _GTI(_ct.Structure):
+            _fields_ = [("cbSize", _ct.c_uint), ("flags", _ct.c_uint),
+                        ("hwndActive", _ct.c_void_p), ("hwndFocus", _ct.c_void_p),
+                        ("hwndCapture", _ct.c_void_p), ("hwndMenuOwner", _ct.c_void_p),
+                        ("hwndMoveSize", _ct.c_void_p), ("hwndCaret", _ct.c_void_p),
+                        ("rcL", _ct.c_long), ("rcT", _ct.c_long),
+                        ("rcR", _ct.c_long), ("rcB", _ct.c_long)]
+        g = _GTI()
+        g.cbSize = _ct.sizeof(_GTI)
+        if not u.GetGUIThreadInfo(_ct.c_uint(tid), _ct.byref(g)):
+            return 0
+        return int(g.hwndFocus or 0)
+    except Exception:
+        return 0
+
+
+def _focus_body(hwnd, edit):
+    """把焦点挂回正文控件，**不动插入点**。返回 (ok, 说明)。
+
+    2026-12-07 fix4b（C3）新增。为什么不用「照插入点真点一下」：那一下点击本身会改插入点，
+    而拿不到光标位置（焦点不在正文时 GetGUIThreadInfo 的 hwndCaret 不是正文）时唯一能算出的
+    落点是控件中心；短文档里控件中心在最后一行之下，点下去等于把插入点送到文档末尾，
+    打字就全追加到结尾了。挂焦点不改插入点，是这条路上唯一不破坏语义的修法。
+    """
+    try:
+        import ctypes as _ct
+        u = _ct.windll.user32
+        k = _ct.windll.kernel32
+        if not edit:
+            return False, '没有正文控件'
+        fg = int(u.GetForegroundWindow() or 0)
+        my = int(k.GetCurrentThreadId())
+        theirs = int(u.GetWindowThreadProcessId(_ct.c_void_p(fg), None)) if fg else 0
+        att = False
+        if theirs and theirs != my:
+            att = bool(u.AttachThreadInput(my, theirs, True))
+        try:
+            u.SetForegroundWindow(_ct.c_void_p(int(hwnd)))
+            u.BringWindowToTop(_ct.c_void_p(int(hwnd)))
+            u.SetFocus(_ct.c_void_p(int(edit)))
+            foc = int(u.GetFocus() or 0)
+        finally:
+            if att:
+                u.AttachThreadInput(my, theirs, False)
+        if foc == int(edit):
+            return True, '挂回正文焦点（插入点不动）'
+        return False, '挂焦点失败(focus=%s)' % foc
+    except Exception as _e:
+        return False, '挂焦点异常(%s)' % _e
+
+
+def _caret_point(hwnd):
+    """正文控件里插入点（拿不到用控件中心）的屏幕坐标，用来把焦点点回正文。取不到返回 None。"""
+    try:
+        import ctypes as _ct
+        u = _ct.windll.user32
+        h = _edit_child(hwnd)
+        if not h:
+            return None
+        fg = int(u.GetForegroundWindow() or 0)
+        tid = int(u.GetWindowThreadProcessId(_ct.c_void_p(fg), None)) if fg else 0
+
+        class _GTI(_ct.Structure):
+            _fields_ = [("cbSize", _ct.c_uint), ("flags", _ct.c_uint),
+                        ("hwndActive", _ct.c_void_p), ("hwndFocus", _ct.c_void_p),
+                        ("hwndCapture", _ct.c_void_p), ("hwndMenuOwner", _ct.c_void_p),
+                        ("hwndMoveSize", _ct.c_void_p), ("hwndCaret", _ct.c_void_p),
+                        ("rcL", _ct.c_long), ("rcT", _ct.c_long),
+                        ("rcR", _ct.c_long), ("rcB", _ct.c_long)]
+
+        class _PT(_ct.Structure):
+            _fields_ = [("x", _ct.c_long), ("y", _ct.c_long)]
+
+        class _RC(_ct.Structure):
+            _fields_ = [("l", _ct.c_long), ("t", _ct.c_long),
+                        ("r", _ct.c_long), ("b", _ct.c_long)]
+        pt = None
+        if tid:
+            g = _GTI()
+            g.cbSize = _ct.sizeof(_GTI)
+            if u.GetGUIThreadInfo(_ct.c_uint(tid), _ct.byref(g)):
+                if int(g.hwndCaret or 0) == int(h) and (g.rcR > g.rcL or g.rcB > g.rcT):
+                    pt = _PT(int((g.rcL + g.rcR) // 2), int((g.rcT + g.rcB) // 2))
+                    u.ClientToScreen(_ct.c_void_p(int(g.hwndCaret)), _ct.byref(pt))
+        if pt is None:
+            rc = _RC()
+            if not u.GetClientRect(_ct.c_void_p(h), _ct.byref(rc)):
+                return None
+            pt = _PT(int((rc.l + rc.r) // 2), int((rc.t + rc.b) // 2))
+            u.ClientToScreen(_ct.c_void_p(h), _ct.byref(pt))
+        return (int(pt.x), int(pt.y))
+    except Exception:
+        return None
+
+
+def _wait_text(win, base, secs=0.6, every=0.1):
+    """等窗口文本离开 base（最多 secs 秒）；离开就返回新文本，没变返回 None。"""
+    try:
+        _t = time.time() + float(secs)
+        while time.time() < _t:
+            time.sleep(every)
+            _b = window_text(win)
+            if _b and _b != base:
+                return _b
+    except Exception:
+        pass
+    return None
+
+
+def _ensure_fore(spec, tries=3, wait=0.12):
+    """把目标窗口抢回前台并复核（2026-12-07 fix2，fix3 起内部走 _fg_lock）。
+    起因：丢字不是点击偏/选区坏，而是打字那几秒被外部控制台抢了前台
+    （temp\fix2-c2-diag1.json：step10 len 59→59、sel 26→26；来源见 temp\fix3-fg-steal.jsonl：
+    计划任务 \RecycleBinAutoPurge 每 3 分钟、\嘎嘎大鱼-会话巡检 每 5 分钟各闪一个控制台窗口）。
+    抢不到就当没做，原来的「前台不是目标就不打字」那道闸还在。"""
+    try:
+        import 目标 as _T
+        _w = _T.pick_window(spec) if spec else None
+        win = _w[0] if isinstance(_w, tuple) else _w
+        return _fg_lock_timed(int((win or {}).get("hwnd") or 0), tries, wait)
+    except Exception:
+        return False
+
+
+def log(m):
+    """runner 侧日志：stdout 断了也不许把 runner 打死（review-4 m4 同口径）。"""
+    try:
+        print(m, flush=True)
+    except Exception as _e:
+        try:
+            sys.stderr.write("[log-degraded] " + str(m) + "  (" + repr(_e) + ")\n")
+            sys.stderr.flush()
+        except Exception:
+            pass
+
+
+# ==== 编码兜底（2026-12-07 任务对象 m2）：解子进程输出时不许静默吃替换字符 ====
+# 回执里 25~36 个 U+FFFD 的根因：pwsh 在这台机器上打 gbk，旧代码按 utf-8 + errors="replace" 解。
+# 现在的口径：先严格 utf-8，失败退 gbk；仍有替换字符 → 回执记 encoding_replaced=true，
+# 并把原始字节 hex 前 64 字节落到 artifact\encoding\（审计文件里出现静默乱码就算没修好）。
+_ENC = {"replaced": False, "step_hit": False, "notes": []}
+_CUR_TASK = {"id": ""}
+
+
+def _enc_dir():
+    try:
+        if _CUR_TASK["id"]:
+            import 任务 as _T
+            return os.path.join(_T.artifact_dir(_CUR_TASK["id"]), "encoding")
+    except Exception:
+        pass
+    return os.path.join(BASE, "运行", "任务", "_adhoc", "artifact", "encoding")
+
+
+def _dump_bytes(raw, tag="out"):
+    try:
+        d = _enc_dir()
+        os.makedirs(d, exist_ok=True)
+        p = os.path.join(d, "%s-%s.hex" % (time.strftime("%Y%m%d-%H%M%S"), tag))
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(raw[:64].hex())
+        return p
+    except Exception:
+        return ""
+
+
+def _dec(raw, tag="out"):
+    """bytes → str：utf-8 → gbk → utf-8(replace)。最后一步发生时留痕（flag + 原始字节 hex）。"""
+    if raw is None:
+        return ""
+    if isinstance(raw, str):
+        return raw
+    for cand in ("utf-8", "gbk"):
+        try:
+            return raw.decode(cand)
+        except UnicodeDecodeError:
+            continue
+    t = raw.decode("utf-8", errors="replace")
+    if "\ufffd" in t:
+        _ENC["replaced"] = True
+        _ENC["step_hit"] = True
+        _ENC["notes"].append(_dump_bytes(raw, tag))
+    return t
+
+
+def _run(args, **kw):
+    """subprocess.run 的替身：拿字节自己解（带编码兜底记录），调用方照旧用 .stdout/.stderr/.returncode。
+    2026-12-07（fix2）：改用 Popen，子进程一出生就关掉 EcoQoS 执行节流（WMI 树里 pwsh 会慢一倍）。"""
+    kw.pop("text", None)
+    kw.pop("encoding", None)
+    kw.pop("errors", None)
+    cap = kw.pop("capture_output", True)
+    if cap:
+        kw.setdefault("stdout", subprocess.PIPE)
+        kw.setdefault("stderr", subprocess.PIPE)
+    timeout = kw.pop("timeout", None)
+    inp = kw.pop("input", None)
+    kw.setdefault("creationflags", NO_WIN)
+    # 2026-12-07（fix3 B）：CREATE_NO_WINDOW 只保证「没有控制台」，可有些场景下
+    # 子进程仍会短暂激活一个窗口并抢走前台（计划任务那类控制台就是这样偷走打字）。
+    # 本节点自己拉起的子进程统一再加一层 STARTUPINFO：SW_HIDE，别让它出现在台面上。
+    kw.setdefault("startupinfo", _SI_HIDE())
+    p = subprocess.Popen(args, **kw)
+    _unthrottle(p.pid)
+    try:
+        so, se = p.communicate(input=inp, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        p.communicate()
+        raise
+    return subprocess.CompletedProcess(args, p.returncode,
+                                       _dec(so if so is not None else b"", "stdout"),
+                                       _dec(se if se is not None else b"", "stderr"))
+
+# ==== 恢复链（2026-11-28 recovery）：失败分类→策略→放弃，失败路径接上 恢复.py ====
+try:
+    import 恢复 as _恢复
+except Exception:
+    _恢复 = None
+try:
+    import 编译 as _编译
+except Exception:
+    _编译 = None
+
+
+def _recover_attach(r, i, name, st_text, tr, evidence_path="", target=None):
+    """把恢复链判定（分类/策略/放弃）附到失败回执 r 上（原地改）。target 是定位目标短名。"""
+    if _恢复 is None:
+        return
+    cls = _恢复.classify(r)
+    # 计数只由 恢复.drive 做（它负责重试与放弃）；这里再记一次会让同目标失败被算成 2 次，
+    # 真机上表现为「第一次失败就直接放弃、一次重试都没有」（2026-11-28 18:05 实测踩到）。
+    pol = _恢复.retry_policy(cls, name, st_text)
+    r["recovery"] = _恢复.receipt(
+        cls, ok=False,
+        reason=r.get("why") or r.get("note") or "失败",
+        next=" → ".join(pol["plan"]),
+        evidence_path=evidence_path or r.get("evidence_dir") or "",
+        human_required=pol["human_required"],
+        target=target, step=i, kind=name, tracker=tr)
+
+
+def _fail(results, i, r, name, st, tr, evidence_path=""):
+    """序列失败收口：附恢复回执 → 入 results → 记日志 → 返回断点。不改变「首次失败即停」语义。
+
+    2026-12-07 fix5（M1）：_fail 的 7 个调用点全在**动手之前**（STOP 文件 / 让位闸 / 定位失败 /
+    点前校验 / 找不到窗口 / type 前台不是目标窗口），所以这里统一打 executed=False。
+    run_task 收口靠这个字段区分「压根没执行」和「执行过而失败」——原来它用的
+    `any(x.get("step") == failed)` 恒真，于是未执行的步被记成 failed，和 progress 没有任何行打架。
+    """
+    r.setdefault("executed", False)
+    evidence_path = _ev(evidence_path)      # 2026-12-09：失败必存——_Shot 在这里落盘一次（幂等）
+    if tr is not None:
+        st_text = json.dumps(st, ensure_ascii=False) if isinstance(st, dict) else str(st)
+        target = None
+        if isinstance(st, dict):
+            target = st.get("click") or st.get("click_kind") or st.get("do") or name
+        _recover_attach(r, i, name, st_text, tr, evidence_path, target)
+    results.append(r)
+    log(json.dumps(r, ensure_ascii=False))
+    return results, i
+
+def diff_ratio(a, b, pixel_thresh=12):
+    """两张图的变化像素占比；任一为空或尺寸不同 → 1.0（保守判为有变化）"""
+    if a is None or b is None:
+        return 1.0
+    if getattr(a, "shape", None) != getattr(b, "shape", None):
+        return 1.0
+    d = np.abs(a.astype(np.int16) - b.astype(np.int16)).max(axis=2)
+    return float((d > pixel_thresh).mean())
+
+
+def changed_coarse_paths(a_path, b_path, pixel_thresh=12, ratio_thresh=0.01):
+    """路径版「有没有变」：桌面上一直有别的窗口在动，静止两帧也有 ~0.28% 差别，阈值取 1%。
+       要判「点对了」请用 点到位.py --expect，别用这个。"""
+    if not a_path or not b_path:
+        return True
+    try:
+        a = cv2.imdecode(np.fromfile(a_path, dtype=np.uint8), cv2.IMREAD_COLOR)
+        b = cv2.imdecode(np.fromfile(b_path, dtype=np.uint8), cv2.IMREAD_COLOR)
+    except Exception:
+        return True
+    if a is None or b is None or a.shape != b.shape:
+        return True
+    d = np.abs(a.astype(np.int16) - b.astype(np.int16)).max(axis=2)
+    return bool((d > pixel_thresh).mean() > ratio_thresh)
+
+
+def changed_coarse(a, b, pixel_thresh=12, ratio_thresh=0.002, min_pixels=24):
+    """粗判「有没有变」：占比过阈 或 变化的像素数≥24（小目标也能被抓到）。
+       注意这是**粗信号**，要判定「点对了」请用 点到位.py --expect。"""
+    if a is None or b is None or getattr(a, "shape", None) != getattr(b, "shape", None):
+        return True
+    d = np.abs(a.astype(np.int16) - b.astype(np.int16)).max(axis=2)
+    mask = (d > pixel_thresh)
+    return bool(mask.mean() > ratio_thresh or int(mask.sum()) >= min_pixels)
+
+
+
+# ==== 2026-11-27：effect 观察（与 弧.py 25.18 同一套口径：灰度差 >16 的像素个数）====
+# 为什么不用整屏哈希/占比：光标闪烁、桌宠、别的窗口都会动；只看「动作前定死的那块区域」才判得准。
+_EFFECT_ON = os.environ.get("SPINE_EFFECT", "1") != "0"
+_EFFECT_PX = int(os.environ.get("SPINE_EFFECT_PX", "120") or 120)
+
+
+def _imread(path):
+    if not path:
+        return None
+    try:
+        return cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_COLOR)
+    except Exception:
+        return None
+
+
+def _fg_box():
+    """前台窗口矩形（屏幕物理像素）；取不到返回 None"""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        u = ctypes.windll.user32
+        h = u.GetForegroundWindow()
+        if not h:
+            return None
+        rc = wintypes.RECT()
+        if not u.GetWindowRect(h, ctypes.byref(rc)):
+            return None
+        return (rc.left, rc.top, rc.right, rc.bottom)
+    except Exception:
+        return None
+
+
+def _pt_box(pt, half_w=80, half_h=60):
+    if not pt:
+        return None
+    x, y = int(pt[0]), int(pt[1])
+    return (x - half_w, y - half_h, x + half_w, y + half_h)
+
+
+def _diff_px(a, b, box=None, pixel_thresh=16):
+    """两张图的灰度差 >pixel_thresh 的像素个数；box=(l,t,r,b) 区域，None=整图。
+       任一张读不出、尺寸不一致 → None（unknown，不当成失败）"""
+    if a is None or b is None:
+        return None
+    if box:
+        h, w = a.shape[:2]
+        l, t, r, btm = [int(v) for v in box]
+        l, t = max(0, l), max(0, t)
+        r, btm = min(w, r), min(h, btm)
+        if r - l < 8 or btm - t < 8:
+            return None
+        a = a[t:btm, l:r]
+        b = b[t:btm, l:r]
+    if a.shape != b.shape or a.size == 0:
+        return None
+    if a.ndim == 3:
+        a = cv2.cvtColor(a, cv2.COLOR_BGR2GRAY)
+        b = cv2.cvtColor(b, cv2.COLOR_BGR2GRAY)
+    d = np.abs(a.astype(np.int16) - b.astype(np.int16))
+    return int((d > pixel_thresh).sum())
+
+
+def _effect_value(before_img, after_img, pt, need_px=None):
+    """返回 (effect, px)；region 与 reason 由调用方补。effect ∈ screen/none/unknown"""
+    box = _pt_box(pt) or _fg_box()
+    px = _diff_px(before_img, after_img, box)
+    if px is None:
+        return "unknown", None
+    return ("screen" if px >= (need_px or _EFFECT_PX) else "none"), px
+# ==== effect 观察结束 ====
+
+def _grab():
+    """整屏抓一张进内存（DPI 感知已在文件头设好），转 cv2 的 BGR 数组。抓失败返回 None。"""
+    try:
+        arr = np.array(ImageGrab.grab(all_screens=True))
+        if arr.ndim == 3 and arr.shape[2] >= 3:
+            return np.ascontiguousarray(arr[:, :, 2::-1])   # RGB(A) → BGR
+        return arr
+    except Exception:
+        return None
+
+
+def cap(_prof=True):
+    """截一张：只进内存，不落盘（2026-12-09）。落盘交给 _Shot.save()——失败必存、成功抽样存。"""
+    t = time.time()
+    s = _Shot(_grab())
+    if _prof:
+        _prof_add("cap", (time.time() - t) * 1000.0)
+    return s
+
+
+def ahash(p):
+    """兼容旧签名：路径或 _Shot 都收。路径走一次解码，不再起 脊髓.py hash 子进程。"""
+    if p is None:
+        return None
+    if isinstance(p, _Shot):
+        return p.hash()
+    try:
+        t = time.time()
+        return _phash(_imread(str(p)))
+    finally:
+        _prof_add("hash", (time.time() - t) * 1000.0)
+
+
+def _shot_changed(a, b, ratio_thresh=0.01):
+    """内存版 changed_coarse_paths：口径逐字保持（灰度?不，逐通道最大差 >12 的占比 >1%）。
+
+    保持 1%：桌面静止两帧本身也有 ~0.28% 差别，阈值降了就变成「永远 changed=True」。
+    2026-12-09（节点 854e874d fix-1）：先试 cv2.absdiff。uint8 无符号差 |a-b| ≤255，
+    absdiff 的饱和减法与 int16 版逐元素相等（a-b 不会溢出），所以这是**同一个判据的
+    快实现**，不是放宽；cv2 不可用/形状不符时退回 int16 老路子。
+    """
+    if a is None or b is None or getattr(a, "shape", None) != getattr(b, "shape", None):
+        return True
+    try:
+        d = None
+        if cv2 is not None and a.dtype == np.uint8 and b.dtype == np.uint8:
+            d = cv2.absdiff(a, b).max(axis=2)
+        if d is None:
+            d = np.abs(a.astype(np.int16) - b.astype(np.int16)).max(axis=2)
+        return bool((d > 12).mean() > float(ratio_thresh))
+    except Exception:
+        return True
+
+
+def _observe(before, max_s=None, poll_s=None, early=None, need_pt=None, need_px=None):
+    """动作后的观察窗（2026-12-09）：变化一出现就提前收，最长仍是 max_s 秒。
+
+    判定口径不变：仍然给出一张 after 快照 + changed/effect 两个值，幂等与效果判定都在原处。
+    提前收要过两道：首次判到「变了」后再隔 confirm_s 抓一张仍然变，才提前结束——
+    光标闪烁、托盘图标闪一下这类一闪而过的变化不许当成「变化已出现」。
+    """
+    max_s = float(max_s if max_s is not None else cfg_float("SPINE_OBSERVE_MAX", "observe.max_s", 0.8))
+    poll_s = float(poll_s if poll_s is not None else cfg_float("SPINE_OBSERVE_POLL", "observe.poll_s", 0.2))
+    early = cfg_observe_on() if early is None else bool(early)
+    confirm_s = float(cfg_float("SPINE_OBSERVE_CONFIRM", "observe.confirm_s", 0.12))
+    _b = before.img if isinstance(before, _Shot) else _imread(str(before))
+    t0 = time.time()
+    shot = None
+    changed = False
+    _capcost = 0.0        # 上一次抓图实测耗时（用来把「窗口尾那一张」排进窗口内，不预估）
+    while True:
+        _ts = time.time()
+        shot = cap(_prof=False)          # 观察窗内的抓图记在 observe 段，不重复记 cap
+        _capcost = time.time() - _ts
+        changed = _shot_changed(_b, shot.img if shot is not None else None)
+        if changed and early:
+            _rem = max_s - (time.time() - t0)
+            if _rem > confirm_s:
+                time.sleep(confirm_s)
+                shot2 = cap(_prof=False)
+                _c2 = _shot_changed(_b, shot2.img if shot2 is not None else None)
+                # 复认到就收；只有第一次是自己闪了一下才继续等
+                if _c2:
+                    shot = shot2
+                    break
+            # 已经到上限的那一张就是最终画面（下面按 t0 收口）
+        _rem = max_s - (time.time() - t0)
+        if _rem <= 0:
+            break
+        # 2026-12-09（fix-1）：原来「睡到窗口尾再抓」——最后一张图必然落在 max_s 之后，
+        # 实测 observe 952ms 而窗口只有 800ms，多出来的是窗口外的一次抓图。窗口长度、
+        # 轮询节奏、提前收的复认闸一律没动，只把下一次抓图的**起点**提前 _capcost，
+        # 让它收在窗口尾（_capcost 是本轮实测，不是估的；抓图变慢时下一步自动回退）。
+        # 窗口里已经放不下一张抓图（_rem < 上次实测的抓图耗时）：末张的结束点已在
+        # max_s - _capcost 之后，覆盖够了，就此收口——再抓一定落到窗口外（慢机实测 1.000s）。
+        if _rem - _capcost <= 0.02:
+            break
+        time.sleep(max(0.0, min(poll_s, _rem - _capcost)))
+    ms = (time.time() - t0) * 1000.0
+    _prof_add("observe", ms)
+    return shot, changed, ms
+
+
+def gate():
+    """返回 (ok, why)。why 取 动作.ps1 probe 打出来的后半句，失败时能说清是谁在拦。
+    2026-12-09：走常驻 pwsh 通道（热调 50ms，短命 pwsh 冷启 800ms）；接不上就回退短命。"""
+    _hit = _pwsh_call(["-Action", "probe"], 25.0)
+    if _hit is not None:
+        blob = _hit[1] or ""
+    else:
+        out = _run([PWSH, "-NoProfile", "-STA", "-File", os.path.join(HERE, "动作.ps1"), "-Action", "probe"])
+        blob = (out.stdout or "") + (out.stderr or "")
+    ok = "gate ok=True" in blob
+    why = ""
+    for ln in blob.splitlines():
+        if "gate ok=" in ln:
+            why = ln.split("gate ok=", 1)[1].strip()
+            break
+    return ok, why
+
+
+def wait_gate(timeout=6.0):
+    """连续动作里，上一步是我自己注入的输入，会让「她刚动过」在几秒内为真。
+       这里不立刻判失败，而是最多等 timeout 秒（每 0.4s 探一次），超时再报，并把最后一次的 why 带回去。
+       2026-12-09：整段（含等与探）记在 gate 段——时延表里「让位闸」就是这一笔。"""
+    t0 = time.time()
+    why = ""
+    try:
+        while True:
+            ok, why = gate()
+            if ok:
+                return True, why
+            if time.time() - t0 >= timeout:
+                return False, why
+            time.sleep(0.4)
+    finally:
+        _prof_add("gate", (time.time() - t0) * 1000.0)
+
+def _act_short(args, timeout):
+    """短命 pwsh 的老路子（原 act 的实现，口径一字未改）：常驻通道接不上时用它兜底。"""
+    _cmd = [PWSH, "-NoProfile", "-STA", "-File", os.path.join(HERE, "动作.ps1")] + list(args)
+    try:
+        out = _run(_cmd, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return False, "act 超时（%ss）：%s" % (timeout, " ".join(str(x) for x in args)[:120])
+    _blob = ((out.stdout or "") + (out.stderr or "")).strip()
+    if out.returncode != 0:
+        _dump_act_fail(out.returncode, args, _blob)
+    return out.returncode == 0, _blob[-200:]
+
+
+def _dump_act_fail(rc, args, blob):
+    """2026-12-07（fix3 诊断）：失败时把**完整**输出留一份在系统临时目录，
+    回执里的 200 字尾巴只剩 caret 行，看不到报错头。只在失败时写，不参与判据。"""
+    try:
+        with open(os.path.join(_tempfile.gettempdir(), "序列-act-fail.log"), "a", encoding="utf-8") as _f:
+            _f.write("\n==== %s rc=%s args=%r\n%s\n" % (
+                time.strftime("%H:%M:%S"), rc, list(args), blob))
+    except Exception:
+        pass
+
+
+def act(*args, timeout=None):
+    """动作原语。2026-12-07 fix4（M2）：给墙钟上限——挂死的 pwsh 不再把整步/整个任务拖住；
+    超时按失败回执走（叫得出去、回不来＝这一步没做成），由上层归类/交人。
+    fix4b：默认值取 _STEP_TIMEOUT（--step-timeout），单处可调；显式传的（闸门 200/run 300）照旧。
+    2026-12-09（节点 854e874d）：先走常驻 pwsh 通道（热调 ~50ms）；通道接不上/超时就回退短命 pwsh，
+    **并且留痕**——回执里带 [fallback=short-lived]（开关关着时是 [daemon=off fallback=short-lived]），
+    不许静默回退成「看起来一切正常」。"""
+    timeout = _STEP_TIMEOUT if timeout is None else timeout
+    t0 = time.time()
+    try:
+        _hit = _pwsh_call(list(args), timeout)
+        if _hit is not None:
+            rc, blob = _hit[0], (_hit[1] or "")
+            if rc != 0:
+                _dump_act_fail(rc, args, blob.strip())
+            msg = blob.strip()[-200:]
+            if rc == 0:
+                return True, msg
+            return False, (msg or ("act rc=%s" % rc))
+        ok, msg = _act_short(args, timeout)
+        _tag = "[daemon=off fallback=short-lived] " if _DAEMON["last_src"] == "off" else "[fallback=short-lived] "
+        return ok, (_tag + (msg or ""))
+    finally:
+        _prof_add("act", (time.time() - t0) * 1000.0)
+
+def locate(tpl):
+    out = _run([PY, os.path.join(HERE, "手眼.py"), "see", tpl])
+    try:
+        for line in (out.stdout or "").splitlines():
+            line = line.strip()
+            if line.startswith("{"): return json.loads(line)
+    except Exception: pass
+    return {"ok": False}
+
+# ==== 复核门的外部读数（2026-12-07 任务对象 C2）====
+# 回执说「成功」不算数：任务模式下每步收口前，若步里声明了 expect，就从窗口外部把文本读回来比一遍。
+# 读法＝WM_GETTEXT(0x000D)：记事本正文在 EDIT 子控件里，子控件文本也一起取（跨进程可用，毫秒级）。
+# 读不到任何文本时才退回既有证据链（脊髓统.py verify 子进程），语义与老 expect 步一致。
+_WM_GETTEXT, _WM_GETTEXTLEN = 0x000D, 0x000E
+_SMTO_ABORTIFHUNG = 0x0002
+_WM_TIMEOUT = [0]        # 累计：SendMessageTimeoutW 超时次数（步前/步后各取一次，超时记 no_effect）
+
+
+def _sendmsg(h, msg, wparam=0, lparam=0, timeout_ms=2000):
+    """SendMessageTimeoutW 的薄包装：返回 (ok, 结果)。
+    2026-12-07 fix4（M1）：阻塞的 SendMessageW 会让挂死的靶窗把整条序列拖住，
+    这里加 SMTO_ABORTIFHUNG + 2000ms，超时 ok=False 并把 _WM_TIMEOUT 计数 +1——
+    调用方据此把这一步记成 no_effect（收到的是「读不到」，不是「读到了空」）。"""
+    import ctypes
+    _out = ctypes.c_size_t(0)
+    try:
+        ok = int(ctypes.windll.user32.SendMessageTimeoutW(
+            ctypes.c_void_p(int(h)), int(msg), ctypes.c_size_t(int(wparam)), lparam,
+            _SMTO_ABORTIFHUNG, int(timeout_ms), ctypes.byref(_out)))
+    except Exception:
+        ok = 0
+    if not ok:
+        _WM_TIMEOUT[0] += 1
+        return False, 0
+    return True, int(_out.value)
+
+
+def _wm_text(h):
+    import ctypes
+    try:
+        ok, n = _sendmsg(h, _WM_GETTEXTLEN)
+        if not ok or n <= 0:
+            return ""
+        buf = ctypes.create_unicode_buffer(int(n) + 2)
+        ok2, _r = _sendmsg(h, _WM_GETTEXT, int(n) + 1, buf)
+        if not ok2:
+            return ""
+        return buf.value
+    except Exception:
+        return ""
+
+
+def _children(h, cap=64):
+    import ctypes
+    u = ctypes.windll.user32
+    out = []
+    CB = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+
+    def _cb(ch, lp):
+        if len(out) < cap:
+            out.append(int(ch))
+        return True
+    try:
+        u.EnumChildWindows(ctypes.c_void_p(int(h)), CB(_cb), 0)
+    except Exception:
+        pass
+    return out
+
+
+def _resolve_hwnd(title, cache=None):
+    """窗口句柄带缓存：同一条链里每步都重找窗口是白花的钱，IsWindow 复核后直接复用。"""
+    import ctypes
+    cache = cache if cache is not None else {}
+    h = cache.get(title)
+    if h:
+        try:
+            if ctypes.windll.user32.IsWindow(ctypes.c_void_p(int(h))):
+                return int(h)
+        except Exception:
+            pass
+        cache.pop(title, None)
+    try:
+        import 目标 as _T
+        w, _why = _T.pick_window(title)
+    except Exception:
+        w = None
+    hw = int((w or {}).get("hwnd") or 0)
+    if hw:
+        cache[title] = hw
+    return hw
+
+
+def window_text(title="", hwnd=0, cache=None):
+    """窗口自述 + 所有子控件自述拼起来的文本（外部读数，不读回执）。"""
+    if not hwnd:
+        hwnd = _resolve_hwnd(title, cache)
+    if not hwnd:
+        return ""
+    parts = []
+    t = _wm_text(hwnd)
+    if t:
+        parts.append(t)
+    for ch in _children(hwnd):
+        t = _wm_text(ch)
+        if t:
+            parts.append(t)
+    return "\n".join(parts)
+
+
+def _verify_expect(ex, state=None):
+    """返回 (ok, why)。expect 写法与原 expect 步一致：{"window":…, "text":…/"text":[…], "exact":…}。"""
+    ex = ex if isinstance(ex, dict) else {}
+    state = state if state is not None else {}
+    cache = state.setdefault("hwnd", {})
+    win = str(ex.get("window") or "")
+    raw = ex.get("text")
+    wants = [str(raw)] if isinstance(raw, str) else [str(x) for x in (raw or [])]
+    wants = [w for w in wants if w]
+    if wants:
+        blob = window_text(win, cache=cache)
+        if blob:
+            if ex.get("exact"):
+                ok = all(w == blob.strip() for w in wants)
+                miss = [] if ok else wants
+            else:
+                miss = [w for w in wants if w not in blob]
+                ok = not miss
+            if ok:
+                return True, "外部读数命中「%s」" % wants[0][:40]
+            return False, "外部读数里没有「%s」（读到 %d 字）" % (
+                (miss[0] if miss else wants[0])[:40], len(blob))
+        args = [PY, os.path.join(HERE, "脊髓统.py"), "verify", "--text", wants[0]]
+        if win:
+            args += ["--window", win]
+        if ex.get("exact"):
+            args += ["--exact"]
+        out = _run(args)
+        return (out.returncode == 0), ("读不到窗口文本，回退 verify rc=%s" % out.returncode)
+    if win:
+        ok = bool(_resolve_hwnd(win, cache))
+        return ok, ("窗口在（%s）" % win) if ok else ("窗口不在（%s）" % win)
+    return False, "expect 需要 text 或 window"
+
+
+_LEASE_WARN = []    # 本轮回执要带出去的租约降级说明（模块不可用/文件坏），只用于「说清楚」，不改行为
+
+
+def _lease_gate(i, name, st):
+    """租约校验（2026-12-09 节点 1b13efe7）：**给了 lease_id 才校验**，不给＝旧行为、零影响。
+
+    返回 (ok, info)。ok=False 时 info 是可以直接塞进序列回执的拒绝体：
+      {"ok": False, "reason": "lease_denied", "need_user": False, "why": "...", "lease_id": "..."}
+    调用点在 STOP 检查之后、hooks 与让位闸之前：被拒时一个 Win32 调用都不发（不截图、不点、不打字）。
+
+    窗口一致性：取步里的 `window`（脊髓全线认窗口都用标题片段），步里没写就只校 lease_id
+    的存在与有效期——序列的 window 字段本来就是可选的，不该因为没写就判成「窗口不一致」。
+
+    降级：租约模块 import 不了 / 校验抛异常 → 放行 + lease_warn，绝不让动作全挂。
+    """
+    lid = ""
+    if isinstance(st, dict):
+        lid = str(st.get("lease_id") or "").strip()
+    if not lid:
+        lid = str(_opt("--lease-id") or "").strip()
+    if not lid:
+        return True, {}
+    try:
+        import 租约 as _L
+    except Exception as e:                       # pragma: no cover
+        w = "租约模块不可用（%s），本步未校验租约" % type(e).__name__
+        _LEASE_WARN.append(w)
+        return True, {"lease_warn": w}
+    win = ""
+    if isinstance(st, dict):
+        win = str(st.get("window") or st.get("lease_window") or "").strip()
+    try:
+        ok, info = _L.check(lid, win or None)
+    except Exception as e:                       # pragma: no cover
+        w = "租约校验异常（%s），本步按放行处理" % type(e).__name__
+        _LEASE_WARN.append(w)
+        return True, {"lease_warn": w}
+    if not ok:
+        info = dict(info)
+        info["step"] = i
+        info["kind"] = name
+        return False, info
+    if (info or {}).get("lease_warn"):
+        _LEASE_WARN.append(info["lease_warn"])
+    return True, info
+
+
+def _run_once(steps, base=0, tr=None, _compile_off=False, hooks=None):
+    # 模式：显式 --careful 或清单里出现 gate/发布类 run → 自动 careful（多重验证）
+    careful_flags = [s.get("mode") == "careful" or ("gate" in s) or ("run" in s and "投稿" in str(s.get("run"))) for s in steps]
+    careful = ("--careful" in sys.argv) or any(careful_flags)
+    if base == 0:
+        # 2026-12-08（review-4 m4）：这两行原先是裸 print(flush=True)——stdout 一坏就抛
+        # OSError(22)，直接炸在 _run_once 里，任务一行 progress 都落不下来。观测面不许影响
+        # 主路径，统一走 log()（log 自己吞异常并落 stderr）。
+        log("模式：careful（含门禁/投稿/显式要求）" if careful else "模式：fast")
+    moved = 0; results = []
+    _plan = []
+    _LEASE_WARN[:] = []
+    _tr = tr if tr is not None else (_恢复.Tracker() if _恢复 else None)
+    for idx, st in enumerate(steps, 1):
+        i = base + idx
+        name = list(st.keys())[0]
+        t0 = time.time()
+        _PROF["cur"] = _pf = _Prof()   # 2026-12-09：本步分段计时（随结果返回 / --trace-timing 打印）
+        _t_ms = t0      # 本步「动手耗时」起点；任务模式由 hooks["t0"] 精确到 _before 放行那一刻
+        # 2026-11-22：急停开关——序列每步前先看 STOP 文件（和 弧.py / 脊髓统.py 同一套开关）
+        if os.path.exists(os.path.join(HERE, "STOP")):
+            r = {"step": i, "kind": name, "ok": False, "stopped": True,
+                 "why": "STOP 文件存在：序列停下（删掉 工具\界面反射\STOP 恢复）"}
+            return _fail(results, i, r, name, st, _tr)
+        # 2026-12-09（节点 1b13efe7）：租约校验。放在 STOP 之后、hooks 与让位闸之前——
+        # 被拒时一个 Win32 调用都不发（不截图、不点、不打字）。不给 lease_id 时整段跳过＝旧行为。
+        _lok, _linfo = _lease_gate(i, name, st)
+        if not _lok:
+            return _fail(results, i, dict(_linfo), name, st, _tr)
+        # 2026-12-07（任务对象）：任务模式在这里落「步前」状态（标 running / 危险步交人）。
+        # 钩子返回 dict ＝ 这一步不执行，按它的回执收口（任务模式用来交人，不碰动作原语）。
+        if hooks and hooks.get("before"):
+            _pre = hooks["before"](i, st)
+            if _pre is not None:
+                results.append(_pre)
+                log(json.dumps(_pre, ensure_ascii=False))
+                return results, i
+            # 2026-12-08（review-4 m3）：_before 放行的那一刻才是本步计时起点。
+            # 任务模式下 _before 可能原地等 pause 解除（几分钟），那段时间不算本步动手耗时。
+            if hooks.get("t0"):
+                try:
+                    _t_ms = float(hooks["t0"](i) or t0)
+                except Exception:
+                    _t_ms = t0
+        _ENC["step_hit"] = False
+        # 2026-12-08（review-5 m2）：gate 文案原来硬编码「等了 6 秒」，但步 1 的 timeout 是 0.0
+        # （实测 0.09s 就失败）也照样写 6 秒——回执与事实不符。这里按实际 timeout 与实际耗时写。
+        _gto = 6.0 if i > 1 else 0.0
+        _gt0 = time.time()
+        _gok, _gwhy = wait_gate(_gto)
+        if not _gok:
+            r = {"step": i, "kind": name, "ok": False,
+                 "why": "闸门不过（timeout=%.1fs，实等 %.2fs）：%s"
+                        % (_gto, time.time() - _gt0, (_gwhy or "她还在动键鼠，或允许操作关了"))}
+            return _fail(results, i, r, name, st, _tr)
+        before = cap()          # 2026-12-09（fix-1）：h_before 从来没被读过（changed 走内存比对），
+        #                          每步白算一次全屏 8x8 哈希 → 去掉，判据一点没动
+        _pre_img = _sp_img(before) if _EFFECT_ON else None
+        _pt = None  # 本次动作的落点（有的话），effect 观察区优先用它
+        _type_repaste = 0  # 2026-12-07 fix3：type 步补打次数（type 分支里改，行里记 retried）
+        _rect_plan = None  # 这一行要记的窗口矩形（动作级编译用）
+        if "click_kind" in st:
+            # 按类别定位 → 点前实时校验 → 点（这是唯一该用的「点容器」方式）
+            import urllib.request
+            k = st["click_kind"]
+            body = json.dumps({"kind": k}).encode()
+            req = urllib.request.Request("http://127.0.0.1:8811/locate2", data=body,
+                                         headers={"Content-Type": "application/json"})
+            loc = json.loads(urllib.request.urlopen(req, timeout=60).read().decode())
+            cand = (loc.get("candidates") or [{}])[0]
+            box = cand.get("box")
+            if not box:
+                r = {"step": i, "kind": "click_kind", "ok": False, "why": "没定位到 " + k}
+                return _fail(results, i, r, name, st, _tr, evidence_path=before)
+            pv = json.dumps({"seconds": 0.4, "every": 0.2}).encode()
+            req2 = urllib.request.Request("http://127.0.0.1:8811/perceive", data=pv,
+                                          headers={"Content-Type": "application/json"})
+            tr = json.loads(urllib.request.urlopen(req2, timeout=60).read().decode())
+            x, y, w, h = box
+            keep = False
+            for tk in tr.get("tracks", []):
+                b = tk.get("last_box") or []
+                if len(b) != 4: continue
+                ix = max(0, min(x+w, b[0]+b[2]) - max(x, b[0])); iy = max(0, min(y+h, b[1]+b[3]) - max(y, b[1]))
+                if ix * iy > 0.4 * min(w*h, b[2]*b[3]): keep = True; break
+            if not keep:
+                r = {"step": i, "kind": "click_kind", "ok": False, "why": "点前校验不过（目标不在跟踪里）"}
+                return _fail(results, i, r, name, st, _tr, evidence_path=before)
+            _pt = (x + w // 2, y + h // 2)
+            ok, msg = act("-Action", "click", "-X", str(x + w // 2), "-Y", str(y + h // 2)); moved += 1
+        elif "click_rel" in st:
+            # 2026-11-28.23：按窗口相对位置点（端到端链用）。序列原来的 click 只吃模板名。
+            import 目标 as _T
+            _wt = str(st.get("window") or "")
+            _w, _why = (_T.pick_window(_wt) if _wt else (None, "没给 window"))
+            if not _w:
+                r = {"step": i, "kind": "click_rel", "ok": False, "why": "找不到窗口：%s" % _why}
+                return _fail(results, i, r, name, st, _tr, evidence_path=before)
+            _l, _t0, _ww, _hh = _w["rect"]
+            _rx, _ry = float(st["click_rel"][0]), float(st["click_rel"][1])
+            _pt = (int(_l + _ww * _rx), int(_t0 + _hh * _ry))
+            _rect_plan = list(_w["rect"])
+            # 2026-12-07（fix3 B2）：点之前先把目标窗口抬到前台再看落点。
+            # 起因：run3 第 13 步的点击落在「抢了前台的 console 窗口」上，靶窗的插入点没被设置，
+            # 第 14 步的 "L4," 就贴到了文档末尾（temp\fix3-c2-fix3b.json run3：第4行没有前缀、
+            # 全文 103 字）。前台是本窗时这一步只是 GetForegroundWindow 一次，不花时间。
+            _fg_lock_timed(int(_w.get("hwnd") or 0), 6, 0.12)
+            ok, msg = act("-Action", "click", "-X", str(_pt[0]), "-Y", str(_pt[1]))
+            moved += 1
+        elif "click" in st:
+            r0 = locate(st["click"])
+            if not r0.get("ok"):
+                r = {"step": i, "kind": "click", "ok": False, "why": "没定位到模板"}
+                return _fail(results, i, r, name, st, _tr, evidence_path=before)
+            bx, by, bw, bh = r0["box"]
+            _pt = (bx + bw // 2, by + bh // 2)
+            ok, msg = act("-Action", "click", "-X", str(_pt[0]), "-Y", str(_pt[1]))
+            moved += 1
+        elif "move" in st:
+            ok, msg = act("-Action", "move", "-X", str(st["move"][0]), "-Y", str(st["move"][1])); moved += 1
+        elif "scroll" in st:
+            ok, msg = act("-Action", "scroll", "-Direction", st.get("dir", "down"), "-Amount", str(st["scroll"])); moved += 1
+        elif "key" in st:
+            ok, msg = act("-Action", "key", "-Keys", st["key"]); moved += 1
+        elif "type" in st:
+            # 2026-11-28.23：打字前必须确认前台就是目标窗口。
+            # 起因：目标窗被别的窗口压着，点击落到前台窗，打字也跟着落进去——那是别人的窗口。
+            # 2026-12-07（fix3 B）：抢前台的源头在边界外——Task Scheduler 拉起的两个计划任务
+            # （\RecycleBinAutoPurge 每 3 分钟一个 powershell.exe 控制台、\嘎嘎大鱼-会话巡检 每 5 分钟
+            # 一个 node.exe 控制台，证据 temp\fix3-fg-steal.jsonl）。那些进程不归本节点管，
+            # 所以封在调用侧：打字前 AttachThreadInput 抢回前台并复核，复核 100ms×3 还不成就记失败。
+            _wt = str(st.get("window") or "")
+            _thwnd, _fgt = 0, ""
+            if _wt:
+                try:
+                    import 目标 as _T2
+                    _wg = _T2.pick_window(_wt)
+                    _thwnd = int((((_wg[0] if isinstance(_wg, tuple) else _wg) or {})
+                                  .get("hwnd")) or 0)
+                except Exception:
+                    _thwnd = 0
+                _fore_ok = _fg_lock_timed(_thwnd, 12, 0.15) if _thwnd else False
+                try:
+                    import 目标 as _T3
+                    _fgw, _ = _T3.pick_window("")
+                    _fgt = str((_fgw or {}).get("title") or "")
+                except Exception:
+                    _fgt = ""
+                if not _fore_ok and _wt.lower() not in _fgt.lower():
+                    r = {"step": i, "kind": "type", "ok": False,
+                         "why": "前台不是目标窗口（前台=「%s」，试了 12 次没抢回来），不往里打字" % _fgt}
+                    return _fail(results, i, r, name, st, _tr, evidence_path=before)
+            # 2026-12-07 修（C2 落地复核，review-1 C2 的根因那一半）：
+            # 粘贴是"发完就不管"——剪贴板被抢/前台抖一下/SendKeys 落空，回执照样 ok、字却一个没落
+            # （20 步跑里 3 次中 1 次）。这里用外部读数确认"窗口文本真的变了"，没变就复核前台+选区后补打；
+            # 补打最多 2 次，每次补打前都用 EM_GETSEL/WM_GETTEXTLENGTH 复核上一次到底落没落，
+            # 落过就不再补（避免双份）。发生过补打的行 retried=N 留痕，不静默。
+            _blob0 = window_text(_wt) if _wt else ""
+            if _wt and not _blob0:
+                time.sleep(0.05)          # 2026-12-07 fix3：一次读空不代表没底数，再读一次
+                _blob0 = window_text(_wt) or ""
+            _sel0 = _edit_sel(_thwnd)
+            # 2026-12-07 fix3（C2 第三次复现）：前台已抢回、字却一个没进——焦点不在正文控件上。
+            # 先读前台线程的焦点句柄，不在正文就先按插入点真点一下（只点一处、不换语义），
+            # 复核记在 _fs 里，补打/失败行的 msg 都带上它。
+            _fs = ""
+            try:
+                _foc = _fg_focus() if _thwnd else 0
+                _ech = _edit_child(_thwnd) if _thwnd else 0
+                if _ech and _foc and _foc != _ech:
+                    # 2026-12-07 fix4b（C3）：焦点不在正文时**不许拿控件中心当插入点**。
+                    # 短文档里控件中心的 y 落在最后一行之下，那一下点击等于把插入点送到
+                    # 文档末尾，后面的字全追加到结尾——perf 复测第 2 遍第 6 步就是这么把
+                    # "L2," 打到第五行末尾的（/health 与 geom 都能对回那一次）。
+                    # 改为把焦点挂回正文线程、只 SetFocus 正文控件：一个字不动，插入点也不动。
+                    _fok, _fhow = _focus_body(_thwnd, _ech)
+                    _fs = "focus=%s/正文=%s→%s" % (_foc, _ech, _fhow)
+            except Exception:
+                _fs = ""
+            ok, msg = act("-Action", "type", "-Text", st["type"]); moved += 1
+            _type_repaste = 0
+            _landed = False
+            _sel_last = _sel0
+            while _type_repaste < 2:
+                if ok:
+                    # 判据：只有「确实读到变化」才算落地。底数读空时退一步——读回来非空也当变化，
+                    # 但绝不在「读不到」的情况下算成功（fix3：run 第 14 步就是底数为空直接 break，
+                    # 字没落也报 ok，最后靠内容断言才发现）。
+                    _after = _wait_text(_wt, _blob0, 0.6) if _wt else None
+                    if _after is not None:
+                        _landed = True
+                        break          # 字真的落地了
+                    if _wt and not _blob0:
+                        # 底数读不到时**不许**拿「现在读得到且非空」当落地（那次就是文档本来就有字、
+                        # 一个字都没打进去，却被判成落地，最后靠整篇断言才发现）。只认选区/长度真的走了。
+                        _s0 = _edit_sel(_thwnd)
+                        if _sel0 and _s0 and _s0 != _sel0:
+                            _landed = True
+                            break
+                _fore2 = _ensure_fore(_wt) if _wt else False
+                _sel1 = _edit_sel(_thwnd)
+                _sel_last = _sel1 or _sel_last
+                if _sel0 and _sel1 and _sel1 != _sel0:
+                    # 选区/长度已经动了 = 上一次其实落下去了，再打就是双份
+                    msg = (msg or "") + " | 补打前复核 sel %s→%s 已变，按已落地处理" % (_sel0, _sel1)
+                    ok = True
+                    _landed = True
+                    break
+                _type_repaste += 1
+                _ok2, _m2 = act("-Action", "type", "-Text", st["type"]); moved += 1
+                ok = bool(ok or _ok2)
+                msg = (msg or "") + " | 补打#%d(fore=%s,sel=%s→%s,act=%s%s)" % (
+                    _type_repaste, "ok" if _fore2 else "no", _sel0, _sel1,
+                    "ok" if _ok2 else "fail", ("," + _fs) if _fs else "")
+                time.sleep(0.15)
+            if not _landed and _wt:
+                # 补打两次仍读不到变化：留着证据（底数几个字、选区走没走），交给这一行的 expect 判死。
+                msg = (msg or "") + " | 未确认落地(blob0=%d字,sel=%s→%s%s)" % (
+                    len(_blob0 or ""), _sel0, _sel_last, ("," + _fs) if _fs else "")
+        elif "gate" in st:
+            platform = st["gate"] or "all"
+            out = _run([PY, os.path.join(HERE, "发布门禁.py"), platform], timeout=200)
+            blob = ((out.stdout or "") + (out.stderr or "")).strip()
+            expect_pass = bool(st.get("expect_pass", True))
+            is_pass = ("可以发" in blob)
+            ok = (out.returncode == 0) if expect_pass else (out.returncode != 0)
+            msg = blob.splitlines()[-1][:120] if blob else "no output"
+        elif "run" in st:
+            spec = st["run"]
+            script = os.path.join(HERE, spec.get("script", ""))
+            args = spec.get("args", [])
+            out = _run(["pwsh", "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", script] + args, timeout=300)
+            blob = (out.stdout or "") + (out.stderr or "")
+            expect = spec.get("expect")
+            ok = (out.returncode == 0) and ((expect in blob) if expect else True)
+            msg = ("rc=%d " % out.returncode) + blob.strip()[-120:].replace("\n", " ")
+        elif "wait" in st:
+            time.sleep(float(st["wait"])); ok, msg = True, "waited"
+        elif "stable" in st:
+            out = _run([PY, os.path.join(HERE, "手眼.py"), "stable"])
+            ok = "true" in (out.stdout or "").lower(); msg = "stable"
+        elif "expect" in st:
+            # 2026-11-28.14：expect = 这一条链自己证明「结果对不对」，不是靠人看屏幕。
+            # 写法：{"expect": {"window": "计算器", "text": "显示为 7"}} 或 {"expect": {"window": "计算器", "title": "计算器"}}
+            # 判据只有一条：子进程 rc==0（verify 用脊髓自己的证据链），断言失败不重试（它是判据，不是动作）。
+            ex = st.get("expect") or {}
+            _wtxt = str(ex.get("text") or "")
+            _wwin = str(ex.get("window") or "")
+            if _wtxt:
+                _args = [PY, os.path.join(HERE, "脊髓统.py"), "verify", "--text", _wtxt]
+                if _wwin:
+                    _args += ["--window", _wwin]
+                if ex.get("exact"):
+                    _args += ["--exact"]
+                if ex.get("by"):
+                    _args += ["--by", str(ex["by"])]
+                out = _run(_args)
+                ok = (out.returncode == 0)
+                _last = [l for l in (out.stdout or "").splitlines() if l.strip().startswith("{")]
+                msg = (("expect 成立：看到「%s」" if ok else "expect 不成立：没看到「%s」") % _wtxt)
+                if _last:
+                    try:
+                        _j = json.loads(_last[-1])
+                        msg += "（engine=%s，where=%s）" % (_j.get("engine"), _j.get("where"))
+                    except Exception:
+                        pass
+            elif _wwin:
+                try:
+                    import 目标 as _T
+                    _w, _why = _T.pick_window(_wwin)
+                except Exception as _e:
+                    _w, _why = None, "窗口层不可用：%s" % _e
+                ok = bool(_w)
+                msg = ("expect 成立：窗口在（%s）" % (_w or {}).get("title")) if ok else ("expect 不成立：%s" % _why)
+            else:
+                ok, msg = False, "expect 需要 window 或 text"
+        else:
+            ok, msg = False, "未知步骤 " + name
+        # 2026-12-09（节点 854e874d）：固定 0.8s 观察窗换成「变化一出现就提前收、最长仍 0.8s」。
+        # 判据一点没动：仍然拿到一张 after 与 changed，expect_change / effect 判定全部照旧。
+        after, changed, _obs_ms = _observe(before)
+        # 2026-11-27（25.25）：effect 与弧同一口径——只量「动作前定死的那块区域」，把「变了多少像素」写进回执
+        _eff, _eff_px = ("unknown", None)
+        if _EFFECT_ON:
+            _eff, _eff_px = _effect_value(_pre_img, _sp_img(after), _pt, st.get("effect_px"))
+        _eff_region = "point" if _pt else ("fg" if _fg_box() else "none")
+        expect = st.get("expect_change", None)
+        good = ok and (changed if expect is True else True)
+        _want_eff = st.get("expect_effect")
+        # 2026-11-27（25.27）：点了但界面没变 → 可选重试（默认关，只在步骤显式写 retry_on_none 且 expect_effect=screen 时生效）
+        # 2026-11-27（keeper）：重试前先重新定位——click 重 locate(template)、click_kind 重找类别；
+        # 重新定位成功点新落点（refind），失败才退回原坐标（same_point）。
+        _retried = int(_type_repaste)  # fix3：补打也算重试，行里不许不报
+        _retry_modes = []
+        _rtry = int(st.get("retry_on_none") or 0)
+        _pt0 = _pt
+        while (ok and _EFFECT_ON and _want_eff == "screen" and _eff == "none" and _rtry > 0
+               and name in ("click", "click_kind") and _pt):
+            _rtry -= 1; _retried += 1
+            time.sleep(0.35)
+            _rpt = None
+            _rmode = "same_point"
+            if name == "click":
+                _rr = locate(st["click"])
+                if _rr.get("ok") and _rr.get("box"):
+                    _bx, _by, _bw, _bh = _rr["box"]
+                    _rpt = (_bx + _bw // 2, _by + _bh // 2)
+            else:  # click_kind：重找类别
+                try:
+                    import urllib.request as _ur2
+                    _body2 = json.dumps({"kind": st["click_kind"]}).encode()
+                    _req2 = _ur2.Request("http://127.0.0.1:8811/locate2", data=_body2,
+                                         headers={"Content-Type": "application/json"})
+                    _loc2 = json.loads(_ur2.urlopen(_req2, timeout=60).read().decode())
+                    _box2 = ((_loc2.get("candidates") or [{}])[0]).get("box")
+                    if _box2:
+                        _x2, _y2, _w2, _h2 = _box2
+                        _rpt = (_x2 + _w2 // 2, _y2 + _h2 // 2)
+                except Exception:
+                    _rpt = None
+            if _rpt:
+                _rmode = "refind"
+                _pt = _rpt
+            else:
+                _pt = _pt0
+            _retry_modes.append(_rmode)
+            _ok2, _msg2 = act("-Action", "click", "-X", str(_pt[0]), "-Y", str(_pt[1])); moved += 1
+            after, changed, _obs_ms = _observe(before, max_s=0.5)
+            _eff, _eff_px = _effect_value(_pre_img, _sp_img(after), _pt, st.get("effect_px"))
+            if not _ok2:
+                ok = False
+            msg = (msg or "") + " ｜ 重试%d次(%s)后 effect=%s(%s px)" % (_retried, _rmode, _eff, _eff_px)
+        if _want_eff in ("screen", "none") and _eff in ("screen", "none") and _eff != _want_eff:
+            good = False
+            msg = "expect_effect=%s 实际 %s(%s px)" % (_want_eff, _eff, _eff_px)
+        if careful and good and name not in ("wait", "stable"):
+            # 慢路多一拍：动作后再过一次闸，确认没有误触她正在用的窗口
+            _run(["pwsh", "-NoProfile", "-STA", "-File", os.path.join(HERE, "动作.ps1"), "-Action", "probe"])
+        r = {"step": i, "kind": name, "ok": good, "ms": int((time.time() - _t_ms) * 1000), "changed": changed,
+             "executed": True,   # 2026-12-07 fix5（M2）：走到这里＝这一步的动作路径真的跑过
+             "effect": _eff, "effect_px": _eff_px, "effect_region": _eff_region,
+             "note": msg[:80], "mode": "careful" if careful else "fast", "why": ("" if good else msg[:120]),
+             "retried": _retried, "retry_left": max(0, int(st.get("retry_on_none") or 0) - _retried),
+             "retry_mode": _retry_modes[-1] if _retry_modes else None,
+             "retry_modes": _retry_modes}
+        # 2026-12-09（节点 854e874d）：分段计时随回执返回（--trace-timing 另打一行），
+        # 常驻通道状态与抽样证据一并带上——回执本身就能回答「这一步慢在谁身上」。
+        try:
+            r["prof"] = _pf.snapshot(total_ms=r["ms"])
+            _ds = daemon_status()
+            r["daemon"] = {"up": bool(_ds.get("up")), "src": _DAEMON["last_src"],
+                           "restarts": int(_ds.get("restarts") or 0)}
+            if good and random.random() < cfg_float("SPINE_EVIDENCE_SAMPLE", "cap.evidence_sample", 0.05):
+                _pe = _ev(after, "sample") if after is not None else ""
+                if _pe:
+                    r["evidence"] = _pe
+        except (KeyError, OSError, TypeError, ValueError) as e:
+            # 2026-12-09（fix-1）：这一段以前是裸 except: pass —— `_ev(after,"sample")` 的
+            # TypeError 就是这样被吞掉、抽样证据 0 张却没人知道。现在只吞「收尾失败」这三类
+            # 可预期错误，并且**写日志**；其它异常照旧上抛，不许再当没发生。
+            log("回执收尾失败（prof/daemon/evidence）：%s: %s" % (type(e).__name__, e))
+        # 2026-12-07 fix4b（C-B）：把本次落点带出去——写步证明「点进可编辑区」要看落点是否在正文控件内。
+        try:
+            if _pt:
+                r["at"] = [int(_pt[0]), int(_pt[1])]
+        except (TypeError, ValueError) as e:
+            log("回执落点写不进（at）：%s: %s" % (type(e).__name__, e))
+        if _ENC["step_hit"]:
+            r["encoding_replaced"] = True
+        # 2026-12-07（任务对象 C2 复核门）：任务模式的收口钩子——落 progress、判 expect、翻步状态。
+        # 返回值是这一步最终算不算成功：钩子可以把 good 翻成 False（断言不成立 → failed），
+        # 因此「回执说成了」不再等于「记 done」。
+        if hooks and hooks.get("after"):
+            _good = hooks["after"](i, st, r, good)
+            good = bool(_good)
+            r["ok"] = good
+        if good and _tr is not None:
+            _tr.on_success()
+        if not good and _tr is not None:
+            _recover_attach(r, i, name, json.dumps(st, ensure_ascii=False), _tr, evidence_path=_ev(before))
+        _step_timing_log(i, name, r.get("prof") or {}, r.get("ms"))
+        if _TRACE_TIMING:
+            _trace_print(i, name, r)
+        if _LEASE_WARN:
+            r.setdefault("lease_warn", _LEASE_WARN[-1])
+        results.append(r); log(json.dumps(r, ensure_ascii=False))
+        if not good: return results, i
+        _plan.append({"i": i, "kind": name, "at": _pt, "window": (st.get("window") or None), "rect": _rect_plan})
+    if base == 0 and not _compile_off and _编译 is not None and _plan:
+        try:
+            _编译.remember(_编译.key_of(steps), _plan)
+        except Exception:
+            pass
+    return results, 0
+
+
+def _fast_run(steps):
+    """动作级编译的重放（28.42）：只做 click_rel / wait / type / expect；任何一步不认识就返回 None 整条回退。"""
+    import 目标 as _T
+    ok, why = _编译.can_replay(_编译.key_of(steps))
+    if not ok:
+        log("快路不用：%s" % why)
+        return None
+    plan = _编译.recall(_编译.key_of(steps))
+    rows = {r["i"]: r for r in plan["rows"]}
+    results = []
+    log("快路：按上次成功的落点重放（%d 步）" % len(steps))
+    for i, st in enumerate(steps, 1):
+        name = list(st.keys())[0]
+        t0 = time.time()
+        row = rows.get(i) or {}
+        if name == "wait":
+            time.sleep(float(st["wait"])); okk, msg = True, "waited"
+        elif name == "click_rel":
+            at = row.get("at")
+            if not at:
+                return None
+            okk, msg = act("-Action", "click", "-X", str(at[0]), "-Y", str(at[1]))
+        elif name == "type":
+            wt = str(st.get("window") or "")
+            if wt:
+                w, _w2 = _T.pick_window(wt)
+                if not w:
+                    return None
+                import ctypes
+                ctypes.windll.user32.SetForegroundWindow(int(w["hwnd"]))
+                time.sleep(0.05)
+            okk, msg = act("-Action", "type", "-Text", st["type"])
+        elif name == "expect":
+            ex = st.get("expect") or {}
+            args = [PY, os.path.join(HERE, "脊髓统.py"), "verify"]
+            if ex.get("text"):
+                args += ["--text", str(ex["text"])]
+            if ex.get("window"):
+                args += ["--window", str(ex["window"])]
+            if ex.get("exact"):
+                args += ["--exact"]
+            out = _run(args)
+            okk = out.returncode == 0
+            msg = "expect " + ("成立" if okk else "不成立")
+        else:
+            return None  # 有一步不认识，整条回退（不做半快半慢）
+        results.append({"step": i, "kind": name, "ok": okk, "ms": int((time.time() - t0) * 1000),
+                        "note": (msg or "")[:80], "mode": "compiled"})
+        if not okk:
+            return results
+    _编译.hit(_编译.key_of(steps))
+    return results
+
+
+def run(steps):
+    """带跨步恢复的入口（2026-11-28）：失败按策略重试，连续 3 步或同目标定位失败 2 次才停。
+
+    执行仍在 _run_once（原样，不重写动作原语）；这里只决定「要不要从失败步再跑一次」。
+    28.42：命令行带 --fast 且这条链编译过、窗口没变，就先走重放。
+    """
+    if "--fast" in sys.argv and _编译 is not None:
+        fast = _fast_run(steps)
+        if fast is not None:
+            return fast, (0 if all(r.get("ok") for r in fast) else (fast[-1]["step"] if fast else 1))
+    if _恢复 is None:
+        return _run_once(steps, 0, None)
+    out, failed, _tr = _恢复.drive(lambda rest, b, tracker: _run_once(rest, b, tracker), steps)
+    if failed and out:
+        rec = (out[-1] or {}).get("recovery") or {}
+        log("恢复判定：%s / %s（重试 %s 次，上限 %s）→ %s" % (
+            rec.get("cls"), rec.get("reason"), rec.get("retries"),
+            rec.get("auto_retry"), rec.get("next")))
+        if rec.get("backtrack_used") or any(r.get("backtracked") for r in out):
+            log("回溯：失败前回放过一次只读步（等/看/确认），写操作没有重放")
+    return out, failed
+
+# ==== 任务模式（2026-12-07 任务对象 / 断点续跑）====
+# 用法：python 序列.py steps.json --task <task_id> [--resume]
+#       python 序列.py --task <task_id> [--resume]      # 步从 task.json 读
+# 与无任务模式的关系：每一步仍原样交给 _run_once（一步一次调用＝一次原语执行），任务模式只在
+# 「这一步之前/之后」落盘与判状态，不碰动作原语、不改既有回执字段。
+
+def _opt(name, default=None):
+    a = sys.argv
+    if name in a and a.index(name) + 1 < len(a):
+        return a[a.index(name) + 1]
+    return default
+
+
+def _回执摘要(r, n=160):
+    if not isinstance(r, dict):
+        return {}
+    rec = r.get("recovery") or {}
+    out = {"kind": r.get("kind"), "ok": r.get("ok"), "ms": r.get("ms"),
+           "changed": r.get("changed"), "effect": r.get("effect"),
+           "effect_px": r.get("effect_px"),
+           "note": str(r.get("note") or "")[:n], "why": str(r.get("why") or "")[:n]}
+    if isinstance(rec, dict) and rec:
+        out["recovery_cls"] = rec.get("cls")
+        out["next"] = rec.get("next")
+        out["human_required"] = bool(rec.get("human_required"))
+    return out
+
+
+# 2026-12-08（review-3 m6）：写步抢不到运行锁 = 拒（rc=3）。
+# 一条 runner 进程只跑一条任务，所以「拒过」用模块级字典带到 _main_task 的返回值上，
+# 不改 run_task 的返回元组形状（调用方/测试都按 (results, failed) 解包）。
+_REFUSED = {"task_id": "", "why": ""}
+
+
+def run_task(task_id, steps, resume=False):
+    """按任务对象跑：剩余步骤整条交给**同一次** _run_once 驱动（与无任务模式同一条动作路径）。
+
+    任务对象只在「每步之前/之后」落盘，不改变动作执行路径：
+      以前 = 每步一次 _run_once([st], i-1)（20 次进程级固定开销，p95 1.29× 基线）；
+      现在 = 一次 _run_once(pending, base) ，base 传「第一条待跑步 - 1」，绝对步号照旧。
+    步前：task.json 该步标 running（被杀＝这里留 running，progress 仍每步恰好一行）；
+    步后：落一行 progress，并按步里声明的 expect 做外部读数复核（不成立 → failed/assertion_failed）。
+    返回 (results, failed)：failed>0＝停在该绝对步号；0＝全部完成（或本来就没有待跑步）。
+    """
+    import 任务 as T
+    _CUR_TASK["id"] = task_id
+    task = T.load(task_id)
+    plan = T.resume_plan(task)
+    if plan["no_pending"]:
+        log("无待跑步（%d/%d 已 done），不改状态、不重放" % (plan["skip_n"], len(steps)))
+        return [], 0
+    if not resume and T.read_progress(task_id):
+        resume = True          # 已有进度＝这是续跑，按续跑语义（危险步交人）
+    try:
+        T.transition(task, T.RUNNING, "resume" if resume else "run")
+    except T.IllegalTransition as e:
+        log("状态不可运行：%s" % e)
+        return [{"step": 0, "kind": "task", "ok": False, "why": str(e)}], 1
+    tr = _恢复.Tracker() if _恢复 is not None else None
+    run_id = time.strftime("%Y%m%d-%H%M%S")
+    norms = T.norm_steps(steps)
+    done = T.done_steps(task_id)
+    stmap = T.step_status_map(task)          # 进来那一刻的步状态快照（running＝上轮被杀在步中间）
+    pending = []
+    for i, st in enumerate(steps, 1):
+        if i in done and not pending:
+            continue                          # 已 done 的步永不重跑（只可能是开头这一段）
+        pending.append((i, st))
+    base = (pending[0][0] - 1) if pending else 0
+    _state = {"started": {}, "hwnd": {}, "fail": ""}
+
+    # ==== 2026-12-08（节点 4ebc9ba6）：signal / 配额 / 父任务 / 写步运行锁 ====
+    # 并发从 1 提到 4 之后，这里补三件「只有一个人跑」时不需要的事：
+    #   ① 每个步骤边界读一次 运行\任务\<id>\signal：pause 停在这一步之前；kill 交给看门线程当场收；
+    #   ② 配额（quota.max_steps / quota.max_seconds）到点就 failed，kill_reason 写清楚；
+    #   ③ 父任务没了 → interrupted + parent_killed，不许留在那儿假装还在跑。
+    # 键鼠串行仍复用 任务.acquire_run_lock（不另造一套）：整任务锁取消，改成「写步」边界拿、写完就放，
+    # 只读步之间才是真并行。idem_key 的「已 done 不重跑」逻辑一行没动。
+    _state["lock"] = False
+    _state["kill_reason"] = ""
+    _state["stop"] = None
+    _state["lock_refused"] = None
+    _SIG = {"done": False}
+    try:
+        _t0_task = T.load(task_id) or {}
+    except Exception:
+        _t0_task = {}
+    _quota = _t0_task.get("quota") if isinstance(_t0_task.get("quota"), dict) else {}
+    try:
+        _max_steps = int(_quota.get("max_steps") or 0)
+    except Exception:
+        _max_steps = 0
+    try:
+        _max_s = float(_quota.get("max_seconds") or 0)
+    except Exception:
+        _max_s = 0.0
+    _parent = str(_t0_task.get("parent") or "")
+    _WALL0 = time.time()
+
+    def _flush_exit(code):
+        _state["lock"] = False
+        try:
+            T.release_run_lock()
+        except Exception:
+            pass
+        try:
+            sys.stdout.flush()
+            sys.stderr.flush()
+        except Exception:
+            pass
+        os._exit(code)
+
+    def _wd_kill(reason, target, code, why):
+        """看门线程的终止路径：先落 kill_reason + 状态，再清信号，最后硬退。
+
+        为什么 os._exit：主线程可能正卡在某个动作原语里（SendInput / 等窗口），
+        优雅退出等于等它，而判据要的是「≤3 秒进程没了」。落盘都在这之前做完了。
+        """
+        _SIG["done"] = True
+        try:
+            T.set_runtime(task_id, kill_reason=reason, ended_at=T.now())
+        except Exception as e:
+            log("写 kill_reason 失败（%s）：%s" % (reason, e))
+        try:
+            T.transition(T.load(task_id), target, why)
+        except Exception as e:
+            log("看门转 %s 失败：%s" % (target, e))
+        try:
+            T.clear_signal(task_id)
+        except Exception:
+            pass
+        log(json.dumps({"task_id": task_id, "killed": reason, "why": why,
+                        "pid": os.getpid()}, ensure_ascii=False))
+        _flush_exit(code)
+
+    def _watch():
+        while not _SIG["done"]:
+            time.sleep(0.3)
+            try:
+                _now_st = str((T.load(task_id) or {}).get("status") or "")
+            except Exception:
+                _now_st = ""
+            if _now_st != T.RUNNING:
+                return      # 任务已经被别人收了（done/paused/...），看门不再动手
+            if T.read_signal(task_id) == "kill":
+                _wd_kill("signal_kill", T.ZOMBIE, 1, "收到 kill 信号：进程当场终止")
+                return
+            if _max_s and (time.time() - _WALL0) > _max_s:
+                _wd_kill("quota_wall", T.FAILED, 3, "墙钟超过 max_seconds=%g 秒" % _max_s)
+                return
+            if _parent:
+                try:
+                    _pst = str((T.load(_parent) or {}).get("status") or "")
+                except Exception:
+                    _pst = ""
+                if _pst in (T.ZOMBIE, T.INTERRUPTED, T.FAILED, T.DONE) or not _pst:
+                    _wd_kill("parent_killed", T.INTERRUPTED, 4,
+                             "父任务 %s 已是 %s，子任务不再单独跑" % (_parent, _pst or "不存在"))
+                    return
+
+    threading.Thread(target=_watch, name="spine-watch-%s" % task_id, daemon=True).start()
+
+    def _lock_step(wait_s=30.0):
+        """写步拿运行锁（复用任务.acquire_run_lock）。拿到返回 True。
+
+        2026-12-08（review-2 m6）：等锁耗时单独累进 _state["lock_wait_ms"]，随行落进 receipt。
+        原来行内 ms 把「等运行锁」也算进这一步的执行时长，于是 fix-1 那次出现
+        ms=20178 而行内 started_at→ended_at 只有 5s —— 那 15s 是在等别的任务让锁，
+        不是这一步动手时间。计时口径拆开之后，ms 才有可能被当成串行的证据；
+        但真正的串行证据仍要以靶窗自己的点击日志（毫秒时间戳）为准。
+        """
+        if _state.get("lock"):
+            return True
+        t0 = time.time()
+        while True:
+            ok, why = T.acquire_run_lock(task_id)
+            if ok:
+                _state["lock"] = True
+                _state["lock_wait_ms"] = (int(_state.get("lock_wait_ms") or 0)
+                                          + int((time.time() - t0) * 1000))
+                return True
+            if time.time() - t0 >= wait_s:
+                _state["lock_why"] = why
+                return False
+            time.sleep(0.1)
+
+    def _unlock_step():
+        if _state.get("lock"):
+            try:
+                T.release_run_lock()
+            except Exception:
+                pass
+            _state["lock"] = False
+
+    def _sig_paused_row(i, norm, why):
+        """pause 信号：本步不执行，落一行 status=paused，任务转 PAUSED。"""
+        try:
+            T.append_progress(task_id, {
+                "i": i, "verb": norm["verb"], "idem_key": norm["idem_key"],
+                "started_at": T.now(), "ended_at": T.now(), "ms": 0,
+                "status": "paused", "ok": False, "cls": "paused_signal", "gate": "signal",
+                "why": why, "executed": False,
+                "receipt": {"kind": norm["verb"], "ok": False, "note": "收到 pause 信号，本步未执行",
+                            "gate": "signal", "why": why, "executed": False},
+                "run": run_id})
+        except Exception as e:
+            log("pause 行落盘失败（步 %d）：%s" % (i, e))
+        try:
+            T.transition(T.load(task_id), T.PAUSED, "步 %d 收到 pause 信号" % i)
+        except Exception as e:
+            log("转 paused（signal）失败：%s" % e)
+        _state["stop"] = {"reason": "pause", "step": i}
+        return {"step": i, "kind": norm["verb"], "ok": False, "paused": True,
+                "cls": "paused_signal", "gate": "signal", "why": why, "executed": False}
+
+    def _quota_stop(i, norm, kind, why):
+        """配额到点：不执行本步，也不写 progress 行（判据要求 progress 就只有已跑那几行）。"""
+        try:
+            T.set_runtime(task_id, kill_reason=kind, ended_at=T.now())
+        except Exception as e:
+            log("写 kill_reason 失败：%s" % e)
+        try:
+            T.transition(T.load(task_id), T.FAILED, why)
+        except Exception as e:
+            log("转 failed（%s）失败：%s" % (kind, e))
+        try:
+            T.clear_signal(task_id)
+        except Exception:
+            pass
+        _state["stop"] = {"reason": kind, "step": i}
+        return {"step": i, "kind": norm["verb"], "ok": False, "cls": "quota",
+                "gate": "quota", "why": why, "executed": False, "kill_reason": kind}
+
+    def _paused_row(i, norm, why, note):
+        """交人：一行 progress（status=human_required）+ 状态转 paused。
+        cls 只填 恢复.py:22-30 七类之一（这里是 permission_or_stop）；交人原因走 gate/why 两个字段。
+        2026-12-07 fix5（M2）：交人＝没动手，行里 executed=False 说清楚。"""
+        T.append_progress(task_id, {
+            "i": i, "verb": norm["verb"], "idem_key": norm["idem_key"],
+            "started_at": T.now(), "ended_at": T.now(), "ms": 0,
+            "status": "human_required", "ok": False, "cls": "permission_or_stop",
+            "gate": "human_required", "why": why, "executed": False,
+            "receipt": {"kind": norm["verb"], "ok": False, "note": note,
+                        "gate": "human_required", "why": why, "executed": False},
+            "run": run_id})
+        try:
+            T.set_step_status(task_id, i, "human_required", why)
+        except Exception:
+            pass
+        try:
+            T.transition(T.load(task_id), T.PAUSED, "步 %d 交人：%s" % (i, why))
+        except Exception as e:
+            log("转 paused 失败（步 %d）：%s" % (i, e))
+        return {"step": i, "kind": norm["verb"], "ok": False, "human_required": True,
+                "cls": "permission_or_stop", "gate": "human_required", "why": why}
+
+    def _refuse_row(i, norm, why):
+        """写步抢不到运行锁 → 拒（review-3 m6）。
+
+        旧口径（并发上限 4 之前）是**整任务**层面「拿不到锁就 rc=3 拒」，并发之后那段被整块
+        删掉了，于是两个 runner 的写步会同时动手。现在按契约本意恢复互斥，只是把锁的边界
+        从「整任务」收敛到「动键鼠步」：只读步照样能并行直跑，写步抢不到锁就拒。
+
+        与 _paused_row 的区别：交人是「等人来按继续」，拒是「这条活退回去，请调停者决定」——
+        所以步退回 pending（没动手，续跑从这步接着来）、任务判 interrupted、runner 以 rc=3 退出
+        （与旧口径的 3 是同一个编码），行里 executed=False 说清没动过手。
+        """
+        _state["lock_refused"] = {"step": i, "why": why}
+        try:
+            T.append_progress(task_id, {
+                "i": i, "verb": norm["verb"], "idem_key": norm["idem_key"],
+                "started_at": T.now(), "ended_at": T.now(), "ms": 0,
+                "status": "pending", "ok": False, "cls": "lock_busy", "gate": "lock_busy",
+                "why": why, "verified": None, "executed": False,
+                "receipt": {"kind": norm["verb"], "ok": False, "note": "写步运行锁没拿到，本步未执行",
+                            "gate": "lock_busy", "why": why, "executed": False},
+                "run": run_id})
+        except Exception as e:
+            log("拒收行落盘失败（步 %d）：%s" % (i, e))
+        try:
+            T.set_step_status(task_id, i, "pending", why)
+        except Exception as e:
+            log("步 %d 退回 pending 失败：%s" % (i, e))
+        try:
+            # 拒也要留收尾证据：kill_reason + ended_at 一组，和 signal kill 的行一样能读出来
+            T.set_runtime(task_id, kill_reason="lock_busy：写步 %d 没拿到运行锁（%s）" % (i, why),
+                          ended_at=T.now())
+        except Exception as e:
+            log("拒收行的 kill_reason 落盘失败：%s" % (e,))
+        try:
+            T.transition(T.load(task_id), T.INTERRUPTED,
+                         "写步 %d 没拿到运行锁（another_runner），按拒收口" % i)
+        except Exception as e:
+            log("转 interrupted（lock_busy）失败：%s" % (e,))
+        _REFUSED.update({"task_id": str(task_id), "why": why})
+        _state["stop"] = {"reason": "lock_busy", "step": i}
+        return {"step": i, "kind": norm["verb"], "ok": False, "executed": False,
+                "cls": "lock_busy", "gate": "lock_busy", "why": why, "stopped": True,
+                "receipt": {"kind": norm["verb"], "ok": False, "gate": "lock_busy",
+                            "why": why, "executed": False, "note": "写步运行锁没拿到，本步未执行"}}
+
+    # ==== 2026-12-07 fix4b（C-B）：没声明 expect 的写步，也要有外部读数证明「真生效」====
+    # 判据只认 WM_GETTEXT(0x000D) 前后差：写前取一次（全文＋长度＋末尾 40 字＋正文选区），写后取一次。
+    #   type        ：落点文本必须含所打内容前 8 字，且与写前不同；
+    #   key         ：文本或选区变了；
+    #   click 类    ：落点落在真正的正文控件矩形内，且焦点进正文或文本变了；
+    # 证明不了（ok=False）→ 这一步不算做成：failed + assertion_failed + 停步。
+    # 读不到（超时/无窗口）也按「证明不了」走——「读不到」不许降级成「读到空」。
+    # 唯一不判死的是「落点不在正文控件内且文本没变」（点按钮、勾选这类文本证明不了）：
+    # 如实记 verified=None + unverified_write，不把它当已验证，也不误杀。
+    _PROOF_TYPE = ("type",)
+    _PROOF_KEY = ("key",)
+    _PROOF_CLICK = ("click", "click_rel", "click_kind", "dbl", "rclick", "drag")
+
+    def _step_hwnd(st):
+        """步里声明的窗口 → hwnd（带缓存）。没声明就是 0。"""
+        title = str((st or {}).get("window") or "")
+        if not title:
+            return 0
+        try:
+            return int(_resolve_hwnd(title, _state.setdefault("hwnd", {})) or 0)
+        except Exception:
+            return 0
+
+    def _text_snapshot(st):
+        """写步底数。readable=False 表示「读不到」（WM 超时/无窗口），不等于「读到空」。"""
+        _t0 = _WM_TIMEOUT[0]
+        hw = _step_hwnd(st)
+        blob, edit, sel = "", 0, None
+        if hw:
+            try:
+                blob = window_text("", hwnd=hw, cache=_state.setdefault("hwnd", {})) or ""
+            except Exception:
+                blob = ""
+            try:
+                edit = int(_edit_child(hw) or 0)
+            except Exception:
+                edit = 0
+            try:
+                sel = _edit_sel(hw)
+            except Exception:
+                sel = None
+        _wm_d = _WM_TIMEOUT[0] - _t0
+        return {"hwnd": hw, "edit": edit, "blob": blob, "len": len(blob),
+                "tail": blob[-40:], "sel": (list(sel) if sel else None),
+                "wm_timeout": _wm_d, "readable": bool(hw) and _wm_d == 0}
+
+    def _click_in_edit(pt, edit_hwnd, win_hwnd):
+        """落点是否落在「真正的正文控件」矩形内。edit == win 表示没找到子控件，不算。"""
+        if not pt or not edit_hwnd or int(edit_hwnd) == int(win_hwnd or 0):
+            return False
+        try:
+            import ctypes as _ct
+            from ctypes import wintypes as _wt
+            _r = _wt.RECT()
+            if not _ct.windll.user32.GetWindowRect(_ct.c_void_p(int(edit_hwnd)), _ct.byref(_r)):
+                return False
+            return (int(_r.left) <= int(pt[0]) <= int(_r.right)
+                    and int(_r.top) <= int(pt[1]) <= int(_r.bottom))
+        except Exception:
+            return False
+
+    def _verify_write_proof(i, st, norm, r):
+        """返回 (ok|None, why, detail)。None＝文本证明不了（如实记未复核，不判死也不认已验证）。"""
+        pre = (_state.get("proof") or {}).get(i) or {}
+        post = _text_snapshot(st)
+        verb = norm["verb"]
+        typed = str(st.get("type") or "")
+        detail = {"before_len": pre.get("len"), "after_len": post.get("len"),
+                  "before_tail": str(pre.get("tail") or "")[-12:],
+                  "after_tail": str(post.get("tail") or "")[-12:],
+                  "sel_before": pre.get("sel"), "sel_after": post.get("sel"),
+                  "wm_timeout": int(pre.get("wm_timeout") or 0) + int(post.get("wm_timeout") or 0),
+                  "at": r.get("at"), "edit": post.get("edit")}
+        if not post.get("hwnd"):
+            return False, "写步没有声明 window，无法从外部读回来证明生效", detail
+        if not pre.get("readable"):
+            return False, "写前就读不到（WM_GETTEXT 超时/无窗口），证明不了这一步生效", detail
+        if not post.get("readable"):
+            return False, "写后读不到（WM_GETTEXT 超时/无窗口）：记 no_effect，不当「读到空」", detail
+        b, a = str(pre.get("blob") or ""), str(post.get("blob") or "")
+        if verb in _PROOF_TYPE:
+            if not typed:
+                return False, "type 步没有 type 文本，无从证明", detail
+            head = typed[:8]
+            if head not in a:
+                return False, "外部读数里没有所打内容「%s」" % head, detail
+            if a == b:
+                return False, "外部读数与写前完全一致（%d 字）：「%s」不算新落地" % (len(a), head), detail
+            return True, "外部读数含「%s」，%d→%d 字" % (head, len(b), len(a)), detail
+        if verb in _PROOF_KEY:
+            if a != b or pre.get("sel") != post.get("sel"):
+                return True, "外部读数：文本/选区变了（%d→%d 字）" % (len(b), len(a)), detail
+            return False, "外部读数：文本与选区都没变", detail
+        if verb in _PROOF_CLICK:
+            pt = r.get("at")
+            if _click_in_edit(pt, post.get("edit"), post.get("hwnd")):
+                foc = 0
+                try:
+                    foc = int(_fg_focus() or 0)
+                except Exception:
+                    foc = 0
+                detail["focus"] = foc
+                if foc and foc == int(post.get("edit") or 0):
+                    return True, "落点在正文控件内，焦点已进正文（%s）" % foc, detail
+                if a != b:
+                    return True, "落点在正文控件内，文本变了（%d→%d 字）" % (len(b), len(a)), detail
+                return False, "落点在正文控件内，但焦点没进正文、文本也没变", detail
+            if a != b:
+                return True, "文本变了（%d→%d 字）" % (len(b), len(a)), detail
+            return None, "落点不在正文控件内且文本未变：文本证明不了（记未复核）", detail
+        return None, "该动词不在文本证明范围（记未复核）", detail
+
+    def _exec_hint(i):
+        """该步最后一条 progress 行说「动没动手」：True=动过，False=没动手，None=没见过这一步。
+
+        2026-12-07 fix5（M1）：1394 的「上轮 failed 的写步一律交人」原来只看 task.json 的步状态，
+        把「判 failed 却一个字符都没打进去」的步也交了人。progress 行现在带 executed，
+        用它把口径收紧：没有「动过手」的证据就当没执行，放行重试。
+        """
+        try:
+            rows = [x for x in T.read_progress(task_id) if int(x.get("i") or 0) == int(i)]
+        except Exception:
+            return None
+        if not rows:
+            return None
+        e = rows[-1].get("executed")
+        return True if e is None else bool(e)   # 老行没有 executed 字段 → 不敢当未执行
+
+    def _before(i, st):
+        norm = norms[i - 1]
+        _state["lock_wait_ms"] = 0      # review-2 m6：每步单独记等锁耗时（写进该行 receipt）
+        # 2026-12-08（节点 4ebc9ba6）：步骤边界先看信号与配额，再谈动手
+        _sg = T.read_signal(task_id)
+        if _sg == "kill":
+            _SIG["done"] = True
+            _wd_kill("signal_kill", T.ZOMBIE, 1, "收到 kill 信号：进程当场终止")
+        if _sg == "pause":
+            _prow = _sig_paused_row(i, norm, "收到 pause 信号：本步不执行，停在步 %d 之前" % i)
+            # 2026-12-08（节点 4ebc9ba6）第二轮：pause 的本义是**原地挂住**，不是跳过本步往下走。
+            # 第一轮把它当「本步已有一行」继续走，结果 runner 一路扫到队尾退出，人看到的是
+            # 「paused」但进程已经没了；随后 POST /resume 又因为 _JOBS 里还有这条 → already_running。
+            # 这里改成：落行 + 转 PAUSED，然后就地 0.3s 一轮等信号，等到「清信号且状态回 running」才放行。
+            _pt0 = time.time()
+            while True:
+                time.sleep(0.3)
+                _sg2 = T.read_signal(task_id)
+                try:
+                    _st2 = str(T.load(task_id).get("status") or "")
+                except Exception:
+                    _st2 = ""
+                if _sg2 == "kill" or _st2 == T.ZOMBIE:
+                    _SIG["done"] = True
+                    _wd_kill("signal_kill", T.ZOMBIE, 1, "暂停中等到了 kill 信号：进程当场终止")
+                if _st2 in (T.DONE, T.FAILED, T.INTERRUPTED):
+                    _state["stop"] = {"step": i, "reason": "pause 中被外部置成 %s" % _st2}
+                    _SIG["done"] = True
+                    return _prow
+                if _st2 == T.RUNNING and _sg2 in ("", "degrade"):
+                    T.clear_signal(task_id)
+                    # 2026-12-08（review-1 C2）：解除 pause 必须把早退条件撤掉。以前只 return None，
+                    # _state["stop"] 还留着 {"reason":"pause"}，run_task 跑到队尾时 1753 命中
+                    # `if _state.get("stop")` 直接 return，跳过 1809 的 transition(DONE)，
+                    # 任务永远停在 running（判 4「pause 后能跑完并落 done」就是死在这里）。
+                    _state["stop"] = None
+                    # 2026-12-08（review-2 C1）：就地续跑这条路原来没清 paused 行 → pause 在步 3 时
+                    # progress 会留下「步 3 paused」+「步 3 done」两行，判 4 的「行数严格 = 2+N、
+                    # 同一步不出现两次」直接不成立（复审实测 9 行、步 3 出现两次）。
+                    # 新 runner 续跑在 1850 一带走的是 clear_signal + drop_progress_status；这里补同一口径：
+                    # 本步还没真正执行，把刚落的 paused 行收掉，净效果就是 2+N 行、步号唯一。
+                    try:
+                        _dropN = T.drop_progress_status(task_id, "paused")
+                        if _dropN:
+                            log("步 %d：pause 解除，清掉 %d 行 paused 进度（保持 2+N）" % (i, _dropN))
+                    except Exception as _e:
+                        log("步 %d：清 paused 行失败（行数会多 1）：%s" % (i, _e))
+                    log("步 %d：pause 解除，接着做" % i)
+                    # 2026-12-08（review-4 C1 + m1）：这里**不许 return**。
+                    # return 只是「放行这一步」，代价是把 _before 后半段整块跳过——
+                    # 写步的 _lock_step（运行\任务\.lock）、set_step_status(running)、
+                    # started 计时、proof 写前底数，全在 return 之后（见下方 175x 一带）。
+                    # 于是「pause → 原地 resume」之后落到的那个写步既不握锁（复审实测：
+                    # 对照任务 101/249 PRESENT，pause 任务 0/251），也没有底数（m1 误判 failed）。
+                    # 改成 break：只跳出这条「原地等信号」的循环，余下按正常步再走一遍；
+                    # 配额/上轮 failed/危险步/锁/状态/底数一并恢复，行为与没 pause 过一致。
+                    _state["resumed_inplace"] = {"step": i, "at": time.time()}
+                    break
+                # review-1 m5：原来挂 3600s，服务重启后这条就成了没人收的孤儿 runner
+                # （t-b094417-probe-p pid=44604 实测）。改成 60s：到点就地退出，
+                # 状态留在 paused 且 runner 让出 _JOBS 槽位，POST /job/<id>/resume 会起新 runner 续跑。
+                if time.time() - _pt0 > 60:
+                    log("步 %d：pause 挂了 60s 没人续，退出（任务仍留在 paused，可 resume）" % i)
+                    _state["stop"] = {"step": i, "reason": "pause 超时退出"}
+                    _SIG["done"] = True
+                    return _prow
+        if _max_steps and i > _max_steps:
+            return _quota_stop(i, norm, "quota_steps",
+                               "配额 max_steps=%d：步 %d 不执行" % (_max_steps, i))
+        if _max_s and (time.time() - _WALL0) > _max_s:
+            return _quota_stop(i, norm, "quota_wall",
+                               "墙钟超过 max_seconds=%g 秒：步 %d 不执行" % (_max_s, i))
+        _prev = str(stmap.get(int(i)) or "")
+        if _prev == "failed" and norm["write"]:
+            # 2026-12-07 fix4b（C-A）：上轮判 failed 的写步，续跑一律交人——状态不明就不许自动重试。
+            # 2026-12-07 fix5（M1）：但「failed 且 progress 明写没动手」不算状态不明（一个字符都没进去），
+            # 放行重试——否则闸门/前置检查挡下的步会被永久卡成人工。
+            _hint = _exec_hint(i)
+            if _hint is False or _hint is None:
+                log("步 %d 上轮 failed 但 progress 无「动过手」记录（executed=%s），按未执行重试" % (i, _hint))
+            else:
+                return _paused_row(i, norm,
+                                   "上轮该步已 failed（verb=%s）：续跑路径写步一律交人，不自动重试" % norm["verb"],
+                                   "失败步：续跑写步不重试，交人")
+        if resume and norm["danger"]:
+            return _paused_row(i, norm,
+                               "危险步（命中 恢复.DANGER_WORDS）：续跑路径不自动执行",
+                               "危险步：续跑路径一律交人，未执行")
+        if stmap.get(int(i)) == "running":
+            # 上轮被杀在这步中间：task.json 说 running、progress 一行都没有。
+            # 2026-12-07 裁定口径：判据是「重来一遍会不会改变世界」，不是 恢复.WRITE_KINDS 的粗分类——
+            # 点/移/滚/等/看 重做一次等价（光标落点重设），type/key/run/gate/drag 可能已写进去半截，重来会重复。
+            if norm["verb"] in ("type", "key", "run", "gate", "drag"):
+                return _paused_row(i, norm,
+                                   "上轮被杀在步中间，写步状态不明（task.json=running，verb=%s）" % norm["verb"],
+                                   "被杀在步中间：写步不自动重试，交人")
+            log("步 %d 上轮被杀但只读/可重做（verb=%s），允许重试" % (i, norm["verb"]))
+        if norm["write"]:
+            # 2026-12-08（节点 4ebc9ba6）：动键鼠的步全局串行——锁在 任务.py，不另造一套
+            # 2026-12-08（review-3 m6）：抢不到锁是**拒**（rc=3），不是暂停、也不是静默并行。
+            _wait = float(os.environ.get("SPINE_LOCK_WAIT_S") or 30.0)
+            if not _lock_step(_wait):
+                return _refuse_row(i, norm,
+                                   "等写步运行锁 %.0f 秒没等到（%s）：动键鼠全局串行，锁没到手就不动手"
+                                   % (_wait, _state.get("lock_why") or ""))
+        T.set_step_status(task_id, i, "running")   # 执行前落盘：被杀就留在这个状态
+        # 2026-12-08（review-4 m3）：本步「动手耗时」的起点定在这里，和行内 started_at 同一时刻。
+        # pause 原地挂住的墙钟发生在这行之前，永远不进 ms；_run_once 通过 hooks["t0"] 取这个数，
+        # 于是 ms == ended_at - started_at（同一段区间），不会再出现「ms=7333、行内 0 秒」。
+        _state.setdefault("t0", {})[i] = time.time()
+        _state["started"][i] = {"i": i, "verb": norm["verb"], "idem_key": norm["idem_key"],
+                                "started_at": T.now(), "run": run_id}
+        # 2026-12-07 fix4b：M1 记本步 WM 超时基线；C-B 对「写步且没声明 expect」取写前底数。
+        _state.setdefault("wmt", {})[i] = _WM_TIMEOUT[0]
+        # 2026-12-08（节点 4ebc9ba6，run 步证明口）：run 的证明在动作层自己做完了——
+        # 序列.py:999 已按「退出码 == 0 且输出含 expect 子串」判定成败，这里再取文本底数没有意义。
+        if norm["write"] and norm["verb"] != "run" and not (isinstance(st.get("expect"), dict) and st.get("expect")):
+            try:
+                _state.setdefault("proof", {})[i] = _text_snapshot(st)
+            except Exception as e:
+                _state.setdefault("proof", {})[i] = {}
+                log("写步底数读取失败（步 %d）：%s" % (i, e))
+        return None
+
+    def _after(i, st, r, good):
+        norm = norms[i - 1]
+        ex = st.get("expect")
+        verified = None
+        # 2026-12-07 fix4b（M1）：本步 WM 超时是否涨了——涨了＝「读不到」，不是「读到空」。
+        _wmt_d = int(_WM_TIMEOUT[0]) - int((_state.get("wmt") or {}).get(i, _WM_TIMEOUT[0]))
+        if isinstance(ex, dict) and ex:
+            vok, vwhy = _verify_expect(ex, _state)
+            verified = bool(vok)
+            r["verify_why"] = vwhy
+            if not vok:
+                msg = "内容断言不成立：%s" % vwhy
+                r["note"] = (str(r.get("note") or "") + " ｜ " + msg)[:160]
+                r["why"] = msg[:120]
+                good = False
+        elif norm["write"] and norm["verb"] != "run":
+            # 2026-12-08（节点 4ebc9ba6，run 步证明口）：原来这里不分动词，run 步也被要求拿窗口文本
+            # 前后差自证——run 不声明 window 就必然 failed（实测 rev5-control/pause 步 3 都是
+            # "写步未声明 expect 且证明不了生效：写步没有声明 window"）。run 的成败由它自己的
+            # 退出码 + expect 子串判定（:999），回执里的 ok 已经带着，不该在这里二次判死。
+            # 2026-12-07 fix4b（C-B）：没声明 expect 的写步不再「直接写 done」——
+            # 必须用外部 WM_GETTEXT 前后差证明文本发生了期望变化，证明不了就 failed + 停步。
+            _pok, _pwhy, _pdetail = _verify_write_proof(i, st, norm, r)
+            verified = _pok
+            r["verify_why"] = _pwhy
+            r["write_proof"] = _pdetail
+            if _pok is False:
+                msg = "写步未声明 expect 且证明不了生效：%s" % _pwhy
+                r["note"] = (str(r.get("note") or "") + " ｜ " + msg)[:160]
+                r["why"] = msg[:120]
+                good = False
+            elif _pok is None:
+                r["unverified_write"] = True   # 文本证明不了（点按钮等）：如实记未复核，不认已验证
+        if _wmt_d > 0:
+            r["no_effect"] = True
+            r["wm_timeout_delta"] = _wmt_d
+        if int(r.get("ms") or 0) > int(_STEP_TIMEOUT * 1000):
+            # 2026-12-07 fix4b（M2）：单步墙钟超上限 → failed + cls=unknown + why=step_timeout。
+            r["cls_override"] = "unknown"
+            r["why"] = "step_timeout"
+            r["note"] = (str(r.get("note") or "") + " ｜ 单步墙钟 %dms > %.0fs" % (
+                int(r.get("ms") or 0), _STEP_TIMEOUT))[:160]
+            good = False
+        r["verified"] = verified
+        ok = bool(good)
+        if ok:
+            cls = ""
+        elif r.get("cls_override"):
+            cls = r["cls_override"]
+        elif verified is False:
+            cls = "assertion_failed"
+        elif st.get("expect_change") is True and r.get("ok") is False and r.get("changed") is False:
+            cls = "assertion_failed"
+        else:
+            cls = _恢复.classify(r) if _恢复 is not None else ""
+        st0 = _state["started"].get(i) or {}
+        # 2026-12-07 fix5（M5）：expect_change 不成立时 why 只有 "waited"，光看行读不出「为什么没成」。
+        if not ok and cls == "assertion_failed" and st.get("expect_change") is True \
+                and r.get("changed") is False and verified is not False:
+            r["why"] = "expect_change 不成立：窗口内容未变"
+        rec = _回执摘要(r)
+        rec["verified"] = verified
+        rec["executed"] = True   # 2026-12-07 fix5（M2）：走到 after 钩子＝这一步真跑过动作路径
+        rec["verify_why"] = str(r.get("verify_why") or "")[:120]
+        # 2026-12-07 fix4b：补打/重试次数也要在行里看得到——原来只进 msg 文本和动作回执内部字段，
+        # progress 行里根本取不到，复测要「retried 可见」时只能翻日志。
+        rec["retried"] = int(r.get("retried") or 0)
+        rec["retry_modes"] = r.get("retry_modes") or []
+        # 2026-12-08（review-2 m6）：本步行内 ms 里有多少是等运行锁（不含真执行）。
+        rec["lock_wait_ms"] = int(_state.get("lock_wait_ms") or 0)
+        if r.get("no_effect"):
+            rec["no_effect"] = True
+            rec["wm_timeout_delta"] = int(r.get("wm_timeout_delta") or 0)
+        try:
+            # 复核门：mark_done 只在 ok 且（没声明 expect 或 expect 成立）时给——done 行＝真的验过
+            T.append_progress(task_id, {
+                "i": i, "verb": norm["verb"], "idem_key": norm["idem_key"],
+                "started_at": st0.get("started_at") or T.now(), "ended_at": T.now(),
+                "ms": int(r.get("ms") or 0), "status": "done" if ok else "failed",
+                "ok": ok, "cls": cls, "gate": "",
+                "why": ("" if ok else str(r.get("why") or "")[:200]),
+                "verified": verified, "executed": True,
+                "retried": int(r.get("retried") or 0),
+                "retry_modes": r.get("retry_modes") or [],
+                "receipt": rec, "run": run_id}, mark_done=ok)
+        except Exception as e:
+            log("进度落盘失败（步 %d）：%s" % (i, e))
+        if not ok:
+            _state["fail"] = cls or "unknown"
+            try:
+                T.set_step_status(task_id, i, "failed", cls or "unknown")
+            except Exception:
+                pass
+        _unlock_step()          # 2026-12-08：写步做完就放，别占着不干活
+        return good
+
+    res, failed = _run_once([st for _i, st in pending], base, tr,
+                            _compile_off=(base != 0),
+                            hooks={"before": _before, "after": _after,
+                                   # 2026-12-08（review-4 m3）：本步计时起点＝_before 放行时刻
+                                   "t0": lambda _i: (_state.get("t0") or {}).get(_i)})
+    results = res or []
+    # 2026-12-08（节点 4ebc9ba6）：信号 pause / 配额到点 已经在钩子里把状态收好，
+    # 这里必须早退——否则下面「failed 但没动过手」的分支会把它改判成 interrupted 并多写一行。
+    if _state.get("stop"):
+        _SIG["done"] = True
+        log("任务 %s 停在步 %s（%s）" % (task_id, (_state["stop"] or {}).get("step"),
+                                     (_state["stop"] or {}).get("reason")))
+        return results, failed
+    last = results[-1] if results else {}
+    if failed and last.get("human_required"):
+        return results, failed          # 交人：状态已由 _paused_row 转 paused，不再改
+    if failed:
+        # 2026-12-07 fix5（M1+M2）：判据从「results 里有没有这步」改成「这步到底动没动手」。
+        # 原来 `any(x.get("step") == failed)` 恒真（失败收口总会 append 一条带 step 的回执），
+        # 于是「让位闸/前置检查挡在动手之前」也被记成 failed：task.json=failed、progress 一行都没有，
+        # 两处说法打架，续跑还被 1394 的「上轮 failed 写步一律交人」白拦成人工。
+        # 现在 _fail 统一带 executed=False、正常动作路径带 executed=True，两种情形分别收口。
+        _executed = any(int(x.get("step") or 0) == int(failed) and x.get("executed") is not False
+                        for x in results)
+        _n = norms[failed - 1] if 0 < failed <= len(norms) else {}
+        if not _executed:
+            # 没动过手（闸门/定位/点前校验/前台校验拦下）→ 步退回 pending + progress 落一行 pending，
+            # 两处一致；任务判 interrupted（不是 failed：没有任何一步失败，下一次 resume 接着跑）。
+            _why = ("未执行（闸门/前置检查拦下，已退回 pending）："
+                    + (str(last.get("why") or last.get("note") or "unknown")))[:240]
+            try:
+                T.set_step_status(task_id, failed, "pending", _why)
+            except Exception as e:
+                log("步 %d 退回 pending 失败：%s" % (failed, e))
+            try:
+                T.append_progress(task_id, {
+                    "i": failed, "verb": _n.get("verb") or "", "idem_key": _n.get("idem_key") or "",
+                    "started_at": T.now(), "ended_at": T.now(), "ms": 0,
+                    "status": "pending", "ok": False, "cls": "gate_blocked", "gate": "gate_blocked",
+                    "why": _why, "verified": None, "executed": False,
+                    "receipt": {"kind": _n.get("verb") or "", "ok": False, "note": _why,
+                                "gate": "gate_blocked", "executed": False},
+                    "run": run_id})
+            except Exception as e:
+                log("步 %d 退回 pending 的 progress 行落盘失败：%s" % (failed, e))
+            try:
+                T.transition(T.load(task_id), T.INTERRUPTED, _why)
+            except Exception as e:
+                log("转 interrupted 失败（步 %d）：%s" % (failed, e))
+            return results, failed
+        # 动过手而失败 → task.json 停在 failed（progress 已写 failed 行，两边一致）。
+        try:
+            if str(T.step_status(task_id, failed) or "") != "failed":
+                T.set_step_status(task_id, failed, "failed",
+                                  str(_state.get("fail") or last.get("why") or "unknown")[:200])
+        except Exception as e:
+            log("步 %d 记 failed 失败：%s" % (failed, e))
+        try:
+            T.transition(T.load(task_id), T.FAILED,
+                         "步 %d 失败（%s）" % (failed, _state["fail"] or "unknown"))
+        except Exception as e:
+            log("转 failed 失败（步 %d）：%s" % (failed, e))
+        return results, failed
+    try:
+        T.transition(T.load(task_id), T.DONE, "all steps done")
+    except Exception as e:
+        log("转 done 失败：%s" % e)
+    return results, 0
+
+
+def _main_task(task_id=None, task_file=None, resume=False):
+    import 任务 as T
+    steps = None
+    if task_file:
+        with open(task_file, encoding="utf-8") as f:
+            steps = json.load(f)
+    if task_id and T.exists(task_id):
+        task = T.load(task_id)
+        if steps is None:
+            steps = [s.get("step") for s in (task.get("steps") or [])]
+        else:
+            a = [s.get("idem_key") for s in (task.get("steps") or [])]
+            b = [s["idem_key"] for s in T.norm_steps(steps)]
+            if a != b:
+                log("步内容与任务 %s 不一致（idem_key 对不上），拒绝续跑" % task_id)
+                return 2
+    elif steps is not None:
+        task = T.create(steps, task_id=task_id)
+        task_id = task["task_id"]
+    else:
+        log("没有步可跑：给 steps.json（可配 --task <id>）或已存在的 --task <id>")
+        return 2
+    log("任务 %s：%d 步，%s" % (task_id, len(steps), "续跑" if resume else "首跑"))
+    # 2026-12-08（节点 4ebc9ba6）：**整任务运行锁取消**——并发上限 4 之后，键鼠串行
+    # 改由「写步」边界拿锁（run_task._before/_after 里的 _lock_step/_unlock_step）。
+    # 这里只负责进程身份（pid/started_at）与审计索引；续跑前清残留信号与 paused 行。
+    try:
+        T.clear_signal(task_id)
+        T.drop_progress_status(task_id, "paused")
+        # 2026-12-08（review-3 C2）：起跑必须清上一轮的 ended_at —— 它和 kill_reason 是同一组
+        # 收尾证据。留着旧 ended_at，任何「ended_at 非空 ⇒ 已结束」的判读都会把正在跑的活认成完成。
+        T.set_runtime(task_id, pid=os.getpid(), started_at=T.now(), kill_reason="", ended_at="")
+        T.upsert_index(task_id)
+    except Exception as e:
+        log("任务身份落盘失败（%s）：%s" % (task_id, e))
+    try:
+        results, failed = run_task(task_id, steps, resume=resume)
+    finally:
+        try:
+            T.release_run_lock()
+        finally:
+            try:
+                T.set_runtime(task_id, ended_at=T.now())
+                T.upsert_index(task_id)
+            except Exception as e:
+                log("任务收尾落盘失败（%s）：%s" % (task_id, e))
+    # 2026-12-08（review-3 m6）：写步没拿到运行锁 → rc=3（与旧口径同一个编码），
+    # 状态已由 _refuse_row 收成 interrupted、步退回 pending，这里只负责退出码。
+    if str(_REFUSED.get("task_id") or "") == str(task_id):
+        log("任务 %s：写步没拿到运行锁，按拒退出 rc=3（%s）"
+            % (task_id, str(_REFUSED.get("why") or "")[:160]))
+        return 3
+    ok = sum(1 for r in results if r.get("ok"))
+    log("任务 %s 完成 %d/%d，%s" % (task_id, ok, len(results),
+                                  ("停在第 %d 步" % failed) if failed else "全部通过"))
+    log(json.dumps({"task_id": task_id, "ok": failed == 0, "failed_step": failed,
+                    "steps": len(steps), "ok_steps": ok, "task_dir": T.task_dir(task_id)},
+                   ensure_ascii=False))
+    try:
+        rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S+08:00"), "kind": "sequence-task",
+               "name": task_id, "task": task_id, "ok": failed == 0,
+               "ms": sum(r.get("ms", 0) for r in results),
+               "extra": {"steps": len(steps), "ok_steps": ok, "failed_step": failed}}
+        p = os.path.join(BASE, "训练", "ui-detect", "实验数据.jsonl")
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+    return 0 if failed == 0 else 1
+
+
+def main():
+    global _STEP_TIMEOUT
+    # 2026-12-07 fix4b（M2）：单步墙钟上限接到任务路径——--step-timeout 秒，默认 60。
+    try:
+        _st = _opt("--step-timeout")
+        if _st:
+            _STEP_TIMEOUT = max(1.0, float(_st))
+    except Exception:
+        pass
+    _tid = _opt("--task")
+    _tfile = _opt("--task-file")
+    if _tid or _tfile:
+        return _main_task(_tid, _tfile, resume=("--resume" in sys.argv))
+    if len(sys.argv) < 2: print(__doc__ or "用法见文件头"); return 2
+    with open(sys.argv[1], encoding="utf-8") as f: steps = json.load(f)
+    log("步数 %d，开始（每步都会重新定位 + 过闸）" % len(steps))
+    results, failed = run(steps)
+    ok = sum(1 for r in results if r.get("ok"))
+    log("完成 %d/%d，%s" % (ok, len(results), ("第 %d 步失败" % failed) if failed else "全部通过"))
+    try:
+        task_name = sys.argv[sys.argv.index("--task") + 1] if "--task" in sys.argv else os.path.basename(sys.argv[1])
+        rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S+08:00"), "kind": "sequence", "name": task_name, "task": task_name,
+               "ok": failed == 0, "ms": sum(r.get("ms", 0) for r in results), "extra": {"steps": len(steps), "ok_steps": ok, "failed_step": failed}}
+        p = os.path.join(BASE, "训练", "ui-detect", "实验数据.jsonl")
+        with open(p, "a", encoding="utf-8") as f: f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception: pass
+    return 0 if failed == 0 else 1
+
+if __name__ == "__main__":
+    # 2026-11-25.43 整段序列持续亮（含步间空档）
+    _H = None
+    try:
+        import 提示 as _H
+        _H.begin("脊髓·序列", os.path.basename(sys.argv[1]) if len(sys.argv) > 1 else "")
+    except Exception:
+        _H = None
+    try:
+        sys.exit(main())
+    finally:
+        try:
+            if _H is not None:
+                _H.end()
+        except Exception:
+            pass

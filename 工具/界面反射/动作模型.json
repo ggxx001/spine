@@ -1,0 +1,477 @@
+{
+  "version": "2026-12-08.2",
+  "updated": "2026-11-23",
+  "purpose": "脊髓的鼠标键盘动作 = 操作模型(pre/post/失败对策) + 运动模型(motor)。**本文件是文档/口径参考，不参与执行**：真正的判决在 脊髓统.py 的 guard_common 与各 cmd_* 函数里；两边不一致时以代码为准，并在同一轮把这里改到一致（2026-11-23 t5 审查 F3）。",
+  "invariants": [
+    "所有拒绝路径不得移动鼠标/滚轮：pre 全部过完才下发动作（scroll 例外：它要先走到校验点才滚，见 F1）。",
+    "每个动词都支持 --dry：只做 pre 与回执，不发点击、不滚轮、不按键、不抢前台。",
+    "干跑不置前：--dry 时目标窗口不在前台不调 focus_window，只回报 would_focus（t5 F7）。",
+    "rclick/dbl/drag/scroll 必须显式 --window（可写 @fg = 当前前台），否则拒绝。",
+    "click 的判据集合与通过条件不得改动（2026-11-23 抽公共前置时逐字保持；通过条件现为纯函数 click_verdict）。",
+    "scroll 的护栏点必须就是滚轮落点：给 --x/--y 时先 Human-Move 把光标移过去并 GetCursorPos 回读核对，对不上就拒绝、一格不滚（t5 F1）。",
+    "--rel 必须相对目标窗口客户区换算（用目标窗口 hwnd，不是当前前台窗口）；解析不出句柄就拒绝（t5 F5）。",
+    "本文件是文档：改口径先改这里，但判决以 脊髓统.py 为准；pre 的名字与顺序必须等于代码里的 GUARD_ORDER。"
+  ],
+  "popup_policy": {
+    "class": "#32770",
+    "default": "refuse",
+    "whitelist_file": "弹窗白名单.json",
+    "whitelist_match": "title_exact_casefold_or_re_regex",
+    "whitelist_note": "2026-11-23 t9：只认完整标题（大小写不敏感）或 re: 正则；不再有前缀/词边界/星号规则——模糊规则会被「打开 - 失败」这类报错框钻空子，宁可误拒。",
+    "require": {
+      "visible": true,
+      "non_empty_title": true,
+      "min_size": [
+        120,
+        120
+      ]
+    },
+    "covering": "point_inside_rect",
+    "covers_when": [
+      "落点在该弹窗矩形内",
+      "弹窗可见",
+      "标题非空",
+      "宽高均 >= 120",
+      "标题不在白名单内"
+    ],
+    "dismiss_flag": "--dismiss",
+    "dismiss_order": [
+      "esc",
+      "wm_close",
+      "stop"
+    ],
+    "on_still_covered": "refuse",
+    "dry_does_not_dismiss": true,
+    "escape_hatch": "--allow-covering",
+    "refuse_message": "被 {title} 挡住（#32770 pid={pid} {w}x{h}）：已拒绝、未移动鼠标",
+    "whitelist_rules": {
+      "exact": "标题与条目完全相同 → 白名单",
+      "prefix_boundary": "标题以条目开头，且紧跟的字符属于 boundary_chars → 白名单（如 另存为(1)）",
+      "space_boundary_min_len": 6,
+      "boundary_chars": "（([【:：-—–…_/|.·",
+      "regex": "条目以 re: 开头 → 用剩下的部分对完整标题做 fullmatch",
+      "suffix_star": "条目以 * 结尾 → 按前缀匹配",
+      "why": "2026-11-23（t5 F4）：「打开」不再命中「打开失败」，避免报错框被当成白名单放行"
+    },
+    "topmost_only": true,
+    "topmost_rule": "只认落点最上层的窗口（WindowFromPoint + GetAncestor(GA_ROOT)）：不是这个弹窗就不算挡路，被别的窗口压着的后台弹窗不拦截（t5 F4）",
+    "dry_dismiss_receipt": "rc=0 + would_dismiss=['esc','wm_close']，干跑不按 ESC、不 PostMessage（t5 F7）"
+  },
+  "verbs": [
+    {
+      "verb": "click",
+      "args": [
+        "--x",
+        "--y",
+        "--window?",
+        "--rel",
+        "--dry",
+        "--strict-type",
+        "--expect",
+        "--dismiss",
+        "--allow-covering"
+      ],
+      "pre": [
+        "window_foreground",
+        "idle_ge_4s",
+        "rel_to_window",
+        "no_covering_popup",
+        "point_on_window",
+        "control_type",
+        "not_desktop"
+      ],
+      "motor": {
+        "moveMs": 120,
+        "curve": "minjerk",
+        "downMs": 60,
+        "upMs": 90,
+        "count": 1
+      },
+      "post": [
+        "pixel_changed_or_control_identity_changed",
+        "focus_into_input_or_at_point",
+        "slow_change_retest_0.45s",
+        "target_state_if_expect"
+      ],
+      "onFail": [
+        "esc_popup",
+        "relocate_once",
+        "stop_and_report"
+      ],
+      "params": {
+        "moveMs": [
+          90,
+          420
+        ],
+        "count": [
+          1,
+          3
+        ],
+        "box": [
+          160,
+          120
+        ]
+      },
+      "notes": "判据集合 2026-11-21 起：像素变 或 控件身份变；只有焦点变不算；输入框特例 + 慢响应复测。",
+      "enforced": true,
+      "enforced_by": "guard_common(verb='click')",
+      "pre_note": "control_type 只有加 --strict-type 才拒绝；--rel 需要 --window。"
+    },
+    {
+      "verb": "rclick",
+      "args": [
+        "--x",
+        "--y",
+        "--window",
+        "--rel",
+        "--dry",
+        "--dismiss",
+        "--allow-covering"
+      ],
+      "pre": [
+        "window_foreground",
+        "idle_ge_4s",
+        "rel_to_window",
+        "no_covering_popup",
+        "point_on_window",
+        "control_type",
+        "not_desktop"
+      ],
+      "motor": {
+        "moveMs": 120,
+        "curve": "minjerk",
+        "downMs": 60,
+        "upMs": 90,
+        "count": 1,
+        "button": "right"
+      },
+      "post": [
+        "pixel_changed_or_control_identity_changed",
+        "context_menu_window(#32768)"
+      ],
+      "onFail": [
+        "esc_popup",
+        "relocate_once",
+        "stop_and_report"
+      ],
+      "params": {
+        "moveMs": [
+          90,
+          420
+        ],
+        "box": [
+          160,
+          120
+        ]
+      },
+      "notes": "右键菜单是模态的：点完落点上应出现 #32768；三个判据（像素/控件身份/菜单）任一成立即 ok。",
+      "enforced": true,
+      "enforced_by": "guard_common(verb='rclick')",
+      "pre_note": "与 click 同一套前置、同一份拒绝文案口径。"
+    },
+    {
+      "verb": "dbl",
+      "args": [
+        "--x",
+        "--y",
+        "--window",
+        "--rel",
+        "--dry",
+        "--dismiss",
+        "--allow-covering"
+      ],
+      "pre": [
+        "window_foreground",
+        "idle_ge_4s",
+        "rel_to_window",
+        "no_covering_popup",
+        "point_on_window",
+        "control_type",
+        "not_desktop"
+      ],
+      "motor": {
+        "moveMs": 120,
+        "curve": "minjerk",
+        "downMs": 60,
+        "upMs": 90,
+        "count": 2,
+        "interClickMs": 90
+      },
+      "post": [
+        "pixel_changed_or_control_identity_changed",
+        "focus_is_at_point"
+      ],
+      "onFail": [
+        "esc_popup",
+        "relocate_once",
+        "stop_and_report"
+      ],
+      "params": {
+        "moveMs": [
+          90,
+          420
+        ],
+        "count": [
+          2,
+          2
+        ],
+        "box": [
+          160,
+          120
+        ]
+      },
+      "notes": "双击两次点击间隔由 输入序列.ps1 决定（Human-Click -Count 2），这里只登记模型值。",
+      "enforced": true,
+      "enforced_by": "guard_common(verb='dbl')",
+      "pre_note": "与 click 同一套前置、同一份拒绝文案口径。"
+    },
+    {
+      "verb": "drag",
+      "args": [
+        "--x",
+        "--y",
+        "--x2",
+        "--y2",
+        "--window",
+        "--rel",
+        "--dry",
+        "--dismiss",
+        "--allow-covering"
+      ],
+      "pre": [
+        "window_foreground",
+        "idle_ge_4s",
+        "rel_to_window",
+        "no_covering_popup",
+        "point_on_window",
+        "control_type",
+        "not_desktop"
+      ],
+      "motor": {
+        "startHold": 120,
+        "moveMs": 300,
+        "endHold": 120,
+        "curve": "minjerk"
+      },
+      "post": [
+        "endpoint_control_or_pixel_changed",
+        "start_end_control_compare"
+      ],
+      "onFail": [
+        "esc_popup",
+        "relocate_once",
+        "stop_and_report"
+      ],
+      "params": {
+        "startHold": [
+          80,
+          200
+        ],
+        "moveMs": [
+          200,
+          600
+        ],
+        "endHold": [
+          80,
+          200
+        ],
+        "box": [
+          160,
+          120
+        ]
+      },
+      "notes": "起点与终点各过一遍 pre（终点用同一 --rel 偏移）；任一端被弹窗挡住/不在窗口上即拒绝，不按下鼠标。",
+      "enforced": true,
+      "enforced_by": "guard_common(verb='drag')",
+      "pre_note": "与 click 同一套前置、同一份拒绝文案口径。",
+      "pre_endpoint": [
+        "window_foreground",
+        "idle_ge_4s",
+        "rel_to_window",
+        "no_covering_popup",
+        "point_on_window",
+        "control_type",
+        "not_desktop"
+      ],
+      "pre_endpoint_note": "终点用起点换算出的偏移再过一遍同一套前置（phase='end'）。"
+    },
+    {
+      "verb": "scroll",
+      "args": [
+        "--dir",
+        "--amount",
+        "--x?",
+        "--y?",
+        "--window",
+        "--rel",
+        "--dry",
+        "--dismiss",
+        "--allow-covering"
+      ],
+      "pre": [
+        "dir_explicit",
+        "window_foreground",
+        "idle_ge_4s",
+        "rel_to_window",
+        "no_covering_popup",
+        "point_on_window",
+        "control_type",
+        "not_desktop"
+      ],
+      "motor": {
+        "notches": 3,
+        "notchMs": 80,
+        "wheelDelta": -120,
+        "curve": "none"
+      },
+      "post": [
+        "dir_amount_echoed",
+        "landing_window_reported",
+        "pixel_changed(observed_only)",
+        "cursor_at_guard_point",
+        "would_scroll_in_dry"
+      ],
+      "onFail": [
+        "esc_popup",
+        "stop_and_report"
+      ],
+      "params": {
+        "amount": [
+          1,
+          50
+        ],
+        "parkTolerancePx": 1,
+        "parkMoveMs": 200
+      },
+      "notes": "落点 = --x/--y，缺省取当前光标；给坐标时先 Human-Move 到该点并回读核对（护栏点 == 滚点，t5 F1），滚到顶/到底画面不变，pixel_changed 只观察、不判失败。",
+      "enforced": true,
+      "enforced_by": "guard_common(verb='scroll')",
+      "pre_note": "先校验 --dir 显式合法，再走与 click 相同的前置；--rel 必须同时给 --x/--y。"
+    },
+    {
+      "verb": "hover",
+      "args": [
+        "--x",
+        "--y",
+        "--window?",
+        "--rel",
+        "--dry",
+        "--strict-type"
+      ],
+      "pre": [
+        "window_foreground",
+        "idle_ge_4s",
+        "rel_to_window",
+        "no_covering_popup",
+        "point_on_window",
+        "control_type",
+        "not_desktop"
+      ],
+      "motor": {
+        "moveMs": 260,
+        "curve": "minjerk",
+        "dwellMs": 700
+      },
+      "post": [
+        "control_at_reported",
+        "focus_reported"
+      ],
+      "onFail": [
+        "relocate_once",
+        "stop_and_report"
+      ],
+      "params": {
+        "moveMs": [
+          180,
+          500
+        ],
+        "dwellMs": [
+          300,
+          1500
+        ]
+      },
+      "notes": "2026-11-23：带 --window 时走同一套前置并支持 --dry；不带 --window 保持旧行为（不打扰既有调用）。",
+      "enforced": true,
+      "enforced_by": "guard_common(verb='hover')",
+      "pre_note": "只在给了 --window 时执行；不给 --window 保持旧 hover 路径（只校验坐标数字与屏幕范围）。"
+    },
+    {
+      "verb": "type",
+      "args": [
+        "--text",
+        "--dry"
+      ],
+      "pre": [
+        "focus_editable"
+      ],
+      "motor": {
+        "via": "clipboard",
+        "restoreClipboard": true,
+        "prePasteMs": 120
+      },
+      "post": [
+        "focus_kept_same_type",
+        "text_landed"
+      ],
+      "onFail": [
+        "refocus_once",
+        "stop_and_report"
+      ],
+      "params": {
+        "textLen": [
+          1,
+          2000
+        ]
+      },
+      "notes": "判据：输入前后焦点控件类型必须一致；变了就判没落到。",
+      "enforced": false,
+      "enforced_by": "type 分支（focused_info 前后比类型）+ key_cmd 的前台闸",
+      "pre_note": "type 没有坐标，弹窗覆盖/落点归属不适用（t5 F3）：代码只判焦点控件类型前后一致；本行是口径说明，不是执行路径。"
+    },
+    {
+      "verb": "key",
+      "args": [
+        "--keys",
+        "--window?",
+        "--dry"
+      ],
+      "pre": [
+        "window_foreground",
+        "idle_ge_4s"
+      ],
+      "motor": {
+        "via": "sendkeys",
+        "normalize": true
+      },
+      "post": [
+        "keys_echoed",
+        "focus_reported"
+      ],
+      "onFail": [
+        "refocus_once",
+        "stop_and_report"
+      ],
+      "params": {
+        "keys": [
+          1,
+          120
+        ]
+      },
+      "notes": "见 key_cmd：前台守卫 + ^L 先取地址栏焦点 + 回读焦点。",
+      "enforced": false,
+      "enforced_by": "key_cmd 的前台守卫 + 让位闸",
+      "pre_note": "key 没有坐标，弹窗覆盖/落点判定不适用（t5 F3）：key_cmd 只守卫前台与焦点；本行是口径说明，不是执行路径。"
+    }
+  ],
+  "role": "doc_only",
+  "execution_of_record": "工具/界面反射/脊髓统.py: guard_common()（前置优先级）+ cmd_rclick/cmd_dbl/cmd_drag/cmd_scroll + click 分支（后置判据）",
+  "guard_order": [
+    "window_foreground",
+    "idle_ge_4s",
+    "rel_to_window",
+    "no_covering_popup",
+    "point_on_window",
+    "control_type",
+    "not_desktop"
+  ]
+}

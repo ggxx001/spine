@@ -1,0 +1,27 @@
+{
+  "meta": {
+    "note": "事件→动作反射表：不经 LLM、不经自然语言。存在可见顶层窗口标题命中 when.window_regex 即触发，do 经 脊髓统.py ops 执行。",
+    "poll_s": 2.0,
+    "idle_ge_s": 4.0,
+    "owner_default": "reflex"
+  },
+  "rules": [
+    {
+      "id": "example-notepad-see",
+      "enabled": false,
+      "when": {
+        "window_regex": "记事本",
+        "elem_name": null,
+        "region": null,
+        "min_gap_s": 0
+      },
+      "do": [
+        {"verb": "see", "args": {"window": "记事本"}}
+      ],
+      "cooldown_s": 0,
+      "max_per_hour": 0,
+      "require_gate": true,
+      "owner": "reflex"
+    }
+  ]
+}

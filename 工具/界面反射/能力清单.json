@@ -1,0 +1,518 @@
+{
+ "ok": true,
+ "count": 51,
+ "verbs": [
+  {
+   "name": "ops",
+   "danger": true,
+   "danger_level": "irreversible",
+   "reads": true,
+   "writes": true,
+   "zh": "运维步骤",
+   "source": "能力表.py:279",
+   "note": "含 DANGER_WORDS（本就非只读）：提交/删除"
+  },
+  {
+   "name": "task",
+   "danger": true,
+   "danger_level": "irreversible",
+   "reads": true,
+   "writes": true,
+   "zh": "任务",
+   "source": "能力表.py:371",
+   "note": ""
+  },
+  {
+   "name": "ps",
+   "danger": false,
+   "danger_level": "read",
+   "reads": true,
+   "writes": false,
+   "zh": "看任务",
+   "source": "能力表.py:381",
+   "note": ""
+  },
+  {
+   "name": "sense",
+   "danger": false,
+   "danger_level": "read",
+   "reads": true,
+   "writes": false,
+   "zh": "感官",
+   "source": "能力表.py:387",
+   "note": ""
+  },
+  {
+   "name": "lease",
+   "danger": true,
+   "danger_level": "state",
+   "reads": true,
+   "writes": true,
+   "zh": "",
+   "source": "ast:脊髓统.py:7730",
+   "note": "未在能力表登记：按 state 保守登记（未核实是否只读）"
+  },
+  {
+   "name": "os",
+   "danger": true,
+   "danger_level": "state",
+   "reads": true,
+   "writes": true,
+   "zh": "",
+   "source": "ast:脊髓统.py:7731",
+   "note": "未在能力表登记：按 state 保守登记（未核实是否只读）"
+  },
+  {
+   "name": "verbs",
+   "danger": true,
+   "danger_level": "state",
+   "reads": true,
+   "writes": true,
+   "zh": "",
+   "source": "ast:脊髓统.py:7732",
+   "note": "未在能力表登记：按 state 保守登记（未核实是否只读）"
+  },
+  {
+   "name": "selfcheck",
+   "danger": true,
+   "danger_level": "state",
+   "reads": true,
+   "writes": true,
+   "zh": "自检",
+   "source": "能力表.py:318",
+   "note": ""
+  },
+  {
+   "name": "status",
+   "danger": false,
+   "danger_level": "read",
+   "reads": true,
+   "writes": false,
+   "zh": "状态",
+   "source": "能力表.py:119",
+   "note": ""
+  },
+  {
+   "name": "windows",
+   "danger": false,
+   "danger_level": "read",
+   "reads": true,
+   "writes": false,
+   "zh": "列窗口",
+   "source": "能力表.py:134",
+   "note": ""
+  },
+  {
+   "name": "window",
+   "danger": true,
+   "danger_level": "state",
+   "reads": true,
+   "writes": true,
+   "zh": "",
+   "source": "ast:脊髓统.py:7735",
+   "note": "未在能力表登记：按 state 保守登记（未核实是否只读）"
+  },
+  {
+   "name": "list-windows",
+   "danger": true,
+   "danger_level": "state",
+   "reads": true,
+   "writes": true,
+   "zh": "",
+   "source": "ast:脊髓统.py:7735",
+   "note": "未在能力表登记：按 state 保守登记（未核实是否只读）"
+  },
+  {
+   "name": "preflight",
+   "danger": false,
+   "danger_level": "read",
+   "reads": true,
+   "writes": false,
+   "zh": "预检",
+   "source": "能力表.py:354",
+   "note": ""
+  },
+  {
+   "name": "vitals",
+   "danger": false,
+   "danger_level": "read",
+   "reads": true,
+   "writes": false,
+   "zh": "健康",
+   "source": "能力表.py:338",
+   "note": ""
+  },
+  {
+   "name": "models",
+   "danger": true,
+   "danger_level": "state",
+   "reads": true,
+   "writes": true,
+   "zh": "模型",
+   "source": "能力表.py:345",
+   "note": ""
+  },
+  {
+   "name": "region",
+   "danger": true,
+   "danger_level": "state",
+   "reads": true,
+   "writes": true,
+   "zh": "区域取色",
+   "source": "能力表.py:350",
+   "note": ""
+  },
+  {
+   "name": "popups",
+   "danger": false,
+   "danger_level": "read",
+   "reads": true,
+   "writes": false,
+   "zh": "列弹窗",
+   "source": "能力表.py:269",
+   "note": ""
+  },
+  {
+   "name": "lessons",
+   "danger": true,
+   "danger_level": "state",
+   "reads": true,
+   "writes": true,
+   "zh": "教训",
+   "source": "能力表.py:325",
+   "note": ""
+  },
+  {
+   "name": "plan",
+   "danger": true,
+   "danger_level": "irreversible",
+   "reads": true,
+   "writes": true,
+   "zh": "计划",
+   "source": "能力表.py:273",
+   "note": ""
+  },
+  {
+   "name": "sheet",
+   "danger": true,
+   "danger_level": "state",
+   "reads": true,
+   "writes": true,
+   "zh": "候选小表",
+   "source": "能力表.py:284",
+   "note": ""
+  },
+  {
+   "name": "settext",
+   "danger": true,
+   "danger_level": "irreversible",
+   "reads": true,
+   "writes": true,
+   "zh": "直接设值",
+   "source": "能力表.py:221",
+   "note": ""
+  },
+  {
+   "name": "text",
+   "danger": true,
+   "danger_level": "state",
+   "reads": true,
+   "writes": true,
+   "zh": "按文字找",
+   "source": "能力表.py:230",
+   "note": ""
+  },
+  {
+   "name": "focus",
+   "danger": true,
+   "danger_level": "state",
+   "reads": true,
+   "writes": true,
+   "zh": "置前",
+   "source": "能力表.py:358",
+   "note": ""
+  },
+  {
+   "name": "elements",
+   "danger": false,
+   "danger_level": "read",
+   "reads": true,
+   "writes": false,
+   "zh": "列控件",
+   "source": "能力表.py:254",
+   "note": ""
+  },
+  {
+   "name": "act",
+   "danger": true,
+   "danger_level": "state",
+   "reads": true,
+   "writes": true,
+   "zh": "按名字操作",
+   "source": "能力表.py:154",
+   "note": ""
+  },
+  {
+   "name": "find",
+   "danger": true,
+   "danger_level": "state",
+   "reads": true,
+   "writes": true,
+   "zh": "找控件",
+   "source": "能力表.py:140",
+   "note": ""
+  },
+  {
+   "name": "see",
+   "danger": true,
+   "danger_level": "state",
+   "reads": true,
+   "writes": true,
+   "zh": "看屏",
+   "source": "能力表.py:127",
+   "note": ""
+  },
+  {
+   "name": "icons",
+   "danger": true,
+   "danger_level": "state",
+   "reads": true,
+   "writes": true,
+   "zh": "图标聚类",
+   "source": "能力表.py:258",
+   "note": ""
+  },
+  {
+   "name": "learn",
+   "danger": true,
+   "danger_level": "state",
+   "reads": true,
+   "writes": true,
+   "zh": "学习元素",
+   "source": "能力表.py:265",
+   "note": "含 DANGER_WORDS（本就非只读）：删除"
+  },
+  {
+   "name": "record",
+   "danger": true,
+   "danger_level": "irreversible",
+   "reads": true,
+   "writes": true,
+   "zh": "录动作",
+   "source": "能力表.py:362",
+   "note": ""
+  },
+  {
+   "name": "macro",
+   "danger": true,
+   "danger_level": "irreversible",
+   "reads": true,
+   "writes": true,
+   "zh": "宏",
+   "source": "能力表.py:289",
+   "note": ""
+  },
+  {
+   "name": "arc",
+   "danger": true,
+   "danger_level": "irreversible",
+   "reads": true,
+   "writes": true,
+   "zh": "弧",
+   "source": "能力表.py:294",
+   "note": ""
+  },
+  {
+   "name": "go",
+   "danger": true,
+   "danger_level": "state",
+   "reads": true,
+   "writes": true,
+   "zh": "导航",
+   "source": "能力表.py:298",
+   "note": ""
+  },
+  {
+   "name": "observe",
+   "danger": true,
+   "danger_level": "state",
+   "reads": true,
+   "writes": true,
+   "zh": "观察事件",
+   "source": "能力表.py:249",
+   "note": ""
+  },
+  {
+   "name": "wait",
+   "danger": true,
+   "danger_level": "state",
+   "reads": true,
+   "writes": true,
+   "zh": "等待",
+   "source": "能力表.py:242",
+   "note": ""
+  },
+  {
+   "name": "click",
+   "danger": true,
+   "danger_level": "state",
+   "reads": true,
+   "writes": true,
+   "zh": "左键点击",
+   "source": "能力表.py:160",
+   "note": ""
+  },
+  {
+   "name": "hover",
+   "danger": true,
+   "danger_level": "state",
+   "reads": true,
+   "writes": true,
+   "zh": "悬停",
+   "source": "能力表.py:185",
+   "note": ""
+  },
+  {
+   "name": "rclick",
+   "danger": true,
+   "danger_level": "state",
+   "reads": true,
+   "writes": true,
+   "zh": "右键点击",
+   "source": "能力表.py:173",
+   "note": ""
+  },
+  {
+   "name": "dbl",
+   "danger": true,
+   "danger_level": "state",
+   "reads": true,
+   "writes": true,
+   "zh": "双击",
+   "source": "能力表.py:179",
+   "note": ""
+  },
+  {
+   "name": "drag",
+   "danger": true,
+   "danger_level": "state",
+   "reads": true,
+   "writes": true,
+   "zh": "拖拽",
+   "source": "能力表.py:191",
+   "note": ""
+  },
+  {
+   "name": "verify",
+   "danger": true,
+   "danger_level": "state",
+   "reads": true,
+   "writes": true,
+   "zh": "验证文本",
+   "source": "能力表.py:235",
+   "note": ""
+  },
+  {
+   "name": "type",
+   "danger": true,
+   "danger_level": "state",
+   "reads": true,
+   "writes": true,
+   "zh": "打字",
+   "source": "能力表.py:198",
+   "note": ""
+  },
+  {
+   "name": "key",
+   "danger": true,
+   "danger_level": "state",
+   "reads": true,
+   "writes": true,
+   "zh": "按键",
+   "source": "能力表.py:207",
+   "note": "含 DANGER_WORDS（本就非只读）：提交"
+  },
+  {
+   "name": "scroll",
+   "danger": true,
+   "danger_level": "state",
+   "reads": true,
+   "writes": true,
+   "zh": "滚动",
+   "source": "能力表.py:214",
+   "note": ""
+  },
+  {
+   "name": "msg",
+   "danger": true,
+   "danger_level": "irreversible",
+   "reads": true,
+   "writes": true,
+   "zh": "窗口消息",
+   "source": "能力表.py:302",
+   "note": "含 DANGER_WORDS（本就非只读）：提交"
+  },
+  {
+   "name": "ledger",
+   "danger": true,
+   "danger_level": "state",
+   "reads": true,
+   "writes": true,
+   "zh": "动作账本",
+   "source": "能力表.py:310",
+   "note": ""
+  },
+  {
+   "name": "gate",
+   "danger": false,
+   "danger_level": "read",
+   "reads": true,
+   "writes": false,
+   "zh": "闸门探针",
+   "source": "能力表.py:314",
+   "note": ""
+  },
+  {
+   "name": "pixeldiff",
+   "danger": true,
+   "danger_level": "state",
+   "reads": true,
+   "writes": true,
+   "zh": "",
+   "source": "ast:脊髓统.py:9960",
+   "note": "未在能力表登记：按 state 保守登记（未核实是否只读）"
+  },
+  {
+   "name": "pixel",
+   "danger": true,
+   "danger_level": "state",
+   "reads": true,
+   "writes": true,
+   "zh": "",
+   "source": "ast:脊髓统.py:9960",
+   "note": "未在能力表登记：按 state 保守登记（未核实是否只读）"
+  },
+  {
+   "name": "menu",
+   "danger": true,
+   "danger_level": "irreversible",
+   "reads": true,
+   "writes": true,
+   "zh": "菜单",
+   "source": "能力表.py:366",
+   "note": ""
+  },
+  {
+   "name": "menupath",
+   "danger": true,
+   "danger_level": "state",
+   "reads": true,
+   "writes": true,
+   "zh": "",
+   "source": "ast:脊髓统.py:9963",
+   "note": "未在能力表登记：按 state 保守登记（未核实是否只读）"
+  }
+ ],
+ "generated_at": "2026-12-09 22:41:26",
+ "how": "ast 解析 脊髓统.py:_main_impl 的 cmd 分发表；danger 取 能力表.py；DANGER_WORDS 用 恢复.py 核对"
+}

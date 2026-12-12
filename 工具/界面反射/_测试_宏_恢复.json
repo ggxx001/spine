@@ -1,0 +1,7 @@
+{
+  "name": "_测试_宏_恢复",
+  "identity": {"dpi": 1.0, "steps": [{"index": 0, "ok": true, "at": [0, 0], "rect": [0, 0, 1, 1]}]},
+  "ops": [
+    {"do": "click", "window": "记事本", "name": "绝对不存在的按钮_宏恢复测试"}
+  ]
+}

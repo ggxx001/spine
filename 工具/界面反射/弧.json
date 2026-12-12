@@ -1,0 +1,622 @@
+{
+ "updated": "2026-11-20T04:15+08:00",
+ "arcs": [
+  {
+   "name": "打开计算器（自检用）",
+   "trigger": "需要验证「启动程序 + 等窗口 + 截图 + 关窗」这条链",
+   "steps": [
+    {
+     "do": "launch",
+     "path": "C:\\Windows\\System32\\calc.exe"
+    },
+    {
+     "do": "wait_window",
+     "title": "计算器",
+     "tries": 20
+    },
+    {
+     "do": "snapshot"
+    },
+    {
+     "do": "verify",
+     "expect": "title:计算器",
+     "wait": 1500
+    },
+    {
+     "do": "close_window",
+     "title": "计算器"
+    },
+    {
+     "do": "verify",
+     "expect": "bgone:计算器",
+     "wait": 2500
+    }
+   ]
+  },
+  {
+   "name": "打开剪映",
+   "trigger": "要剪片时先把剪辑软件拉起来",
+   "steps": [
+    {
+     "do": "launch",
+     "path": "E:\\JianyingPro\\JianyingPro.exe"
+    },
+    {
+     "do": "wait_window",
+     "title": "剪映",
+     "tries": 40
+    },
+    {
+     "do": "snapshot"
+    },
+    {
+     "do": "verify",
+     "expect": "title:剪映",
+     "wait": 1500
+    }
+   ]
+  },
+  {
+   "name": "打开 Photoshop",
+   "trigger": "要出图/改图时拉起 PS",
+   "steps": [
+    {
+     "do": "launch",
+     "path": "D:\\ps\\Adobe Photoshop 2024\\Photoshop.exe"
+    },
+    {
+     "do": "wait_window",
+     "title": "Adobe Photoshop",
+     "tries": 40
+    },
+    {
+     "do": "snapshot"
+    },
+    {
+     "do": "verify",
+     "expect": "title:Adobe Photoshop",
+     "wait": 1500
+    }
+   ]
+  },
+  {
+   "name": "打字到当前焦点",
+   "trigger": "任何需要输入文字的地方（走剪贴板，中文安全）",
+   "steps": [
+    {
+     "do": "type",
+     "text": "反射弧测试"
+    },
+    {
+     "do": "snapshot"
+    }
+   ]
+  },
+  {
+   "name": "连续滚轮（刷内容）",
+   "trigger": "看长页/长列表时往下翻",
+   "steps": [
+    {
+     "do": "scroll",
+     "dir": "down",
+     "amount": 5
+    },
+    {
+     "do": "wait",
+     "seconds": 1
+    },
+    {
+     "do": "scroll",
+     "dir": "down",
+     "amount": 5
+    },
+    {
+     "do": "snapshot"
+    }
+   ]
+  },
+  {
+   "name": "打开 Blender",
+   "trigger": "要建模/无头渲染时拉起 Blender",
+   "steps": [
+    {
+     "do": "launch",
+     "path": "E:\\blender.exe"
+    },
+    {
+     "do": "wait_window",
+     "title": "Blender",
+     "tries": 40
+    },
+    {
+     "do": "snapshot"
+    },
+    {
+     "do": "verify",
+     "expect": "title:Blender",
+     "wait": 1500
+    }
+   ]
+  },
+  {
+   "name": "B站首页刷视频",
+   "trigger": "要看/刷 B 站时打开首页并往下翻",
+   "steps": [
+    {
+     "do": "run",
+     "script": "Edge-启动.ps1",
+     "args": [
+      "-OpenUrl",
+      "https://www.bilibili.com"
+     ]
+    },
+    {
+     "do": "wait",
+     "seconds": 3
+    },
+    {
+     "do": "snapshot"
+    },
+    {
+     "do": "scroll",
+     "dir": "down",
+     "amount": 6
+    },
+    {
+     "do": "wait",
+     "seconds": 2
+    },
+    {
+     "do": "snapshot"
+    }
+   ]
+  },
+  {
+   "name": "刷评论区",
+   "trigger": "看某条视频的评论、准备回复时",
+   "steps": [
+    {
+     "do": "run",
+     "script": "Edge-启动.ps1",
+     "args": [
+      "-OpenUrl",
+      "https://www.bilibili.com/video/BV1unsA6XEk4"
+     ]
+    },
+    {
+     "do": "wait",
+     "seconds": 4
+    },
+    {
+     "do": "scroll",
+     "dir": "down",
+     "amount": 8
+    },
+    {
+     "do": "wait",
+     "seconds": 2
+    },
+    {
+     "do": "scroll",
+     "dir": "down",
+     "amount": 8
+    },
+    {
+     "do": "wait",
+     "seconds": 2
+    },
+    {
+     "do": "snapshot"
+    }
+   ]
+  },
+  {
+   "name": "计算器按键序列（自检键位）",
+   "trigger": "验证按键序列能不能真的打进窗口",
+   "steps": [
+    {
+     "do": "launch",
+     "path": "C:\\Windows\\System32\\calc.exe"
+    },
+    {
+     "do": "wait_window",
+     "title": "计算器",
+     "tries": 20
+    },
+    {
+     "do": "wait",
+     "seconds": 1.2
+    },
+    {
+     "do": "key",
+     "keys": "1"
+    },
+    {
+     "do": "key",
+     "keys": "+"
+    },
+    {
+     "do": "key",
+     "keys": "1"
+    },
+    {
+     "do": "key",
+     "keys": "ENTER"
+    },
+    {
+     "do": "snapshot"
+    },
+    {
+     "do": "verify",
+     "expect": "title:计算器",
+     "wait": 1500
+    },
+    {
+     "do": "close_window",
+     "title": "计算器"
+    },
+    {
+     "do": "verify",
+     "expect": "bgone:计算器",
+     "wait": 2500
+    }
+   ]
+  },
+  {
+   "name": "打开《我的牌更好！》（Steam）",
+   "trigger": "要玩游戏又没开直播时拉起来",
+   "status": "未实测（steam 启动链要真跑一次才算）",
+   "steps": [
+    {
+     "do": "launch",
+     "path": "C:\\Program Files (x86)\\Steam\\steam.exe",
+     "args": "-applaunch 3617620"
+    },
+    {
+     "do": "wait_window",
+     "title": "My Card",
+     "tries": 60
+    },
+    {
+     "do": "snapshot"
+    },
+    {
+     "do": "verify",
+     "expect": "title:My Card",
+     "wait": 1500
+    }
+   ]
+  },
+  {
+   "name": "训练: SAI2",
+   "trigger": "软件训练：确认能拉起、能关（C:\\Program Files (x86)\\SAI\\sai.exe）",
+   "steps": [
+    {
+     "do": "launch",
+     "path": "C:\\Program Files (x86)\\SAI\\sai.exe"
+    },
+    {
+     "do": "wait_process",
+     "exe": "sai2",
+     "tries": 40
+    },
+    {
+     "do": "snapshot"
+    },
+    {
+     "do": "close_window",
+     "title": "PaintTool SAI"
+    }
+   ]
+  },
+  {
+   "name": "训练: xTool Studio",
+   "trigger": "软件训练：确认能拉起、能关（E:\\xTool\\xTool Studio\\xTool Studio.exe）",
+   "steps": [
+    {
+     "do": "launch",
+     "path": "E:\\xTool\\xTool Studio\\xTool Studio.exe"
+    },
+    {
+     "do": "wait_process",
+     "exe": "xTool Studio",
+     "tries": 40
+    },
+    {
+     "do": "snapshot"
+    },
+    {
+     "do": "close_window",
+     "title": "xTool Studio"
+    }
+   ]
+  },
+  {
+   "name": "训练: 豆包",
+   "trigger": "软件训练：确认能拉起、能关（E:\\Doubao\\Doubao.exe）",
+   "steps": [
+    {
+     "do": "launch",
+     "path": "E:\\Doubao\\Doubao.exe"
+    },
+    {
+     "do": "wait_process",
+     "exe": "Doubao",
+     "tries": 40
+    },
+    {
+     "do": "snapshot"
+    },
+    {
+     "do": "close_window",
+     "title": "豆包"
+    }
+   ]
+  },
+  {
+   "name": "记事本窗口按钮（语义自检）",
+   "trigger": "验证「按名字点窗口按钮」，不依赖坐标；t28 起每次带唯一临时文件，只关自己那一个标签（Win11 记事本单进程多标签，不再并入她的窗口）",
+   "steps": [
+    {
+     "do": "launch",
+     "path": "C:\\Windows\\System32\\notepad.exe",
+     "tmpfile": true
+    },
+    {
+     "do": "wait_window",
+     "title": [
+      "{TMP}"
+     ],
+     "tries": 20
+    },
+    {
+     "do": "window",
+     "window": "{TMP}",
+     "action": "maximize"
+    },
+    {
+     "do": "snapshot"
+    },
+    {
+     "do": "window",
+     "window": "{TMP}",
+     "action": "restore"
+    },
+    {
+     "do": "close_own",
+     "title": "{TMP}"
+    },
+    {
+     "do": "verify",
+     "expect": "bgone:{TMP}",
+     "wait": 1500
+    }
+   ]
+  },
+  {
+   "name": "靶窗窗口按钮（语义自检）",
+   "trigger": "普通 Win32 顶窗上的语义点击自检。不用 regedit（manifest 是 requireAdministrator，一启动就弹 UAC，脊髓在普通权限下看不见也点不到）；记事本没有 UIA 树，改用自造靶窗。",
+   "steps": [
+    {
+     "do": "launch",
+     "path": "C:\\Users\\28579\\AppData\\Local\\Programs\\Python\\Python311\\python.exe",
+     "args": "D:\\嘎嘎大鱼\\工具\\界面反射\\靶窗.py 脊髓靶窗 120"
+    },
+    {
+     "do": "wait_window",
+     "title": [
+      "脊髓靶窗"
+     ],
+     "tries": 20
+    },
+    {
+     "do": "window",
+     "window": "脊髓靶窗",
+     "action": "maximize"
+    },
+    {
+     "do": "snapshot"
+    },
+    {
+     "do": "window",
+     "window": "脊髓靶窗",
+     "action": "restore"
+    },
+    {
+     "do": "window",
+     "window": "脊髓靶窗",
+     "action": "close"
+    },
+    {
+     "do": "verify",
+     "expect": "bgone:脊髓靶窗",
+     "wait": 1500
+    }
+   ]
+  },
+  {
+   "name": "投稿前体检（B站）",
+   "trigger": "每次投稿前跑一遍：起浏览器→上传口检查→门禁→收尾（不发布）",
+   "careful": true,
+   "steps": [
+    {
+     "do": "run",
+     "script": "Edge-启动.ps1",
+     "args": [
+      "-OpenUrl",
+      "https://member.bilibili.com/platform/upload/video/frame"
+     ],
+     "expect": "9222"
+    },
+    {
+     "do": "wait",
+     "seconds": 4
+    },
+    {
+     "do": "run",
+     "script": "B站-投稿.ps1",
+     "args": [
+      "-DryRun"
+     ],
+     "expect": "已登录"
+    },
+    {
+     "do": "run",
+     "script": "验投稿页.py",
+     "expect": "\"is_login\": true"
+    },
+    {
+     "do": "gate",
+     "platform": "bili",
+     "expect_pass": false
+    },
+    {
+     "do": "snapshot"
+    },
+    {
+     "do": "run",
+     "script": "Edge-关闭.ps1"
+    }
+   ]
+  },
+  {
+   "name": "auto: B站/投稿",
+   "trigger": "自动固化（6 次成功、0 失败）",
+   "auto": true,
+   "steps": [
+    {
+     "do": "run",
+     "script": "B站-投稿.ps1",
+     "args": [
+      "-DryRun"
+     ]
+    },
+    {
+     "do": "run",
+     "script": "验投稿页.py",
+     "expect": "\"is_login\": true"
+    },
+    {
+     "do": "snapshot"
+    }
+   ]
+  },
+  {
+   "name": "auto: bili/dry",
+   "trigger": "自动固化（33 次成功、0 失败）",
+   "auto": true,
+   "steps": [
+    {
+     "do": "run",
+     "script": "B站-投稿.ps1",
+     "args": [
+      "-DryRun"
+     ]
+    },
+    {
+     "do": "run",
+     "script": "验投稿页.py",
+     "expect": "\"is_login\": true"
+    },
+    {
+     "do": "snapshot"
+    }
+   ]
+  },
+  {
+   "name": "auto: douyin/dry",
+   "trigger": "自动固化（32 次成功、0 失败）",
+   "auto": true,
+   "steps": [
+    {
+     "do": "run",
+     "script": "抖音-投稿.ps1",
+     "args": [
+      "-DryRun"
+     ]
+    },
+    {
+     "do": "snapshot"
+    }
+   ]
+  },
+  {
+   "name": "打开 B站投稿页（dry）",
+   "trigger": "投稿前先确认「已登录 + 文件输入框在」这条链是否通（不真投）",
+   "steps": [
+    {
+     "do": "run",
+     "script": "B站-投稿.ps1",
+     "args": [
+      "-DryRun"
+     ],
+     "expect": "已登录"
+    },
+    {
+     "do": "run",
+     "script": "验投稿页.py",
+     "expect": "\"is_login\": true"
+    },
+    {
+     "do": "snapshot"
+    }
+   ]
+  },
+  {
+   "name": "打开抖音投稿页（dry）",
+   "trigger": "抖音侧同样的登录/上传框自检（不真投）",
+   "steps": [
+    {
+     "do": "run",
+     "script": "抖音-投稿.ps1",
+     "args": [
+      "-DryRun"
+     ],
+     "expect": "已登录"
+    },
+    {
+     "do": "snapshot"
+    }
+   ]
+  },
+  {
+   "name": "自检：验证链路",
+   "trigger": "验证 verify 步骤能读目标状态（不改动界面）",
+   "steps": [
+    {
+     "do": "verify",
+     "expect": "title:DeepSeek Harness",
+     "wait": 1500
+    }
+   ]
+  },
+  {
+   "name": "自检：点击并验",
+   "trigger": "验证 click 步骤：点一下 + 回读目标状态（点在记事本内，无害）",
+   "steps": [
+    {
+     "do": "click",
+     "x": 400,
+     "y": 300,
+     "expect": "fg-title:Notepad",
+     "wait": 1200,
+     "path": "selfcheck-click"
+    }
+   ]
+  },
+  {
+   "name": "发布前闸（真投前跑）",
+   "trigger": "视频已上传、标题分区声明都填好之后，点发布之前跑这条；--before 不通过就不许点发布。发布后用 发片闸.py --after --bvid BV号 --title 片段 核对线上",
+   "steps": [
+    {
+     "do": "run",
+     "script": "发片闸.py",
+     "args": [
+      "--before"
+     ],
+     "expect": "\"ok\": true"
+    }
+   ]
+  }
+ ]
+}

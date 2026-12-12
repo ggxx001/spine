@@ -1,0 +1,4359 @@
+{
+ "items": [
+  {
+   "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\shots\\_手眼\\_judge_tpl_block3.png",
+   "box": [
+    281,
+    299,
+    80,
+    80
+   ],
+   "center": [
+    321,
+    339
+   ],
+   "learned_at": "2026-11-24T19:32:08+08:00",
+   "used_count": 1,
+   "last_used": "2026-11-24T19:32:08+08:00",
+   "last_miss": "2026-11-30T02:02:37+08:00",
+   "targets": [
+    {
+     "by": "vision",
+     "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\shots\\_手眼\\_judge_tpl_block3.png",
+     "box": [
+      281,
+      299,
+      80,
+      80
+     ],
+     "center": [
+      321,
+      339
+     ],
+     "score": null,
+     "window": null,
+     "source": "legacy"
+    }
+   ]
+  },
+  {
+   "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\shots\\_手眼\\_judge_tpl_block2.png",
+   "box": [
+    281,
+    299,
+    80,
+    80
+   ],
+   "center": [
+    321,
+    339
+   ],
+   "learned_at": "2026-11-24T19:32:03+08:00",
+   "used_count": 1,
+   "last_used": "2026-11-24T19:32:03+08:00",
+   "last_miss": "2026-11-30T02:02:39+08:00",
+   "targets": [
+    {
+     "by": "vision",
+     "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\shots\\_手眼\\_judge_tpl_block2.png",
+     "box": [
+      281,
+      299,
+      80,
+      80
+     ],
+     "center": [
+      321,
+      339
+     ],
+     "score": null,
+     "window": null,
+     "source": "legacy"
+    }
+   ]
+  },
+  {
+   "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\shots\\_手眼\\_judge_tpl_block.png",
+   "box": [
+    0,
+    0,
+    60,
+    28
+   ],
+   "center": [
+    30,
+    14
+   ],
+   "learned_at": "2026-11-24T19:31:07+08:00",
+   "used_count": 1,
+   "last_used": "2026-11-24T19:31:07+08:00",
+   "last_miss": "2026-11-30T02:02:41+08:00",
+   "targets": [
+    {
+     "by": "vision",
+     "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\shots\\_手眼\\_judge_tpl_block.png",
+     "box": [
+      0,
+      0,
+      60,
+      28
+     ],
+     "center": [
+      30,
+      14
+     ],
+     "score": null,
+     "window": null,
+     "source": "legacy"
+    }
+   ]
+  },
+  {
+   "tag": "DSH",
+   "status": "candidate",
+   "name": "DSH-侧栏新会话",
+   "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\01_0.87.png",
+   "box": [
+    14,
+    496,
+    395,
+    78
+   ],
+   "center": [
+    211,
+    535
+   ],
+   "learned_at": "2026-11-20T06:15:45+08:00",
+   "used_count": 2,
+   "last_used": "2026-11-20T06:15:45+08:00",
+   "from": "probe",
+   "kind": "structural",
+   "kind_source": "manual-2026-11-20",
+   "last_miss": "2026-11-30T02:02:43+08:00",
+   "verified_at": "2026-11-25T02:30:18+08:00",
+   "match_score": 0.9932,
+   "targets": [
+    {
+     "by": "vision",
+     "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\01_0.87.png",
+     "box": [
+      14,
+      496,
+      395,
+      78
+     ],
+     "center": [
+      211,
+      535
+     ],
+     "score": 0.9932,
+     "window": "DSH",
+     "source": "probe",
+     "at": "2026-11-25T21:23:04+08:00"
+    }
+   ],
+   "hit": 1,
+   "last_hit": "2026-11-25T21:23:04+08:00",
+   "last_score": 0.9873
+  },
+  {
+   "name": "",
+   "tag": "DSH",
+   "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\auto_dsh-pet 桌宠桌面模式\\02_0.80.png",
+   "box": [
+    797,
+    855,
+    394,
+    106
+   ],
+   "center": [
+    994,
+    908
+   ],
+   "status": "candidate",
+   "score": 0,
+   "attempts": 0,
+   "success": 0,
+   "learned_at": "2026-11-19T00:31:19+08:00",
+   "from": "probe",
+   "ui_text": "",
+   "kind": "content",
+   "kind_source": "heuristic-2026-11-20",
+   "last_miss": "2026-11-30T02:02:46+08:00",
+   "targets": [
+    {
+     "by": "vision",
+     "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\auto_dsh-pet 桌宠桌面模式\\02_0.80.png",
+     "box": [
+      797,
+      855,
+      394,
+      106
+     ],
+     "center": [
+      994,
+      908
+     ],
+     "score": null,
+     "window": "DSH",
+     "source": "probe"
+    }
+   ]
+  },
+  {
+   "name": "",
+   "tag": "DSH",
+   "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\auto_dsh-pet 桌宠桌面模式\\04_0.79.png",
+   "box": [
+    797,
+    964,
+    391,
+    93
+   ],
+   "center": [
+    992,
+    1010
+   ],
+   "status": "candidate",
+   "score": 0,
+   "attempts": 0,
+   "success": 0,
+   "learned_at": "2026-11-19T00:31:19+08:00",
+   "from": "probe",
+   "last_miss": "2026-11-24T02:56:45+08:00",
+   "verified_at": "2026-11-30T02:02:49+08:00",
+   "match_score": 0.9488,
+   "ui_text": "只在真要用某界面时，才当场学一次（learning on demand），不追求",
+   "last_verified": "2026-11-28T18:24:36+08:00",
+   "last_score": 0.8993,
+   "last_pass": true,
+   "kind": "content",
+   "kind_source": "heuristic-2026-11-20",
+   "targets": [
+    {
+     "by": "vision",
+     "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\auto_dsh-pet 桌宠桌面模式\\04_0.79.png",
+     "box": [
+      797,
+      964,
+      391,
+      93
+     ],
+     "center": [
+      992,
+      1010
+     ],
+     "score": 0.9006,
+     "window": "DSH",
+     "source": "probe"
+    },
+    {
+     "by": "uia",
+     "name": "只在真要用某界面时，才当场学一次（learning on demand），不追求",
+     "type": null,
+     "class": null,
+     "auto_id": null,
+     "window": "DSH",
+     "source": "probe"
+    },
+    {
+     "by": "uia",
+     "name": "一",
+     "window": "DSH",
+     "type": "Button",
+     "class": "Button",
+     "source": "目标.py",
+     "at": "2026-11-28T18:24:36+08:00"
+    }
+   ],
+   "named_at": "2026-11-28T18:24:36+08:00",
+   "type": "Button",
+   "class": "Button",
+   "window": "计算器",
+   "pin": true
+  },
+  {
+   "name": "输入框提示",
+   "tag": "DSH",
+   "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\auto_dsh-pet 桌宠桌面模式\\11_0.69.png",
+   "box": [
+    797,
+    1118,
+    394,
+    74
+   ],
+   "center": [
+    994,
+    1155
+   ],
+   "status": "candidate",
+   "score": 0,
+   "attempts": 2,
+   "success": 0,
+   "learned_at": "2026-11-19T00:31:19+08:00",
+   "from": "probe",
+   "last_miss": "2026-11-30T02:02:54+08:00",
+   "verified_at": "2026-11-19T15:42:20+08:00",
+   "match_score": 0.9768,
+   "ui_text": "",
+   "named_at": "2026-11-19T15:2x",
+   "last_verified": "2026-11-20",
+   "last_score": 0.5881,
+   "last_pass": false,
+   "kind": "structural",
+   "kind_source": "heuristic-2026-11-20",
+   "last_note": "点到位失败:fg-title:DeepSeek Harness",
+   "targets": [
+    {
+     "by": "vision",
+     "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\auto_dsh-pet 桌宠桌面模式\\11_0.69.png",
+     "box": [
+      797,
+      1118,
+      394,
+      74
+     ],
+     "center": [
+      994,
+      1155
+     ],
+     "score": 0.9768,
+     "window": "DSH",
+     "source": "probe"
+    }
+   ]
+  },
+  {
+   "name": "建任务按钮",
+   "tag": "DSH",
+   "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\auto_dsh-pet 桌宠桌面模式\\17_0.63.png",
+   "box": [
+    724,
+    1108,
+    65,
+    86
+   ],
+   "center": [
+    756,
+    1151
+   ],
+   "status": "candidate",
+   "score": 0,
+   "attempts": 0,
+   "success": 0,
+   "learned_at": "2026-11-19T00:31:19+08:00",
+   "from": "probe",
+   "last_miss": "2026-11-30T02:02:59+08:00",
+   "verified_at": "2026-11-19T23:09:47+08:00",
+   "match_score": 0.9964,
+   "ui_text": "",
+   "named_at": "2026-11-19T15:2x",
+   "last_verified": "2026-11-20",
+   "last_score": 0.7152,
+   "last_pass": false,
+   "kind": "content",
+   "kind_source": "heuristic-2026-11-20",
+   "targets": [
+    {
+     "by": "vision",
+     "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\auto_dsh-pet 桌宠桌面模式\\17_0.63.png",
+     "box": [
+      724,
+      1108,
+      65,
+      86
+     ],
+     "center": [
+      756,
+      1151
+     ],
+     "score": 0.9964,
+     "window": "DSH",
+     "source": "probe"
+    }
+   ]
+  },
+  {
+   "name": "账号条目",
+   "tag": "DSH",
+   "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\01_0.82.png",
+   "box": [
+    95,
+    1229,
+    356,
+    68
+   ],
+   "center": [
+    273,
+    1263
+   ],
+   "status": "candidate",
+   "score": 0,
+   "attempts": 0,
+   "success": 0,
+   "learned_at": "2026-11-19T00:31:19+08:00",
+   "from": "probe",
+   "last_miss": "2026-11-24T02:56:49+08:00",
+   "verified_at": "2026-11-30T02:03:01+08:00",
+   "match_score": 1.0,
+   "ui_text": "",
+   "last_verified": "2026-11-20",
+   "last_score": 1.0,
+   "last_pass": true,
+   "kind": "content",
+   "kind_source": "heuristic-2026-11-20",
+   "targets": [
+    {
+     "by": "vision",
+     "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\01_0.82.png",
+     "box": [
+      95,
+      1229,
+      356,
+      68
+     ],
+     "center": [
+      273,
+      1263
+     ],
+     "score": 1.0,
+     "window": "DSH",
+     "source": "probe"
+    }
+   ],
+   "pin": true
+  },
+  {
+   "name": "新会话大按钮",
+   "tag": "DSH",
+   "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\02_0.81.png",
+   "box": [
+    79,
+    224,
+    390,
+    87
+   ],
+   "center": [
+    274,
+    267
+   ],
+   "status": "candidate",
+   "score": 0,
+   "attempts": 0,
+   "success": 0,
+   "learned_at": "2026-11-19T00:31:19+08:00",
+   "from": "probe",
+   "last_miss": "2026-11-30T02:03:05+08:00",
+   "verified_at": "2026-11-25T02:30:23+08:00",
+   "match_score": 1.0,
+   "ui_text": "",
+   "last_verified": "2026-11-20",
+   "last_score": 1.0,
+   "last_pass": true,
+   "kind": "structural",
+   "kind_source": "heuristic-2026-11-20",
+   "targets": [
+    {
+     "by": "vision",
+     "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\02_0.81.png",
+     "box": [
+      79,
+      224,
+      390,
+      87
+     ],
+     "center": [
+      274,
+      267
+     ],
+     "score": 1.0,
+     "window": "DSH",
+     "source": "probe"
+    }
+   ]
+  },
+  {
+   "name": "产品logo",
+   "tag": "DSH",
+   "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\03_0.79.png",
+   "box": [
+    80,
+    114,
+    387,
+    103
+   ],
+   "center": [
+    273,
+    165
+   ],
+   "status": "candidate",
+   "score": 0,
+   "attempts": 0,
+   "success": 0,
+   "learned_at": "2026-11-19T00:31:19+08:00",
+   "from": "probe",
+   "last_miss": "2026-11-24T02:56:51+08:00",
+   "verified_at": "2026-11-30T02:03:07+08:00",
+   "match_score": 1.0,
+   "ui_text": "",
+   "last_verified": "2026-11-20",
+   "last_score": 1.0,
+   "last_pass": true,
+   "kind": "structural",
+   "kind_source": "heuristic-2026-11-20",
+   "targets": [
+    {
+     "by": "vision",
+     "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\03_0.79.png",
+     "box": [
+      80,
+      114,
+      387,
+      103
+     ],
+     "center": [
+      273,
+      165
+     ],
+     "score": 1.0,
+     "window": "DSH",
+     "source": "probe"
+    }
+   ],
+   "pin": true
+  },
+  {
+   "name": "",
+   "tag": "DSH",
+   "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\04_0.74.png",
+   "box": [
+    69,
+    607,
+    373,
+    76
+   ],
+   "center": [
+    255,
+    645
+   ],
+   "status": "candidate",
+   "score": 0,
+   "attempts": 0,
+   "success": 0,
+   "learned_at": "2026-11-19T00:31:19+08:00",
+   "from": "probe",
+   "last_miss": "2026-11-30T02:03:09+08:00",
+   "ui_text": "知鱼知乐",
+   "verified_at": "2026-11-19T23:11:24+08:00",
+   "match_score": 0.8926,
+   "last_verified": "2026-11-20",
+   "last_score": 0.8926,
+   "last_pass": true,
+   "kind": "content",
+   "kind_source": "heuristic-2026-11-20",
+   "targets": [
+    {
+     "by": "vision",
+     "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\04_0.74.png",
+     "box": [
+      69,
+      607,
+      373,
+      76
+     ],
+     "center": [
+      255,
+      645
+     ],
+     "score": 0.8926,
+     "window": "DSH",
+     "source": "probe"
+    },
+    {
+     "by": "uia",
+     "name": "知鱼知乐",
+     "type": null,
+     "class": null,
+     "auto_id": null,
+     "window": "DSH",
+     "source": "probe"
+    }
+   ]
+  },
+  {
+   "name": "会话列表项",
+   "tag": "DSH",
+   "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\05_0.70.png",
+   "box": [
+    82,
+    790,
+    387,
+    51
+   ],
+   "center": [
+    275,
+    815
+   ],
+   "status": "candidate",
+   "score": 0,
+   "attempts": 0,
+   "success": 0,
+   "learned_at": "2026-11-19T00:31:19+08:00",
+   "from": "probe",
+   "last_miss": "2026-11-30T02:03:12+08:00",
+   "verified_at": "2026-11-22T02:23:31+08:00",
+   "match_score": 0.9661,
+   "ui_text": "",
+   "last_verified": "2026-11-20",
+   "last_score": 0.9791,
+   "last_pass": true,
+   "kind": "content",
+   "kind_source": "heuristic-2026-11-20",
+   "targets": [
+    {
+     "by": "vision",
+     "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\05_0.70.png",
+     "box": [
+      82,
+      790,
+      387,
+      51
+     ],
+     "center": [
+      275,
+      815
+     ],
+     "score": 0.9661,
+     "window": "DSH",
+     "source": "probe"
+    }
+   ]
+  },
+  {
+   "name": "",
+   "tag": "DSH",
+   "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\07_0.65.png",
+   "box": [
+    18,
+    227,
+    49,
+    61
+   ],
+   "center": [
+    42,
+    257
+   ],
+   "status": "candidate",
+   "score": 0,
+   "attempts": 0,
+   "success": 0,
+   "learned_at": "2026-11-19T00:31:19+08:00",
+   "from": "probe",
+   "last_miss": "2026-11-30T02:03:14+08:00",
+   "ui_text": "交接维修线定位卡文档 — DeepSeek Harness",
+   "kind": "content",
+   "kind_source": "heuristic-2026-11-20",
+   "targets": [
+    {
+     "by": "vision",
+     "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\07_0.65.png",
+     "box": [
+      18,
+      227,
+      49,
+      61
+     ],
+     "center": [
+      42,
+      257
+     ],
+     "score": null,
+     "window": "DSH",
+     "source": "probe"
+    },
+    {
+     "by": "uia",
+     "name": "交接维修线定位卡文档 — DeepSeek Harness",
+     "type": null,
+     "class": null,
+     "auto_id": null,
+     "window": "DSH",
+     "source": "probe"
+    }
+   ]
+  },
+  {
+   "name": "",
+   "tag": "DSH",
+   "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\08_0.64.png",
+   "box": [
+    21,
+    330,
+    44,
+    51
+   ],
+   "center": [
+    43,
+    355
+   ],
+   "status": "candidate",
+   "score": 0,
+   "attempts": 0,
+   "success": 0,
+   "learned_at": "2026-11-19T00:31:19+08:00",
+   "from": "probe",
+   "last_miss": "2026-11-30T02:03:16+08:00",
+   "ui_text": "交接维修线定位卡文档 — DeepSeek Harness",
+   "verified_at": "2026-11-28T02:22:17+08:00",
+   "match_score": 0.8325,
+   "last_verified": "2026-11-20",
+   "last_score": 0.4815,
+   "last_pass": false,
+   "kind": "content",
+   "kind_source": "heuristic-2026-11-20",
+   "targets": [
+    {
+     "by": "vision",
+     "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\08_0.64.png",
+     "box": [
+      21,
+      330,
+      44,
+      51
+     ],
+     "center": [
+      43,
+      355
+     ],
+     "score": 0.8301,
+     "window": "DSH",
+     "source": "probe"
+    },
+    {
+     "by": "uia",
+     "name": "交接维修线定位卡文档 — DeepSeek Harness",
+     "type": null,
+     "class": null,
+     "auto_id": null,
+     "window": "DSH",
+     "source": "probe"
+    }
+   ]
+  },
+  {
+   "name": "分享按钮大",
+   "tag": "DSH",
+   "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\09_0.63.png",
+   "box": [
+    2381,
+    117,
+    93,
+    49
+   ],
+   "center": [
+    2427,
+    141
+   ],
+   "status": "candidate",
+   "score": 0,
+   "attempts": 0,
+   "success": 0,
+   "learned_at": "2026-11-19T00:31:19+08:00",
+   "from": "probe",
+   "last_miss": "2026-11-24T02:56:54+08:00",
+   "verified_at": "2026-11-30T02:03:18+08:00",
+   "match_score": 0.9949,
+   "ui_text": "",
+   "last_verified": "2026-11-20",
+   "last_score": 0.9946,
+   "last_pass": true,
+   "kind": "content",
+   "kind_source": "heuristic-2026-11-20",
+   "targets": [
+    {
+     "by": "vision",
+     "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\09_0.63.png",
+     "box": [
+      2381,
+      117,
+      93,
+      49
+     ],
+     "center": [
+      2427,
+      141
+     ],
+     "score": 0.9946,
+     "window": "DSH",
+     "source": "probe"
+    }
+   ],
+   "pin": true
+  },
+  {
+   "name": "关闭叉",
+   "tag": "DSH",
+   "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\10_0.62.png",
+   "box": [
+    2479,
+    47,
+    58,
+    55
+   ],
+   "center": [
+    2508,
+    74
+   ],
+   "status": "candidate",
+   "score": 0,
+   "attempts": 0,
+   "success": 0,
+   "learned_at": "2026-11-19T00:31:19+08:00",
+   "from": "probe",
+   "last_miss": "2026-11-24T02:56:55+08:00",
+   "verified_at": "2026-11-30T02:03:20+08:00",
+   "match_score": 0.9923,
+   "ui_text": "",
+   "last_verified": "2026-11-20",
+   "last_score": 0.9923,
+   "last_pass": true,
+   "kind": "structural",
+   "kind_source": "heuristic-2026-11-20",
+   "targets": [
+    {
+     "by": "vision",
+     "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\10_0.62.png",
+     "box": [
+      2479,
+      47,
+      58,
+      55
+     ],
+     "center": [
+      2508,
+      74
+     ],
+     "score": 0.9923,
+     "window": "DSH",
+     "source": "probe"
+    }
+   ],
+   "pin": true
+  },
+  {
+   "name": "",
+   "tag": "DSH",
+   "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\11_0.62.png",
+   "box": [
+    1317,
+    1373,
+    59,
+    62
+   ],
+   "center": [
+    1346,
+    1404
+   ],
+   "status": "candidate",
+   "score": 0,
+   "attempts": 0,
+   "success": 0,
+   "learned_at": "2026-11-19T00:31:19+08:00",
+   "from": "probe",
+   "last_miss": "2026-11-30T02:03:22+08:00",
+   "ui_text": "Microsoft Edge 已固定",
+   "kind": "content",
+   "kind_source": "heuristic-2026-11-20",
+   "targets": [
+    {
+     "by": "vision",
+     "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\11_0.62.png",
+     "box": [
+      1317,
+      1373,
+      59,
+      62
+     ],
+     "center": [
+      1346,
+      1404
+     ],
+     "score": null,
+     "window": "DSH",
+     "source": "probe"
+    },
+    {
+     "by": "uia",
+     "name": "Microsoft Edge 已固定",
+     "type": null,
+     "class": null,
+     "auto_id": null,
+     "window": "DSH",
+     "source": "probe"
+    }
+   ]
+  },
+  {
+   "name": "",
+   "tag": "DSH",
+   "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\12_0.62.png",
+   "box": [
+    2073,
+    108,
+    82,
+    80
+   ],
+   "center": [
+    2114,
+    148
+   ],
+   "status": "candidate",
+   "score": 0,
+   "attempts": 2,
+   "success": 2,
+   "learned_at": "2026-11-19T00:31:19+08:00",
+   "from": "probe",
+   "verified_at": "2026-11-30T02:03:24+08:00",
+   "match_score": 0.9822,
+   "ui_text": "",
+   "last_verified": "2026-11-20",
+   "last_score": 0.951,
+   "last_pass": true,
+   "kind": "content",
+   "kind_source": "heuristic-2026-11-20",
+   "last_hit": "2026-11-23T22:15:19+08:00",
+   "last_note": "click-near(2112,150)",
+   "last_miss": "2026-11-24T02:56:56+08:00",
+   "targets": [
+    {
+     "by": "vision",
+     "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\12_0.62.png",
+     "box": [
+      2073,
+      108,
+      82,
+      80
+     ],
+     "center": [
+      2114,
+      148
+     ],
+     "score": 0.9457,
+     "window": "DSH",
+     "source": "probe"
+    }
+   ],
+   "pin": true
+  },
+  {
+   "name": "",
+   "tag": "DSH",
+   "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\13_0.62.png",
+   "box": [
+    1384,
+    1375,
+    59,
+    60
+   ],
+   "center": [
+    1413,
+    1405
+   ],
+   "status": "candidate",
+   "score": 0,
+   "attempts": 0,
+   "success": 0,
+   "learned_at": "2026-11-19T00:31:19+08:00",
+   "from": "probe",
+   "last_miss": "2026-11-30T02:03:27+08:00",
+   "ui_text": "终端 已固定",
+   "kind": "content",
+   "kind_source": "heuristic-2026-11-20",
+   "targets": [
+    {
+     "by": "vision",
+     "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\13_0.62.png",
+     "box": [
+      1384,
+      1375,
+      59,
+      60
+     ],
+     "center": [
+      1413,
+      1405
+     ],
+     "score": null,
+     "window": "DSH",
+     "source": "probe"
+    },
+    {
+     "by": "uia",
+     "name": "终端 已固定",
+     "type": null,
+     "class": null,
+     "auto_id": null,
+     "window": "DSH",
+     "source": "probe"
+    }
+   ]
+  },
+  {
+   "name": "",
+   "tag": "DSH",
+   "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\14_0.61.png",
+   "box": [
+    70,
+    525,
+    386,
+    84
+   ],
+   "center": [
+    263,
+    567
+   ],
+   "status": "candidate",
+   "score": 0,
+   "attempts": 0,
+   "success": 0,
+   "learned_at": "2026-11-19T00:31:19+08:00",
+   "from": "probe",
+   "last_miss": "2026-11-30T02:03:30+08:00",
+   "ui_text": "",
+   "kind": "content",
+   "kind_source": "heuristic-2026-11-20",
+   "targets": [
+    {
+     "by": "vision",
+     "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\14_0.61.png",
+     "box": [
+      70,
+      525,
+      386,
+      84
+     ],
+     "center": [
+      263,
+      567
+     ],
+     "score": null,
+     "window": "DSH",
+     "source": "probe"
+    }
+   ]
+  },
+  {
+   "name": "会话条目带时间",
+   "tag": "DSH",
+   "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\15_0.60.png",
+   "box": [
+    73,
+    837,
+    395,
+    53
+   ],
+   "center": [
+    270,
+    863
+   ],
+   "status": "candidate",
+   "score": 0,
+   "attempts": 0,
+   "success": 0,
+   "learned_at": "2026-11-19T00:31:19+08:00",
+   "from": "probe",
+   "last_miss": "2026-11-30T02:03:33+08:00",
+   "verified_at": "2026-11-22T02:23:38+08:00",
+   "match_score": 0.8587,
+   "ui_text": "",
+   "last_verified": "2026-11-20",
+   "last_score": 0.9298,
+   "last_pass": true,
+   "kind": "content",
+   "kind_source": "heuristic-2026-11-20",
+   "targets": [
+    {
+     "by": "vision",
+     "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\15_0.60.png",
+     "box": [
+      73,
+      837,
+      395,
+      53
+     ],
+     "center": [
+      270,
+      863
+     ],
+     "score": 0.8587,
+     "window": "DSH",
+     "source": "probe"
+    }
+   ]
+  },
+  {
+   "name": "",
+   "tag": "DSH",
+   "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\16_0.59.png",
+   "box": [
+    68,
+    679,
+    393,
+    64
+   ],
+   "center": [
+    264,
+    711
+   ],
+   "status": "candidate",
+   "score": 0,
+   "attempts": 0,
+   "success": 0,
+   "learned_at": "2026-11-19T00:31:19+08:00",
+   "from": "probe",
+   "last_miss": "2026-11-30T02:03:35+08:00",
+   "verified_at": "2026-11-22T02:23:39+08:00",
+   "match_score": 0.8867,
+   "ui_text": "抖音创作者中心",
+   "last_verified": "2026-11-20",
+   "last_score": 0.9082,
+   "last_pass": true,
+   "kind": "content",
+   "kind_source": "heuristic-2026-11-20",
+   "targets": [
+    {
+     "by": "vision",
+     "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\16_0.59.png",
+     "box": [
+      68,
+      679,
+      393,
+      64
+     ],
+     "center": [
+      264,
+      711
+     ],
+     "score": 0.8867,
+     "window": "DSH",
+     "source": "probe"
+    },
+    {
+     "by": "uia",
+     "name": "抖音创作者中心",
+     "type": null,
+     "class": null,
+     "auto_id": null,
+     "window": "DSH",
+     "source": "probe"
+    }
+   ]
+  },
+  {
+   "name": "",
+   "tag": "DSH",
+   "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\17_0.58.png",
+   "box": [
+    18,
+    265,
+    50,
+    48
+   ],
+   "center": [
+    43,
+    289
+   ],
+   "status": "candidate",
+   "score": 0,
+   "attempts": 0,
+   "success": 0,
+   "learned_at": "2026-11-19T00:31:19+08:00",
+   "from": "probe",
+   "last_miss": "2026-11-30T02:03:38+08:00",
+   "ui_text": "交接维修线定位卡文档 — DeepSeek Harness",
+   "kind": "content",
+   "kind_source": "heuristic-2026-11-20",
+   "targets": [
+    {
+     "by": "vision",
+     "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\17_0.58.png",
+     "box": [
+      18,
+      265,
+      50,
+      48
+     ],
+     "center": [
+      43,
+      289
+     ],
+     "score": null,
+     "window": "DSH",
+     "source": "probe"
+    },
+    {
+     "by": "uia",
+     "name": "交接维修线定位卡文档 — DeepSeek Harness",
+     "type": null,
+     "class": null,
+     "auto_id": null,
+     "window": "DSH",
+     "source": "probe"
+    }
+   ]
+  },
+  {
+   "name": "",
+   "tag": "DSH",
+   "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\18_0.57.png",
+   "box": [
+    2267,
+    113,
+    59,
+    59
+   ],
+   "center": [
+    2296,
+    142
+   ],
+   "status": "candidate",
+   "score": 0,
+   "attempts": 0,
+   "success": 0,
+   "learned_at": "2026-11-19T00:31:19+08:00",
+   "from": "probe",
+   "last_miss": "2026-11-30T02:03:40+08:00",
+   "verified_at": "2026-11-28T02:22:22+08:00",
+   "match_score": 0.9584,
+   "ui_text": "抖音创作者中心",
+   "last_verified": "2026-11-20",
+   "last_score": 0.9615,
+   "last_pass": true,
+   "kind": "content",
+   "kind_source": "heuristic-2026-11-20",
+   "targets": [
+    {
+     "by": "vision",
+     "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\18_0.57.png",
+     "box": [
+      2267,
+      113,
+      59,
+      59
+     ],
+     "center": [
+      2296,
+      142
+     ],
+     "score": 0.9615,
+     "window": "DSH",
+     "source": "probe"
+    },
+    {
+     "by": "uia",
+     "name": "抖音创作者中心",
+     "type": null,
+     "class": null,
+     "auto_id": null,
+     "window": "DSH",
+     "source": "probe"
+    }
+   ]
+  },
+  {
+   "name": "",
+   "tag": "DSH",
+   "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\19_0.56.png",
+   "box": [
+    598,
+    1190,
+    72,
+    74
+   ],
+   "center": [
+    634,
+    1227
+   ],
+   "status": "candidate",
+   "score": 0,
+   "attempts": 0,
+   "success": 0,
+   "learned_at": "2026-11-19T00:31:19+08:00",
+   "from": "probe",
+   "last_miss": "2026-11-24T02:57:02+08:00",
+   "verified_at": "2026-11-30T02:03:43+08:00",
+   "match_score": 0.994,
+   "ui_text": "添加文件或调用指令",
+   "last_verified": "2026-12-12T01:05:01+08:00",
+   "last_score": 0.994,
+   "last_pass": true,
+   "kind": "content",
+   "kind_source": "heuristic-2026-11-20",
+   "targets": [
+    {
+     "by": "vision",
+     "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\19_0.56.png",
+     "box": [
+      598,
+      1190,
+      72,
+      74
+     ],
+     "center": [
+      634,
+      1227
+     ],
+     "score": 0.9944,
+     "window": "DSH",
+     "source": "probe"
+    },
+    {
+     "by": "uia",
+     "name": "添加文件或调用指令",
+     "type": null,
+     "class": null,
+     "auto_id": null,
+     "window": "DSH",
+     "source": "probe"
+    },
+    {
+     "by": "uia",
+     "name": "加",
+     "window": "DSH",
+     "type": "Button",
+     "class": "Button",
+     "source": "目标.py",
+     "at": "2026-12-10T14:59:49+08:00"
+    },
+    {
+     "by": "uia",
+     "name": "文件",
+     "window": "DSH",
+     "type": "Button",
+     "class": "Button",
+     "source": "目标.py",
+     "at": "2026-12-12T01:05:01+08:00"
+    }
+   ],
+   "named_at": "2026-11-27T23:02:26+08:00",
+   "type": "Button",
+   "class": "Button",
+   "window": "*无标题 - Notepad",
+   "pin": true
+  },
+  {
+   "name": "",
+   "tag": "DSH",
+   "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\20_0.55.png",
+   "box": [
+    2405,
+    45,
+    69,
+    56
+   ],
+   "center": [
+    2439,
+    73
+   ],
+   "status": "candidate",
+   "score": 0,
+   "attempts": 0,
+   "success": 0,
+   "learned_at": "2026-11-19T00:31:19+08:00",
+   "from": "probe",
+   "last_miss": "2026-11-30T02:03:45+08:00",
+   "verified_at": "2026-11-28T02:22:23+08:00",
+   "match_score": 0.9999,
+   "ui_text": "收藏夹",
+   "last_verified": "2026-11-20",
+   "last_score": 0.7786,
+   "last_pass": false,
+   "kind": "content",
+   "kind_source": "heuristic-2026-11-20",
+   "targets": [
+    {
+     "by": "vision",
+     "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\20_0.55.png",
+     "box": [
+      2405,
+      45,
+      69,
+      56
+     ],
+     "center": [
+      2439,
+      73
+     ],
+     "score": 0.9671,
+     "window": "DSH",
+     "source": "probe"
+    },
+    {
+     "by": "uia",
+     "name": "收藏夹",
+     "type": null,
+     "class": null,
+     "auto_id": null,
+     "window": "DSH",
+     "source": "probe"
+    }
+   ]
+  },
+  {
+   "name": "",
+   "tag": "DSH",
+   "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\21_0.55.png",
+   "box": [
+    2337,
+    1192,
+    85,
+    77
+   ],
+   "center": [
+    2379,
+    1230
+   ],
+   "status": "candidate",
+   "score": 0,
+   "attempts": 0,
+   "success": 0,
+   "learned_at": "2026-11-19T00:31:19+08:00",
+   "from": "probe",
+   "last_miss": "2026-11-29T02:04:33+08:00",
+   "verified_at": "2026-11-30T02:03:47+08:00",
+   "match_score": 0.876,
+   "ui_text": "停止生成",
+   "last_verified": "2026-11-20",
+   "last_score": 0.8902,
+   "last_pass": true,
+   "kind": "content",
+   "kind_source": "heuristic-2026-11-20",
+   "targets": [
+    {
+     "by": "vision",
+     "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\21_0.55.png",
+     "box": [
+      2337,
+      1192,
+      85,
+      77
+     ],
+     "center": [
+      2379,
+      1230
+     ],
+     "score": 0.914,
+     "window": "DSH",
+     "source": "probe"
+    },
+    {
+     "by": "uia",
+     "name": "停止生成",
+     "type": null,
+     "class": null,
+     "auto_id": null,
+     "window": "DSH",
+     "source": "probe"
+    }
+   ]
+  },
+  {
+   "name": "",
+   "tag": "DSH",
+   "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\22_0.55.png",
+   "box": [
+    1250,
+    1373,
+    57,
+    62
+   ],
+   "center": [
+    1278,
+    1404
+   ],
+   "status": "candidate",
+   "score": 0,
+   "attempts": 0,
+   "success": 0,
+   "learned_at": "2026-11-19T00:31:19+08:00",
+   "from": "probe",
+   "last_miss": "2026-11-30T02:03:50+08:00",
+   "ui_text": "OMEN Gaming Hub 已固定",
+   "kind": "content",
+   "kind_source": "heuristic-2026-11-20",
+   "targets": [
+    {
+     "by": "vision",
+     "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\22_0.55.png",
+     "box": [
+      1250,
+      1373,
+      57,
+      62
+     ],
+     "center": [
+      1278,
+      1404
+     ],
+     "score": null,
+     "window": "DSH",
+     "source": "probe"
+    },
+    {
+     "by": "uia",
+     "name": "OMEN Gaming Hub 已固定",
+     "type": null,
+     "class": null,
+     "auto_id": null,
+     "window": "DSH",
+     "source": "probe"
+    }
+   ]
+  },
+  {
+   "name": "",
+   "tag": "DSH",
+   "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\23_0.55.png",
+   "box": [
+    1520,
+    1379,
+    56,
+    50
+   ],
+   "center": [
+    1548,
+    1404
+   ],
+   "status": "candidate",
+   "score": 0,
+   "attempts": 0,
+   "success": 0,
+   "learned_at": "2026-11-19T00:31:19+08:00",
+   "from": "probe",
+   "last_miss": "2026-11-30T02:03:52+08:00",
+   "ui_text": "Microsoft Edge - 1 个运行窗口",
+   "kind": "content",
+   "kind_source": "heuristic-2026-11-20",
+   "targets": [
+    {
+     "by": "vision",
+     "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\23_0.55.png",
+     "box": [
+      1520,
+      1379,
+      56,
+      50
+     ],
+     "center": [
+      1548,
+      1404
+     ],
+     "score": null,
+     "window": "DSH",
+     "source": "probe"
+    },
+    {
+     "by": "uia",
+     "name": "Microsoft Edge - 1 个运行窗口",
+     "type": null,
+     "class": null,
+     "auto_id": null,
+     "window": "DSH",
+     "source": "probe"
+    }
+   ]
+  },
+  {
+   "name": "",
+   "tag": "DSH",
+   "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\24_0.54.png",
+   "box": [
+    381,
+    468,
+    42,
+    40
+   ],
+   "center": [
+    402,
+    488
+   ],
+   "status": "candidate",
+   "score": 0,
+   "attempts": 0,
+   "success": 0,
+   "learned_at": "2026-11-19T00:31:19+08:00",
+   "from": "probe",
+   "last_miss": "2026-11-24T02:57:05+08:00",
+   "verified_at": "2026-11-30T02:03:54+08:00",
+   "match_score": 1.0,
+   "ui_text": "知鱼知乐",
+   "last_verified": "2026-11-20",
+   "last_score": 1.0,
+   "last_pass": true,
+   "kind": "content",
+   "kind_source": "heuristic-2026-11-20",
+   "targets": [
+    {
+     "by": "vision",
+     "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\24_0.54.png",
+     "box": [
+      381,
+      468,
+      42,
+      40
+     ],
+     "center": [
+      402,
+      488
+     ],
+     "score": 1.0,
+     "window": "DSH",
+     "source": "probe"
+    },
+    {
+     "by": "uia",
+     "name": "知鱼知乐",
+     "type": null,
+     "class": null,
+     "auto_id": null,
+     "window": "DSH",
+     "source": "probe"
+    }
+   ],
+   "pin": true
+  },
+  {
+   "name": "",
+   "tag": "DSH",
+   "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\25_0.53.png",
+   "box": [
+    1451,
+    1378,
+    51,
+    51
+   ],
+   "center": [
+    1476,
+    1403
+   ],
+   "status": "candidate",
+   "score": 0,
+   "attempts": 0,
+   "success": 0,
+   "learned_at": "2026-11-19T00:31:19+08:00",
+   "from": "probe",
+   "last_miss": "2026-11-30T02:03:56+08:00",
+   "ui_text": "终端 已固定",
+   "kind": "content",
+   "kind_source": "heuristic-2026-11-20",
+   "targets": [
+    {
+     "by": "vision",
+     "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\25_0.53.png",
+     "box": [
+      1451,
+      1378,
+      51,
+      51
+     ],
+     "center": [
+      1476,
+      1403
+     ],
+     "score": null,
+     "window": "DSH",
+     "source": "probe"
+    },
+    {
+     "by": "uia",
+     "name": "终端 已固定",
+     "type": null,
+     "class": null,
+     "auto_id": null,
+     "window": "DSH",
+     "source": "probe"
+    }
+   ]
+  },
+  {
+   "name": "",
+   "tag": "DSH",
+   "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\26_0.53.png",
+   "box": [
+    78,
+    314,
+    391,
+    64
+   ],
+   "center": [
+    273,
+    346
+   ],
+   "status": "candidate",
+   "score": 0,
+   "attempts": 0,
+   "success": 0,
+   "learned_at": "2026-11-19T00:31:19+08:00",
+   "from": "probe",
+   "last_miss": "2026-11-30T02:03:59+08:00",
+   "verified_at": "2026-11-29T02:04:45+08:00",
+   "match_score": 0.9287,
+   "ui_text": "自动化任务",
+   "last_verified": "2026-11-20",
+   "last_score": 0.9713,
+   "last_pass": true,
+   "kind": "content",
+   "kind_source": "heuristic-2026-11-20",
+   "targets": [
+    {
+     "by": "vision",
+     "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\26_0.53.png",
+     "box": [
+      78,
+      314,
+      391,
+      64
+     ],
+     "center": [
+      273,
+      346
+     ],
+     "score": 0.9713,
+     "window": "DSH",
+     "source": "probe"
+    },
+    {
+     "by": "uia",
+     "name": "自动化任务",
+     "type": null,
+     "class": null,
+     "auto_id": null,
+     "window": "DSH",
+     "source": "probe"
+    }
+   ]
+  },
+  {
+   "name": "",
+   "tag": "DSH",
+   "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\27_0.52.png",
+   "box": [
+    1187,
+    1375,
+    62,
+    63
+   ],
+   "center": [
+    1218,
+    1406
+   ],
+   "status": "candidate",
+   "score": 0,
+   "attempts": 0,
+   "success": 0,
+   "learned_at": "2026-11-19T00:31:19+08:00",
+   "from": "probe",
+   "last_miss": "2026-11-30T02:04:01+08:00",
+   "ui_text": "OMEN Gaming Hub 已固定",
+   "kind": "content",
+   "kind_source": "heuristic-2026-11-20",
+   "targets": [
+    {
+     "by": "vision",
+     "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\27_0.52.png",
+     "box": [
+      1187,
+      1375,
+      62,
+      63
+     ],
+     "center": [
+      1218,
+      1406
+     ],
+     "score": null,
+     "window": "DSH",
+     "source": "probe"
+    },
+    {
+     "by": "uia",
+     "name": "OMEN Gaming Hub 已固定",
+     "type": null,
+     "class": null,
+     "auto_id": null,
+     "window": "DSH",
+     "source": "probe"
+    }
+   ]
+  },
+  {
+   "name": "",
+   "tag": "DSH",
+   "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\28_0.52.png",
+   "box": [
+    2178,
+    111,
+    84,
+    65
+   ],
+   "center": [
+    2220,
+    143
+   ],
+   "status": "candidate",
+   "score": 0,
+   "attempts": 0,
+   "success": 0,
+   "learned_at": "2026-11-19T00:31:19+08:00",
+   "from": "probe",
+   "last_miss": "2026-11-30T02:04:04+08:00",
+   "verified_at": "2026-11-25T02:30:37+08:00",
+   "match_score": 0.984,
+   "ui_text": "抖音创作者中心",
+   "last_verified": "2026-11-20",
+   "last_score": 0.984,
+   "last_pass": true,
+   "kind": "content",
+   "kind_source": "heuristic-2026-11-20",
+   "targets": [
+    {
+     "by": "vision",
+     "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\28_0.52.png",
+     "box": [
+      2178,
+      111,
+      84,
+      65
+     ],
+     "center": [
+      2220,
+      143
+     ],
+     "score": 0.984,
+     "window": "DSH",
+     "source": "probe"
+    },
+    {
+     "by": "uia",
+     "name": "抖音创作者中心",
+     "type": null,
+     "class": null,
+     "auto_id": null,
+     "window": "DSH",
+     "source": "probe"
+    }
+   ]
+  },
+  {
+   "name": "",
+   "tag": "DSH",
+   "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\29_0.49.png",
+   "box": [
+    1584,
+    1378,
+    57,
+    55
+   ],
+   "center": [
+    1612,
+    1405
+   ],
+   "status": "candidate",
+   "score": 0,
+   "attempts": 0,
+   "success": 0,
+   "learned_at": "2026-11-19T00:31:19+08:00",
+   "from": "probe",
+   "last_miss": "2026-11-29T02:04:52+08:00",
+   "verified_at": "2026-11-30T02:04:06+08:00",
+   "match_score": 0.8613,
+   "ui_text": "NVIDIA GeForce Overlay DT",
+   "last_verified": "2026-11-20",
+   "last_score": 0.8467,
+   "last_pass": true,
+   "kind": "content",
+   "kind_source": "heuristic-2026-11-20",
+   "targets": [
+    {
+     "by": "vision",
+     "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\DSH\\29_0.49.png",
+     "box": [
+      1584,
+      1378,
+      57,
+      55
+     ],
+     "center": [
+      1612,
+      1405
+     ],
+     "score": 0.8291,
+     "window": "DSH",
+     "source": "probe"
+    },
+    {
+     "by": "uia",
+     "name": "NVIDIA GeForce Overlay DT",
+     "type": null,
+     "class": null,
+     "auto_id": null,
+     "window": "DSH",
+     "source": "probe"
+    }
+   ]
+  },
+  {
+   "name": "",
+   "tag": "剪映",
+   "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\auto_JianyingPro\\04_0.90.png",
+   "box": [
+    761,
+    389,
+    381,
+    133
+   ],
+   "center": [
+    951,
+    455
+   ],
+   "status": "candidate",
+   "score": 0,
+   "attempts": 3,
+   "success": 0,
+   "learned_at": "2026-11-19T15:34:06+08:00",
+   "from": "probe",
+   "last_miss": "2026-11-24T23:04:54+08:00",
+   "kind": "content",
+   "kind_source": "heuristic-2026-11-20",
+   "use": 3,
+   "miss": 3,
+   "miss_streak": 3,
+   "last_note": "click(961,455)|0.65s 内画面和控件都没变，也没有慢响应：这个坐标可能落在空白处，或目标确实",
+   "targets": [
+    {
+     "by": "vision",
+     "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\elements\\auto_JianyingPro\\04_0.90.png",
+     "box": [
+      761,
+      389,
+      381,
+      133
+     ],
+     "center": [
+      951,
+      455
+     ],
+     "score": null,
+     "window": "剪映",
+     "source": "probe"
+    }
+   ],
+   "pin": true
+  },
+  {
+   "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\shots\\_手眼\\t8cli_tpl_multi.png",
+   "box": [
+    331,
+    285,
+    120,
+    120
+   ],
+   "center": [
+    391,
+    345
+   ],
+   "learned_at": "2026-11-24T19:42:04+08:00",
+   "used_count": 1,
+   "last_used": "2026-11-24T19:42:04+08:00",
+   "last_miss": "2026-11-30T02:04:12+08:00",
+   "targets": [
+    {
+     "by": "vision",
+     "template": "D:\\嘎嘎大鱼\\训练\\ui-detect\\shots\\_手眼\\t8cli_tpl_multi.png",
+     "box": [
+      331,
+      285,
+      120,
+      120
+     ],
+     "center": [
+      391,
+      345
+     ],
+     "score": null,
+     "window": null,
+     "source": "legacy"
+    }
+   ]
+  },
+  {
+   "template": null,
+   "tag": "无标题 - 记事本",
+   "status": "active",
+   "name": "文本编辑器",
+   "ui_text": "文本编辑器",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-11-25T21:05:54+08:00",
+   "named_at": "2026-11-25T21:05:54+08:00",
+   "box": [
+    262,
+    1096,
+    878,
+    360
+   ],
+   "center": [
+    701,
+    1276
+   ],
+   "used_count": 0,
+   "attempts": 20,
+   "success": 20,
+   "window": "hud-repro-1.txt - Notepad",
+   "type": "Edit",
+   "class": "Edit",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "文本编辑器",
+     "window": "无标题 - 记事本",
+     "type": "Edit",
+     "class": "Edit",
+     "source": "目标.py",
+     "at": "2026-12-10T22:33:24+08:00"
+    },
+    {
+     "by": "uia",
+     "name": "编辑",
+     "window": "无标题 - 记事本",
+     "type": "MenuItem",
+     "class": "Microsoft.UI.Xaml.Controls.MenuBarItem",
+     "source": "目标.py",
+     "at": "2026-12-10T22:11:50+08:00"
+    }
+   ],
+   "use": 20,
+   "hit": 20,
+   "miss_streak": 0,
+   "last_hit": "2026-12-10T22:30:24+08:00",
+   "last_note": "click(1110,735)|点中了输入框（输入框不随点击改变画面），焦点已落在可输入控件内，落点也在它的矩形",
+   "last_verified": "2026-12-10T22:33:24+08:00"
+  },
+  {
+   "template": null,
+   "tag": "Notepad2",
+   "status": "active",
+   "name": "等于",
+   "ui_text": "等于",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-11-27T21:15:00+08:00",
+   "named_at": "2026-11-27T21:15:00+08:00",
+   "box": [
+    423,
+    763,
+    114,
+    77
+   ],
+   "center": [
+    480,
+    801
+   ],
+   "used_count": 0,
+   "attempts": 20,
+   "success": 20,
+   "window": "计算器",
+   "type": "Button",
+   "class": "Button",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "等于",
+     "window": "Notepad2",
+     "type": "Button",
+     "class": "Button",
+     "source": "目标.py",
+     "at": "2026-12-10T14:59:50+08:00"
+    }
+   ],
+   "use": 20,
+   "hit": 20,
+   "miss_streak": 0,
+   "last_hit": "2026-12-10T14:59:51+08:00",
+   "last_note": "click(480,801)|点中了：焦点落到的正是落点上的那个控件（画面与控件身份不变也算，如列表项/按钮）",
+   "last_verified": "2026-12-10T14:59:50+08:00"
+  },
+  {
+   "template": null,
+   "tag": "DSH",
+   "status": "candidate",
+   "name": "科学",
+   "ui_text": "科学",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-11-28T19:22:52+08:00",
+   "named_at": "2026-11-28T19:22:52+08:00",
+   "box": [
+    135,
+    299,
+    42,
+    28
+   ],
+   "center": [
+    156,
+    313
+   ],
+   "used_count": 0,
+   "attempts": 6,
+   "success": 5,
+   "window": "计算器",
+   "type": "Text",
+   "class": "TextBlock",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "科学",
+     "window": "DSH",
+     "type": "Text",
+     "class": "TextBlock",
+     "source": "目标.py",
+     "at": "2026-11-28T19:59:55+08:00"
+    }
+   ],
+   "use": 6,
+   "hit": 5,
+   "miss_streak": 1,
+   "last_hit": "2026-11-28T19:59:56+08:00",
+   "last_note": "click(160,319)|点了，画面/控件身份/焦点都没变（effect=none）。画布/背景点击本来就",
+   "last_verified": "2026-11-28T19:59:55+08:00",
+   "miss": 1,
+   "last_miss": "2026-12-11T18:51:51+08:00"
+  },
+  {
+   "template": null,
+   "tag": "DSH",
+   "status": "active",
+   "name": "七",
+   "ui_text": "七",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-11-28T22:21:05+08:00",
+   "named_at": "2026-11-28T22:21:05+08:00",
+   "box": [
+    69,
+    526,
+    115,
+    77
+   ],
+   "center": [
+    126,
+    564
+   ],
+   "used_count": 0,
+   "attempts": 72,
+   "success": 66,
+   "window": "计算器",
+   "type": "Button",
+   "class": "Button",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "七",
+     "window": "DSH",
+     "type": "Button",
+     "class": "Button",
+     "source": "目标.py",
+     "at": "2026-12-10T12:37:42+08:00"
+    }
+   ],
+   "last_verified": "2026-12-10T12:37:42+08:00",
+   "use": 72,
+   "hit": 66,
+   "miss_streak": 0,
+   "last_hit": "2026-12-10T12:37:43+08:00",
+   "last_note": "click(126,564)|点中了：焦点落到的正是落点上的那个控件（画面与控件身份不变也算，如列表项/按钮）",
+   "miss": 6,
+   "demoted_at": "2026-11-28T23:28:17+08:00",
+   "demote_why": "连续失败 2 次（t29，降权不删）"
+  },
+  {
+   "template": null,
+   "tag": "修复分栏布局问题 — DeepSeek Harness",
+   "status": "candidate",
+   "name": "应用",
+   "ui_text": "应用",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-11-29T01:15:53+08:00",
+   "named_at": "2026-11-29T01:15:53+08:00",
+   "box": [
+    72,
+    9,
+    72,
+    42
+   ],
+   "center": [
+    108,
+    30
+   ],
+   "used_count": 0,
+   "attempts": 3,
+   "success": 1,
+   "window": "修复分栏布局问题 — DeepSeek Harness",
+   "type": "MenuItem",
+   "class": "",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "应用",
+     "window": "修复分栏布局问题 — DeepSeek Harness",
+     "type": "MenuItem",
+     "class": "",
+     "source": "目标.py",
+     "at": "2026-11-29T01:23:46+08:00"
+    }
+   ],
+   "use": 3,
+   "hit": 1,
+   "miss_streak": 2,
+   "last_hit": "2026-11-29T01:16:00+08:00",
+   "last_note": "click(108,30)|她动了键鼠，让开",
+   "miss": 2,
+   "last_miss": "2026-11-29T01:23:47+08:00",
+   "last_verified": "2026-11-29T01:23:46+08:00",
+   "demoted_at": "2026-11-29T01:23:47+08:00",
+   "demote_why": "连续失败 2 次（t29，降权不删）"
+  },
+  {
+   "template": null,
+   "tag": "修复分栏布局问题 — DeepSeek Harness",
+   "status": "candidate",
+   "name": "重新加载界面",
+   "ui_text": "重新加载界面",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-11-29T01:16:11+08:00",
+   "named_at": "2026-11-29T01:16:11+08:00",
+   "box": [
+    72,
+    111,
+    297,
+    42
+   ],
+   "center": [
+    220,
+    132
+   ],
+   "used_count": 0,
+   "attempts": 0,
+   "success": 0,
+   "window": "修复分栏布局问题 — DeepSeek Harness",
+   "type": "MenuItem",
+   "class": "MenuItemView",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "重新加载界面",
+     "window": "修复分栏布局问题 — DeepSeek Harness",
+     "type": "MenuItem",
+     "class": "MenuItemView",
+     "source": "目标.py",
+     "at": "2026-11-29T01:16:11+08:00"
+    }
+   ]
+  },
+  {
+   "template": null,
+   "tag": "设置",
+   "status": "candidate",
+   "name": "系统",
+   "ui_text": "系统",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-11-30T00:04:05+08:00",
+   "named_at": "2026-11-30T00:04:05+08:00",
+   "box": [
+    401,
+    639,
+    419,
+    54
+   ],
+   "center": [
+    610,
+    666
+   ],
+   "used_count": 0,
+   "attempts": 1,
+   "success": 1,
+   "window": "*无标题 - 记事本",
+   "type": "ListItem",
+   "class": "Microsoft.UI.Xaml.Controls.NavigationViewItem",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "系统",
+     "window": "设置",
+     "type": "ListItem",
+     "class": "Microsoft.UI.Xaml.Controls.NavigationViewItem",
+     "source": "目标.py",
+     "at": "2026-12-02T00:03:05+08:00"
+    }
+   ],
+   "last_verified": "2026-12-02T00:03:05+08:00",
+   "use": 1,
+   "hit": 1,
+   "miss_streak": 0,
+   "last_hit": "2026-11-30T00:18:05+08:00",
+   "last_note": "click(610,666)|点中了：焦点落到的正是落点上的那个控件（画面与控件身份不变也算，如列表项/按钮）"
+  },
+  {
+   "template": null,
+   "tag": "图片处理插件开发 — DeepSeek Harness",
+   "status": "candidate",
+   "name": "图片处理",
+   "ui_text": "图片处理",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-11-30T16:49:43+08:00",
+   "named_at": "2026-11-30T16:49:43+08:00",
+   "box": [
+    16,
+    456,
+    381,
+    48
+   ],
+   "center": [
+    206,
+    480
+   ],
+   "used_count": 0,
+   "attempts": 4,
+   "success": 2,
+   "window": "图片处理插件开发 — DeepSeek Harness",
+   "type": "Button",
+   "class": "OgAdAW_panelRow",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "图片处理",
+     "window": "图片处理插件开发 — DeepSeek Harness",
+     "type": "Button",
+     "class": "OgAdAW_panelRow",
+     "source": "目标.py",
+     "at": "2026-11-30T17:05:52+08:00"
+    }
+   ],
+   "use": 4,
+   "hit": 2,
+   "miss_streak": 0,
+   "last_hit": "2026-11-30T17:06:50+08:00",
+   "last_note": "click(206,480)|点中了：焦点落到的正是落点上的那个控件（画面与控件身份不变也算，如列表项/按钮）",
+   "miss": 2,
+   "last_verified": "2026-11-30T17:05:52+08:00",
+   "demoted_at": "2026-11-30T17:05:53+08:00",
+   "demote_why": "连续失败 2 次（t29，降权不删）"
+  },
+  {
+   "template": null,
+   "tag": "DeepSeek Harness",
+   "status": "candidate",
+   "name": "选择图片",
+   "ui_text": "选择图片",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-11-30T17:05:55+08:00",
+   "named_at": "2026-11-30T17:05:55+08:00",
+   "box": [
+    1181,
+    823,
+    73,
+    25
+   ],
+   "center": [
+    1217,
+    835
+   ],
+   "used_count": 0,
+   "attempts": 1,
+   "success": 0,
+   "window": "DeepSeek Harness",
+   "type": "Text",
+   "class": "",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "选择图片",
+     "window": "DeepSeek Harness",
+     "type": "Text",
+     "class": "",
+     "source": "目标.py",
+     "at": "2026-11-30T17:05:55+08:00"
+    }
+   ],
+   "use": 1,
+   "miss": 1,
+   "last_miss": "2026-12-07T15:20:19+08:00",
+   "miss_streak": 1,
+   "last_note": "click(1214,826)|点了，画面/控件身份/焦点都没变（effect=none）。画布/背景点击本来就"
+  },
+  {
+   "template": null,
+   "tag": "DeepSeek Harness",
+   "status": "candidate",
+   "name": "开启裁剪框",
+   "ui_text": "开启裁剪框",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-11-30T17:49:40+08:00",
+   "named_at": "2026-11-30T17:49:40+08:00",
+   "box": [
+    2031,
+    686,
+    472,
+    28
+   ],
+   "center": [
+    2267,
+    700
+   ],
+   "used_count": 0,
+   "attempts": 1,
+   "success": 0,
+   "window": "DeepSeek Harness",
+   "type": "Button",
+   "class": "ilab-toggle",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "开启裁剪框",
+     "window": "DeepSeek Harness",
+     "type": "Button",
+     "class": "ilab-toggle",
+     "source": "目标.py",
+     "at": "2026-11-30T17:49:40+08:00"
+    }
+   ],
+   "use": 1,
+   "miss": 1,
+   "last_miss": "2026-11-30T17:49:41+08:00",
+   "miss_streak": 1,
+   "last_note": "click(2267,700)|她动了键鼠，让开"
+  },
+  {
+   "template": null,
+   "tag": "DeepSeek Harness",
+   "status": "candidate",
+   "name": "复原全部",
+   "ui_text": "复原全部",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-11-30T17:50:26+08:00",
+   "named_at": "2026-11-30T17:50:26+08:00",
+   "box": [
+    2446,
+    162,
+    69,
+    24
+   ],
+   "center": [
+    2480,
+    174
+   ],
+   "used_count": 0,
+   "attempts": 1,
+   "success": 0,
+   "window": "DeepSeek Harness",
+   "type": "Button",
+   "class": "ilab-link",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "复原全部",
+     "window": "DeepSeek Harness",
+     "type": "Button",
+     "class": "ilab-link",
+     "source": "目标.py",
+     "at": "2026-11-30T17:50:26+08:00"
+    }
+   ],
+   "use": 1,
+   "miss": 1,
+   "last_miss": "2026-11-30T17:50:26+08:00",
+   "miss_streak": 1,
+   "last_note": "click(2480,174)|她动了键鼠，让开"
+  },
+  {
+   "template": null,
+   "tag": "DeepSeek Harness",
+   "status": "candidate",
+   "name": "验收台",
+   "ui_text": "验收台",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-11-30T19:57:49+08:00",
+   "named_at": "2026-11-30T19:57:49+08:00",
+   "box": [
+    1133,
+    87,
+    120,
+    45
+   ],
+   "center": [
+    1193,
+    109
+   ],
+   "used_count": 0,
+   "attempts": 1,
+   "success": 0,
+   "window": "DeepSeek Harness",
+   "type": "TabItem",
+   "class": "_pill_rs966_1 _interactive_rs966_16 _tab_1lga9_1",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "验收台",
+     "window": "DeepSeek Harness",
+     "type": "TabItem",
+     "class": "_pill_rs966_1 _interactive_rs966_16 _tab_1lga9_1",
+     "source": "目标.py",
+     "at": "2026-11-30T19:57:49+08:00"
+    }
+   ],
+   "use": 1,
+   "miss": 1,
+   "last_miss": "2026-11-30T19:57:50+08:00",
+   "miss_streak": 1,
+   "last_note": "click(1193,109)|她动了键鼠，让开"
+  },
+  {
+   "template": null,
+   "tag": "登录到全部行情主站",
+   "status": "candidate",
+   "name": "扫码登录",
+   "ui_text": "扫码登录",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-11-30T20:13:28+08:00",
+   "named_at": "2026-11-30T20:13:28+08:00",
+   "box": [
+    1448,
+    828,
+    180,
+    36
+   ],
+   "center": [
+    1538,
+    846
+   ],
+   "used_count": 0,
+   "attempts": 1,
+   "success": 0,
+   "window": "登录到全部行情主站",
+   "type": "Button",
+   "class": "Button",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "扫码登录",
+     "window": "登录到全部行情主站",
+     "type": "Button",
+     "class": "Button",
+     "source": "目标.py",
+     "at": "2026-11-30T20:13:28+08:00"
+    }
+   ],
+   "use": 1,
+   "miss": 1,
+   "last_miss": "2026-11-30T20:13:36+08:00",
+   "miss_streak": 1,
+   "last_note": "click(1538,846)|0.65s 内画面和控件都没变，也没有慢响应：这个坐标可能落在空白处，或目标确实"
+  },
+  {
+   "template": null,
+   "tag": "网上股票交易系统5.0",
+   "status": "candidate",
+   "name": "查询资金股票",
+   "ui_text": "查询资金股票",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-11-30T21:00:02+08:00",
+   "named_at": "2026-11-30T21:00:02+08:00",
+   "box": [
+    471,
+    244,
+    278,
+    54
+   ],
+   "center": [
+    610,
+    271
+   ],
+   "used_count": 0,
+   "attempts": 0,
+   "success": 0,
+   "window": "网上股票交易系统5.0",
+   "type": null,
+   "class": "Static",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "查询资金股票",
+     "window": "网上股票交易系统5.0",
+     "type": null,
+     "class": "Static",
+     "source": "目标.py",
+     "at": "2026-11-30T21:00:02+08:00"
+    }
+   ]
+  },
+  {
+   "template": null,
+   "tag": "Notepad",
+   "status": "candidate",
+   "name": "two\r\n",
+   "ui_text": "two\r\n",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-12-01T00:59:39+08:00",
+   "named_at": "2026-12-01T00:59:39+08:00",
+   "box": [
+    123,
+    226,
+    1163,
+    466
+   ],
+   "center": [
+    704,
+    459
+   ],
+   "used_count": 0,
+   "attempts": 0,
+   "success": 0,
+   "window": "_e2e_two.txt - Notepad",
+   "type": "Pane",
+   "class": "RichEditD2DPT",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "two\r\n",
+     "window": "Notepad",
+     "type": "Pane",
+     "class": "RichEditD2DPT",
+     "source": "目标.py",
+     "at": "2026-12-01T00:59:39+08:00"
+    }
+   ]
+  },
+  {
+   "template": null,
+   "tag": "Notepad",
+   "status": "candidate",
+   "name": "查看",
+   "ui_text": "查看",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-12-01T20:21:48+08:00",
+   "named_at": "2026-12-01T20:21:48+08:00",
+   "box": [
+    254,
+    385,
+    72,
+    48
+   ],
+   "center": [
+    290,
+    409
+   ],
+   "used_count": 0,
+   "attempts": 1,
+   "success": 1,
+   "window": "spinebench_target.txt - Notepad",
+   "type": "MenuItem",
+   "class": "Microsoft.UI.Xaml.Controls.MenuBarItem",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "查看",
+     "window": "Notepad",
+     "type": "MenuItem",
+     "class": "Microsoft.UI.Xaml.Controls.MenuBarItem",
+     "source": "目标.py",
+     "at": "2026-12-05T09:51:40+08:00"
+    }
+   ],
+   "use": 1,
+   "hit": 1,
+   "miss_streak": 0,
+   "last_hit": "2026-12-01T20:21:49+08:00",
+   "last_note": "click(290,409)",
+   "last_verified": "2026-12-05T09:51:40+08:00"
+  },
+  {
+   "template": null,
+   "tag": "Notepad",
+   "status": "candidate",
+   "name": "查找",
+   "ui_text": "查找",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-12-01T20:26:04+08:00",
+   "named_at": "2026-12-01T20:26:04+08:00",
+   "box": [
+    178,
+    806,
+    332,
+    44
+   ],
+   "center": [
+    344,
+    828
+   ],
+   "used_count": 0,
+   "attempts": 2,
+   "success": 0,
+   "window": "无标题 - Notepad",
+   "type": "MenuItem",
+   "class": "MenuFlyoutItem",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "查找",
+     "window": "Notepad",
+     "type": "MenuItem",
+     "class": "MenuFlyoutItem",
+     "source": "目标.py",
+     "at": "2026-12-01T20:26:37+08:00"
+    }
+   ],
+   "last_verified": "2026-12-01T20:26:37+08:00",
+   "use": 2,
+   "miss": 2,
+   "last_miss": "2026-12-01T20:27:02+08:00",
+   "miss_streak": 2,
+   "last_note": "click(344,828)|0.65s 内画面和控件都没变，也没有慢响应：这个坐标可能落在空白处，或目标确实",
+   "demoted_at": "2026-12-01T20:27:02+08:00",
+   "demote_why": "连续失败 2 次（t29，降权不删）"
+  },
+  {
+   "template": null,
+   "tag": "无标题 - 记事本",
+   "status": "candidate",
+   "name": "编辑(E)",
+   "ui_text": "编辑(E)",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-12-01T22:49:46+08:00",
+   "named_at": "2026-12-01T22:49:46+08:00",
+   "box": [
+    132,
+    902,
+    80,
+    29
+   ],
+   "center": [
+    172,
+    916
+   ],
+   "used_count": 0,
+   "attempts": 12,
+   "success": 12,
+   "window": "T13-TARGET",
+   "type": "MenuItem",
+   "class": "",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "编辑(E)",
+     "window": "无标题 - 记事本",
+     "type": "MenuItem",
+     "class": "",
+     "source": "目标.py",
+     "at": "2026-12-02T01:00:04+08:00"
+    }
+   ],
+   "use": 12,
+   "hit": 12,
+   "miss_streak": 0,
+   "last_hit": "2026-12-02T00:59:01+08:00",
+   "last_note": "click(172,916)|点中了：焦点落到的正是落点上的那个控件（画面与控件身份不变也算，如列表项/按钮）",
+   "last_verified": "2026-12-02T01:00:04+08:00"
+  },
+  {
+   "template": null,
+   "tag": "无标题 - 记事本",
+   "status": "candidate",
+   "name": "格式(O)",
+   "ui_text": "格式(O)",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-12-01T22:59:23+08:00",
+   "named_at": "2026-12-01T22:59:23+08:00",
+   "box": [
+    212,
+    902,
+    85,
+    29
+   ],
+   "center": [
+    254,
+    916
+   ],
+   "used_count": 0,
+   "attempts": 1,
+   "success": 1,
+   "window": "无标题 - 记事本",
+   "type": "MenuItem",
+   "class": "",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "格式(O)",
+     "window": "无标题 - 记事本",
+     "type": "MenuItem",
+     "class": "",
+     "source": "目标.py",
+     "at": "2026-12-01T22:59:23+08:00"
+    }
+   ],
+   "use": 1,
+   "hit": 1,
+   "miss_streak": 0,
+   "last_hit": "2026-12-01T22:59:24+08:00",
+   "last_note": "click(254,916)"
+  },
+  {
+   "template": null,
+   "tag": "无标题 - 记事本",
+   "status": "candidate",
+   "name": "查看(V)",
+   "ui_text": "查看(V)",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-12-01T22:59:34+08:00",
+   "named_at": "2026-12-01T22:59:34+08:00",
+   "box": [
+    297,
+    902,
+    82,
+    29
+   ],
+   "center": [
+    338,
+    916
+   ],
+   "used_count": 0,
+   "attempts": 1,
+   "success": 1,
+   "window": "无标题 - 记事本",
+   "type": "MenuItem",
+   "class": "",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "查看(V)",
+     "window": "无标题 - 记事本",
+     "type": "MenuItem",
+     "class": "",
+     "source": "目标.py",
+     "at": "2026-12-01T22:59:34+08:00"
+    }
+   ],
+   "use": 1,
+   "hit": 1,
+   "miss_streak": 0,
+   "last_hit": "2026-12-01T22:59:35+08:00",
+   "last_note": "click(338,916)|点中了：焦点落到的正是落点上的那个控件（画面与控件身份不变也算，如列表项/按钮）"
+  },
+  {
+   "template": null,
+   "tag": "无标题 - 记事本",
+   "status": "candidate",
+   "name": "�༭(E)",
+   "ui_text": "�༭(E)",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-12-01T23:10:33+08:00",
+   "named_at": "2026-12-01T23:10:33+08:00",
+   "box": [
+    132,
+    902,
+    80,
+    29
+   ],
+   "center": [
+    172,
+    916
+   ],
+   "used_count": 0,
+   "attempts": 9,
+   "success": 9,
+   "window": "无标题 - 记事本",
+   "type": "MenuItem",
+   "class": "",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "�༭(E)",
+     "window": "无标题 - 记事本",
+     "type": "MenuItem",
+     "class": "",
+     "source": "目标.py",
+     "at": "2026-12-01T23:19:26+08:00"
+    }
+   ],
+   "last_verified": "2026-12-01T23:19:26+08:00",
+   "use": 9,
+   "hit": 9,
+   "miss_streak": 0,
+   "last_hit": "2026-12-02T00:59:01+08:00",
+   "last_note": "click(172,916)|点中了：焦点落到的正是落点上的那个控件（画面与控件身份不变也算，如列表项/按钮）"
+  },
+  {
+   "template": null,
+   "tag": "性能靶",
+   "status": "candidate",
+   "name": "近处 #0",
+   "ui_text": "近处 #0",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-12-01T23:36:25+08:00",
+   "named_at": "2026-12-01T23:36:25+08:00",
+   "box": [
+    972,
+    572,
+    255,
+    90
+   ],
+   "center": [
+    1099,
+    617
+   ],
+   "used_count": 0,
+   "attempts": 1,
+   "success": 1,
+   "window": "性能靶",
+   "type": "Button",
+   "class": "WindowsForms10.Button.app.0.1af60dd_r3_ad1",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "近处 #0",
+     "window": "性能靶",
+     "type": "Button",
+     "class": "WindowsForms10.Button.app.0.1af60dd_r3_ad1",
+     "source": "目标.py",
+     "at": "2026-12-01T23:36:25+08:00"
+    },
+    {
+     "by": "uia",
+     "name": "近处",
+     "window": "性能靶",
+     "type": "Pane",
+     "class": "WindowsForms10.Button.app.0.222b66b_r3_ad1",
+     "source": "目标.py",
+     "at": "2026-12-01T23:36:38+08:00"
+    }
+   ],
+   "last_verified": "2026-12-01T23:36:38+08:00",
+   "use": 1,
+   "hit": 1,
+   "miss_streak": 0,
+   "last_hit": "2026-12-01T23:36:46+08:00",
+   "last_note": "click(1099,617)|点中了：焦点落到的正是落点上的那个控件（画面与控件身份不变也算，如列表项/按钮）"
+  },
+  {
+   "template": null,
+   "tag": "性能靶",
+   "status": "candidate",
+   "name": "近处甲",
+   "ui_text": "近处甲",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-12-01T23:37:08+08:00",
+   "named_at": "2026-12-01T23:37:08+08:00",
+   "box": [
+    822,
+    572,
+    195,
+    90
+   ],
+   "center": [
+    919,
+    617
+   ],
+   "used_count": 0,
+   "attempts": 28,
+   "success": 28,
+   "window": "性能靶",
+   "type": "Pane",
+   "class": "WindowsForms10.Button.app.0.49e08d_r3_ad1",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "近处甲",
+     "window": "性能靶",
+     "type": "Pane",
+     "class": "WindowsForms10.Button.app.0.49e08d_r3_ad1",
+     "source": "目标.py",
+     "at": "2026-12-02T00:33:55+08:00"
+    }
+   ],
+   "use": 28,
+   "hit": 28,
+   "miss_streak": 0,
+   "last_hit": "2026-12-02T00:33:56+08:00",
+   "last_note": "click(919,617)|点中了：焦点落到的正是落点上的那个控件（画面与控件身份不变也算，如列表项/按钮）",
+   "last_verified": "2026-12-02T00:33:55+08:00"
+  },
+  {
+   "template": null,
+   "tag": "性能靶",
+   "status": "candidate",
+   "name": "近处乙",
+   "ui_text": "近处乙",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-12-01T23:37:08+08:00",
+   "named_at": "2026-12-01T23:37:08+08:00",
+   "box": [
+    1032,
+    572,
+    195,
+    90
+   ],
+   "center": [
+    1129,
+    617
+   ],
+   "used_count": 0,
+   "attempts": 22,
+   "success": 22,
+   "window": "性能靶",
+   "type": "Pane",
+   "class": "WindowsForms10.Button.app.0.49e08d_r3_ad1",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "近处乙",
+     "window": "性能靶",
+     "type": "Pane",
+     "class": "WindowsForms10.Button.app.0.49e08d_r3_ad1",
+     "source": "目标.py",
+     "at": "2026-12-01T23:37:08+08:00"
+    }
+   ],
+   "use": 22,
+   "hit": 22,
+   "miss_streak": 0,
+   "last_hit": "2026-12-01T23:51:19+08:00",
+   "last_note": "click(1129,617)|点中了：焦点落到的正是落点上的那个控件（画面与控件身份不变也算，如列表项/按钮）"
+  },
+  {
+   "template": null,
+   "tag": "性能靶",
+   "status": "candidate",
+   "name": "近处丙",
+   "ui_text": "近处丙",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-12-01T23:37:09+08:00",
+   "named_at": "2026-12-01T23:37:09+08:00",
+   "box": [
+    1242,
+    572,
+    195,
+    90
+   ],
+   "center": [
+    1339,
+    617
+   ],
+   "used_count": 0,
+   "attempts": 20,
+   "success": 20,
+   "window": "性能靶",
+   "type": "Pane",
+   "class": "WindowsForms10.Button.app.0.49e08d_r3_ad1",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "近处丙",
+     "window": "性能靶",
+     "type": "Pane",
+     "class": "WindowsForms10.Button.app.0.49e08d_r3_ad1",
+     "source": "目标.py",
+     "at": "2026-12-01T23:37:09+08:00"
+    }
+   ],
+   "use": 20,
+   "hit": 20,
+   "miss_streak": 0,
+   "last_hit": "2026-12-01T23:51:35+08:00",
+   "last_note": "click(1339,617)|点中了：焦点落到的正是落点上的那个控件（画面与控件身份不变也算，如列表项/按钮）"
+  },
+  {
+   "template": null,
+   "tag": "查找",
+   "status": "candidate",
+   "name": "取消",
+   "ui_text": "取消",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-12-02T00:00:11+08:00",
+   "named_at": "2026-12-02T00:00:11+08:00",
+   "box": [
+    669,
+    1200,
+    138,
+    42
+   ],
+   "center": [
+    738,
+    1221
+   ],
+   "used_count": 0,
+   "attempts": 6,
+   "success": 1,
+   "window": "嘉立创EDA(专业版) - V3.2.186",
+   "type": "Button",
+   "class": "Button",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "取消",
+     "window": "查找",
+     "type": "Button",
+     "class": "Button",
+     "source": "目标.py",
+     "at": "2026-12-11T18:38:09+08:00"
+    }
+   ],
+   "use": 6,
+   "miss": 5,
+   "miss_streak": 4,
+   "last_note": "click(735,1213)|点了，画面/控件身份/焦点都没变（effect=none）。画布/背景点击本来就",
+   "last_verified": "2026-12-11T18:38:09+08:00",
+   "hit": 1,
+   "last_hit": "2026-12-11T01:57:04+08:00",
+   "last_miss": "2026-12-11T19:04:03+08:00",
+   "demoted_at": "2026-12-11T19:02:12+08:00",
+   "demote_why": "连续失败 2 次（t29，降权不删）"
+  },
+  {
+   "template": null,
+   "tag": "DSH",
+   "status": "candidate",
+   "name": "最大化",
+   "ui_text": "最大化",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-12-02T00:00:32+08:00",
+   "named_at": "2026-12-02T00:00:32+08:00",
+   "box": [
+    790,
+    858,
+    70,
+    44
+   ],
+   "center": [
+    825,
+    880
+   ],
+   "used_count": 0,
+   "attempts": 5,
+   "success": 5,
+   "window": "无标题 - 记事本",
+   "type": "Button",
+   "class": "",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "最大化",
+     "window": "DSH",
+     "type": "Button",
+     "class": "",
+     "source": "目标.py",
+     "at": "2026-12-02T01:05:35+08:00"
+    }
+   ],
+   "use": 5,
+   "hit": 5,
+   "miss_streak": 0,
+   "last_hit": "2026-12-02T01:05:40+08:00",
+   "last_note": "click(825,880)|点中了输入框（输入框不随点击改变画面），焦点已落在可输入控件内，落点也在它的矩形",
+   "last_verified": "2026-12-02T01:05:35+08:00"
+  },
+  {
+   "template": null,
+   "tag": "DSH",
+   "status": "candidate",
+   "name": "还原",
+   "ui_text": "还原",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-12-02T00:00:49+08:00",
+   "named_at": "2026-12-02T00:00:49+08:00",
+   "box": [
+    2418,
+    0,
+    70,
+    33
+   ],
+   "center": [
+    2453,
+    16
+   ],
+   "used_count": 0,
+   "attempts": 2,
+   "success": 2,
+   "window": "*无标题 - 记事本",
+   "type": "Button",
+   "class": "",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "还原",
+     "window": "DSH",
+     "type": "Button",
+     "class": "",
+     "source": "目标.py",
+     "at": "2026-12-02T00:00:49+08:00"
+    }
+   ],
+   "use": 2,
+   "hit": 2,
+   "miss_streak": 0,
+   "last_hit": "2026-12-02T00:03:00+08:00",
+   "last_note": "click(2453,16)"
+  },
+  {
+   "template": null,
+   "tag": "查找",
+   "status": "candidate",
+   "name": "查找内容(N):",
+   "ui_text": "查找内容(N):",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-12-02T00:01:30+08:00",
+   "named_at": "2026-12-02T00:01:30+08:00",
+   "box": [
+    157,
+    1155,
+    116,
+    24
+   ],
+   "center": [
+    215,
+    1167
+   ],
+   "used_count": 0,
+   "attempts": 0,
+   "success": 0,
+   "window": "查找",
+   "type": "Pane",
+   "class": "Static",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "查找内容(N):",
+     "window": "查找",
+     "type": "Pane",
+     "class": "Static",
+     "source": "目标.py",
+     "at": "2026-12-02T00:01:30+08:00"
+    }
+   ]
+  },
+  {
+   "template": null,
+   "tag": "无标题 - 记事本",
+   "status": "candidate",
+   "name": "垂直滚动条",
+   "ui_text": "垂直滚动条",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-12-02T01:00:57+08:00",
+   "named_at": "2026-12-02T01:00:57+08:00",
+   "box": [
+    2534,
+    64,
+    26,
+    1244
+   ],
+   "center": [
+    2547,
+    686
+   ],
+   "used_count": 0,
+   "attempts": 0,
+   "success": 0,
+   "window": "无标题 - 记事本",
+   "type": "ScrollBar",
+   "class": "",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "垂直滚动条",
+     "window": "无标题 - 记事本",
+     "type": "ScrollBar",
+     "class": "",
+     "source": "目标.py",
+     "at": "2026-12-02T01:04:00+08:00"
+    }
+   ],
+   "last_verified": "2026-12-02T01:04:00+08:00"
+  },
+  {
+   "template": null,
+   "tag": "无标题 - 记事本",
+   "status": "candidate",
+   "name": "状态栏",
+   "ui_text": "状态栏",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-12-02T01:01:00+08:00",
+   "named_at": "2026-12-02T01:01:00+08:00",
+   "box": [
+    0,
+    1334,
+    2560,
+    34
+   ],
+   "center": [
+    1280,
+    1351
+   ],
+   "used_count": 0,
+   "attempts": 0,
+   "success": 0,
+   "window": "无标题 - 记事本",
+   "type": "StatusBar",
+   "class": "msctls_statusbar32",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "状态栏",
+     "window": "无标题 - 记事本",
+     "type": "StatusBar",
+     "class": "msctls_statusbar32",
+     "source": "目标.py",
+     "at": "2026-12-02T01:04:02+08:00"
+    }
+   ],
+   "last_verified": "2026-12-02T01:04:02+08:00"
+  },
+  {
+   "template": null,
+   "tag": "输入框按钮靶",
+   "status": "candidate",
+   "name": "干活",
+   "ui_text": "干活",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-12-02T01:05:22+08:00",
+   "named_at": "2026-12-02T01:05:22+08:00",
+   "box": [
+    492,
+    542,
+    180,
+    60
+   ],
+   "center": [
+    582,
+    572
+   ],
+   "used_count": 0,
+   "attempts": 1,
+   "success": 1,
+   "window": "输入框按钮靶",
+   "type": "Pane",
+   "class": "WindowsForms10.Button.app.0.1be23d4_r3_ad1",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "干活",
+     "window": "输入框按钮靶",
+     "type": "Pane",
+     "class": "WindowsForms10.Button.app.0.1be23d4_r3_ad1",
+     "source": "目标.py",
+     "at": "2026-12-02T01:05:22+08:00"
+    }
+   ],
+   "use": 1,
+   "hit": 1,
+   "miss_streak": 0,
+   "last_hit": "2026-12-02T01:05:26+08:00",
+   "last_note": "click(582,572)|点中了：焦点落到的正是落点上的那个控件（画面与控件身份不变也算，如列表项/按钮）"
+  },
+  {
+   "template": null,
+   "tag": "叠加靶",
+   "status": "candidate",
+   "name": "  点我  ",
+   "ui_text": "  点我  ",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-12-02T01:06:14+08:00",
+   "named_at": "2026-12-02T01:06:14+08:00",
+   "box": [
+    585,
+    515,
+    180,
+    60
+   ],
+   "center": [
+    675,
+    545
+   ],
+   "used_count": 0,
+   "attempts": 6,
+   "success": 3,
+   "window": "叠加靶",
+   "type": null,
+   "class": "WindowsForms10.Static.app.0.3cb064e_r3_ad1",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "  点我  ",
+     "window": "叠加靶",
+     "type": null,
+     "class": "WindowsForms10.Static.app.0.3cb064e_r3_ad1",
+     "source": "目标.py",
+     "at": "2026-12-02T01:06:14+08:00"
+    }
+   ],
+   "use": 6,
+   "hit": 3,
+   "miss_streak": 3,
+   "last_hit": "2026-12-02T01:06:47+08:00",
+   "last_note": "click(671,538)|0.65s 内画面和控件都没变，也没有慢响应：这个坐标可能落在空白处，或目标确实",
+   "miss": 3,
+   "last_miss": "2026-12-02T02:18:15+08:00",
+   "demoted_at": "2026-12-02T02:18:10+08:00",
+   "demote_why": "连续失败 2 次（t29，降权不删）"
+  },
+  {
+   "template": null,
+   "tag": "DSH",
+   "status": "candidate",
+   "name": "文件(F)",
+   "ui_text": "文件(F)",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-12-02T03:19:29+08:00",
+   "named_at": "2026-12-02T03:19:29+08:00",
+   "box": [
+    52,
+    902,
+    80,
+    29
+   ],
+   "center": [
+    92,
+    916
+   ],
+   "used_count": 0,
+   "attempts": 3,
+   "success": 3,
+   "window": "*无标题 - 记事本",
+   "type": "MenuItem",
+   "class": "",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "文件(F)",
+     "window": "DSH",
+     "type": "MenuItem",
+     "class": "",
+     "source": "目标.py",
+     "at": "2026-12-02T03:40:45+08:00"
+    }
+   ],
+   "use": 3,
+   "hit": 3,
+   "miss_streak": 0,
+   "last_hit": "2026-12-02T03:40:46+08:00",
+   "last_note": "click(92,916)|点中了：焦点落到的正是落点上的那个控件（画面与控件身份不变也算，如列表项/按钮）",
+   "last_verified": "2026-12-02T03:40:45+08:00"
+  },
+  {
+   "template": null,
+   "tag": "DSH",
+   "status": "candidate",
+   "name": "帮助(H)",
+   "ui_text": "帮助(H)",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-12-02T03:19:49+08:00",
+   "named_at": "2026-12-02T03:19:49+08:00",
+   "box": [
+    379,
+    902,
+    84,
+    29
+   ],
+   "center": [
+    421,
+    916
+   ],
+   "used_count": 0,
+   "attempts": 0,
+   "success": 0,
+   "window": "无标题 - 记事本",
+   "type": "MenuItem",
+   "class": "",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "帮助(H)",
+     "window": "DSH",
+     "type": "MenuItem",
+     "class": "",
+     "source": "目标.py",
+     "at": "2026-12-02T03:19:49+08:00"
+    }
+   ]
+  },
+  {
+   "template": null,
+   "tag": "弹弓拆迁队 · SlingCrew AR - 用户配置 1 - Microsoft​ Edge",
+   "status": "candidate",
+   "name": "开始拆迁",
+   "ui_text": "开始拆迁",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-12-04T19:13:18+08:00",
+   "named_at": "2026-12-04T19:13:18+08:00",
+   "box": [
+    1936,
+    898,
+    361,
+    77
+   ],
+   "center": [
+    2116,
+    936
+   ],
+   "used_count": 0,
+   "attempts": 0,
+   "success": 0,
+   "window": "弹弓拆迁队 · SlingCrew AR - 用户配置 1 - Microsoft​ Edge",
+   "type": "Button",
+   "class": "big-btn primary",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "开始拆迁",
+     "window": "弹弓拆迁队 · SlingCrew AR - 用户配置 1 - Microsoft​ Edge",
+     "type": "Button",
+     "class": "big-btn primary",
+     "source": "目标.py",
+     "at": "2026-12-04T19:13:18+08:00"
+    }
+   ]
+  },
+  {
+   "template": null,
+   "tag": "DSH",
+   "status": "candidate",
+   "name": "关闭标签页",
+   "ui_text": "关闭标签页",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-12-05T09:29:53+08:00",
+   "named_at": "2026-12-05T09:29:53+08:00",
+   "box": [
+    1141,
+    419,
+    48,
+    36
+   ],
+   "center": [
+    1165,
+    437
+   ],
+   "used_count": 0,
+   "attempts": 0,
+   "success": 0,
+   "window": "spinebench_target.txt - Notepad",
+   "type": "Button",
+   "class": "Button",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "关闭标签页",
+     "window": "DSH",
+     "type": "Button",
+     "class": "Button",
+     "source": "目标.py",
+     "at": "2026-12-05T09:52:15+08:00"
+    }
+   ],
+   "last_verified": "2026-12-05T09:52:15+08:00"
+  },
+  {
+   "template": null,
+   "tag": "DSH",
+   "status": "candidate",
+   "name": "标题",
+   "ui_text": "标题",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-12-05T09:30:47+08:00",
+   "named_at": "2026-12-05T09:30:47+08:00",
+   "box": [
+    786,
+    461,
+    84,
+    48
+   ],
+   "center": [
+    828,
+    485
+   ],
+   "used_count": 0,
+   "attempts": 1,
+   "success": 0,
+   "window": "spinebench_target.txt - Notepad",
+   "type": "Button",
+   "class": "Microsoft.UI.Xaml.Controls.DropDownButton",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "标题",
+     "window": "DSH",
+     "type": "Button",
+     "class": "Microsoft.UI.Xaml.Controls.DropDownButton",
+     "source": "目标.py",
+     "at": "2026-12-05T09:51:45+08:00"
+    }
+   ],
+   "last_verified": "2026-12-05T09:51:45+08:00",
+   "use": 1,
+   "miss": 1,
+   "last_miss": "2026-12-05T09:44:36+08:00",
+   "miss_streak": 1,
+   "last_note": "click(828,485)|0.65s 内画面和控件都没变，也没有慢响应：这个坐标可能落在空白处，或目标确实"
+  },
+  {
+   "template": null,
+   "tag": "DSH",
+   "status": "candidate",
+   "name": "列表",
+   "ui_text": "列表",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-12-05T09:30:48+08:00",
+   "named_at": "2026-12-05T09:30:48+08:00",
+   "box": [
+    870,
+    461,
+    84,
+    48
+   ],
+   "center": [
+    912,
+    485
+   ],
+   "used_count": 0,
+   "attempts": 0,
+   "success": 0,
+   "window": "spinebench_target.txt - Notepad",
+   "type": "Button",
+   "class": "Microsoft.UI.Xaml.Controls.DropDownButton",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "列表",
+     "window": "DSH",
+     "type": "Button",
+     "class": "Microsoft.UI.Xaml.Controls.DropDownButton",
+     "source": "目标.py",
+     "at": "2026-12-05T09:30:48+08:00"
+    }
+   ]
+  },
+  {
+   "template": null,
+   "tag": "DSH",
+   "status": "candidate",
+   "name": "更多选项",
+   "ui_text": "更多选项",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-12-05T09:30:50+08:00",
+   "named_at": "2026-12-05T09:30:50+08:00",
+   "box": [
+    1146,
+    461,
+    48,
+    48
+   ],
+   "center": [
+    1170,
+    485
+   ],
+   "used_count": 0,
+   "attempts": 0,
+   "success": 0,
+   "window": "spinebench_target.txt - Notepad",
+   "type": "Button",
+   "class": "Button",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "更多选项",
+     "window": "DSH",
+     "type": "Button",
+     "class": "Button",
+     "source": "目标.py",
+     "at": "2026-12-05T09:30:50+08:00"
+    }
+   ]
+  },
+  {
+   "template": null,
+   "tag": "Notepad",
+   "status": "candidate",
+   "name": "重新打开文件",
+   "ui_text": "重新打开文件",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-12-05T10:15:13+08:00",
+   "named_at": "2026-12-05T10:15:13+08:00",
+   "box": [
+    892,
+    568,
+    235,
+    48
+   ],
+   "center": [
+    1009,
+    592
+   ],
+   "used_count": 0,
+   "attempts": 1,
+   "success": 1,
+   "window": "*calib2.txt - Notepad",
+   "type": "Button",
+   "class": "Button",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "重新打开文件",
+     "window": "Notepad",
+     "type": "Button",
+     "class": "Button",
+     "source": "目标.py",
+     "at": "2026-12-05T10:15:13+08:00"
+    }
+   ],
+   "use": 1,
+   "hit": 1,
+   "miss_streak": 0,
+   "last_hit": "2026-12-05T10:15:14+08:00",
+   "last_note": "click(1009,592)|点中了：画面有变化（pixel_changed=True，ident_chang"
+  },
+  {
+   "template": null,
+   "tag": "Notepad",
+   "status": "candidate",
+   "name": "无标题",
+   "ui_text": "无标题",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-12-05T10:15:50+08:00",
+   "named_at": "2026-12-05T10:15:50+08:00",
+   "box": [
+    265,
+    197,
+    54,
+    23
+   ],
+   "center": [
+    292,
+    208
+   ],
+   "used_count": 0,
+   "attempts": 1,
+   "success": 0,
+   "window": "*calib2.txt - Notepad",
+   "type": "Text",
+   "class": "TextBlock",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "无标题",
+     "window": "Notepad",
+     "type": "Text",
+     "class": "TextBlock",
+     "source": "目标.py",
+     "at": "2026-12-05T10:15:50+08:00"
+    }
+   ],
+   "use": 1,
+   "miss": 1,
+   "last_miss": "2026-12-05T10:15:52+08:00",
+   "miss_streak": 1,
+   "last_note": "click(292,208)|点后 0.2s 画面没变、0.65s 才变（慢响应/动画）：可能点中了，只是回读"
+  },
+  {
+   "template": null,
+   "tag": "同花顺(9.60.90) - 自选股",
+   "status": "candidate",
+   "name": "交易",
+   "ui_text": "交易",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-12-07T16:57:14+08:00",
+   "named_at": "2026-12-07T16:57:14+08:00",
+   "box": [
+    168,
+    0,
+    42,
+    19
+   ],
+   "center": [
+    189,
+    9
+   ],
+   "used_count": 0,
+   "attempts": 1,
+   "success": 0,
+   "window": "同花顺(9.60.90) - 自选股",
+   "type": "MenuItem",
+   "class": "",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "交易",
+     "window": "同花顺(9.60.90) - 自选股",
+     "type": "MenuItem",
+     "class": "",
+     "source": "目标.py",
+     "at": "2026-12-07T16:57:14+08:00"
+    }
+   ],
+   "use": 1,
+   "miss": 1,
+   "last_miss": "2026-12-07T16:57:32+08:00",
+   "miss_streak": 1,
+   "last_note": "click(189,9)|点了，画面/控件身份/焦点都没变（effect=none）。画布/背景点击本来就"
+  },
+  {
+   "template": null,
+   "tag": "打开",
+   "status": "candidate",
+   "name": "文件名(&N):",
+   "ui_text": "文件名(&N):",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-12-09T00:07:07+08:00",
+   "named_at": "2026-12-09T00:07:07+08:00",
+   "box": [
+    291,
+    1255,
+    85,
+    24
+   ],
+   "center": [
+    333,
+    1267
+   ],
+   "used_count": 0,
+   "attempts": 0,
+   "success": 0,
+   "window": "打开",
+   "type": null,
+   "class": "Static",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "文件名(&N):",
+     "window": "打开",
+     "type": null,
+     "class": "Static",
+     "source": "目标.py",
+     "at": "2026-12-11T02:06:55+08:00"
+    }
+   ],
+   "last_verified": "2026-12-11T02:06:55+08:00"
+  },
+  {
+   "template": null,
+   "tag": "创作中心 - 哔哩哔哩弹幕视频网 - ( ゜- ゜)つロ 乾杯~ - 用户配置 1 - Microsoft​ Edge",
+   "status": "active",
+   "name": "上传视频",
+   "ui_text": "上传视频",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-12-10T23:10:59+08:00",
+   "named_at": "2026-12-10T23:10:59+08:00",
+   "box": [
+    1357,
+    1289,
+    94,
+    31
+   ],
+   "center": [
+    1404,
+    1304
+   ],
+   "used_count": 0,
+   "attempts": 1,
+   "success": 0,
+   "window": "创作中心 - 哔哩哔哩弹幕视频网 - ( ゜- ゜)つロ 乾杯~ - 用户配置 1 - Microsoft​ Edge",
+   "type": "Text",
+   "class": "",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "上传视频",
+     "window": "创作中心 - 哔哩哔哩弹幕视频网 - ( ゜- ゜)つロ 乾杯~ - 用户配置 1 - Microsoft​ Edge",
+     "type": "Text",
+     "class": "",
+     "source": "目标.py",
+     "at": "2026-12-10T23:10:59+08:00"
+    }
+   ],
+   "use": 1,
+   "miss": 1,
+   "last_miss": "2026-12-10T23:11:06+08:00",
+   "miss_streak": 1,
+   "last_note": "click(1404,1304)|点了，画面/控件身份/焦点都没变（effect=none）。画布/背景点击本来就"
+  },
+  {
+   "template": null,
+   "tag": "创作中心 - 哔哩哔哩弹幕视频网 - ( ゜- ゜)つロ 乾杯~ - 用户配置 1 - Microsoft​ Edge",
+   "status": "active",
+   "name": "投稿",
+   "ui_text": "投稿",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-12-10T23:21:05+08:00",
+   "named_at": "2026-12-10T23:21:05+08:00",
+   "box": [
+    148,
+    505,
+    53,
+    36
+   ],
+   "center": [
+    174,
+    523
+   ],
+   "used_count": 0,
+   "attempts": 0,
+   "success": 0,
+   "window": "创作中心 - 哔哩哔哩弹幕视频网 - ( ゜- ゜)つロ 乾杯~ - 用户配置 1 - Microsoft​ Edge",
+   "type": "Text",
+   "class": "",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "投稿",
+     "window": "创作中心 - 哔哩哔哩弹幕视频网 - ( ゜- ゜)つロ 乾杯~ - 用户配置 1 - Microsoft​ Edge",
+     "type": "Text",
+     "class": "",
+     "source": "目标.py",
+     "at": "2026-12-10T23:21:05+08:00"
+    }
+   ]
+  },
+  {
+   "template": null,
+   "tag": "创作中心 - 哔哩哔哩弹幕视频网 - ( ゜- ゜)つロ 乾杯~ - 用户配置 1 - Microsoft​ Edge",
+   "status": "candidate",
+   "name": "立即投稿",
+   "ui_text": "立即投稿",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-12-10T23:21:07+08:00",
+   "named_at": "2026-12-10T23:21:07+08:00",
+   "box": [
+    1027,
+    1494,
+    94,
+    31
+   ],
+   "center": [
+    1074,
+    1509
+   ],
+   "used_count": 0,
+   "attempts": 5,
+   "success": 0,
+   "window": "创作中心 - 哔哩哔哩弹幕视频网 - ( ゜- ゜)つロ 乾杯~ - 用户配置 1 - Microsoft​ Edge",
+   "type": "Text",
+   "class": "",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "立即投稿",
+     "window": "创作中心 - 哔哩哔哩弹幕视频网 - ( ゜- ゜)つロ 乾杯~ - 用户配置 1 - Microsoft​ Edge",
+     "type": "Text",
+     "class": "",
+     "source": "目标.py",
+     "at": "2026-12-11T02:08:33+08:00"
+    }
+   ],
+   "last_verified": "2026-12-11T02:08:33+08:00",
+   "use": 5,
+   "miss": 5,
+   "last_miss": "2026-12-11T02:08:35+08:00",
+   "miss_streak": 5,
+   "last_note": "click(1115,1275)|点中了：画面有变化（pixel_changed=True，ident_chang",
+   "demoted_at": "2026-12-10T23:22:32+08:00",
+   "demote_why": "连续失败 2 次（t29，降权不删）"
+  },
+  {
+   "template": null,
+   "tag": "创作中心 - 哔哩哔哩弹幕视频网 - ( ゜- ゜)つロ 乾杯~ - 用户配置 1 - Microsoft​ Edge",
+   "status": "candidate",
+   "name": "完成",
+   "ui_text": "完成",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-12-11T01:58:33+08:00",
+   "named_at": "2026-12-11T01:58:33+08:00",
+   "box": [
+    2153,
+    1481,
+    47,
+    31
+   ],
+   "center": [
+    2176,
+    1496
+   ],
+   "used_count": 0,
+   "attempts": 2,
+   "success": 0,
+   "window": "创作中心 - 哔哩哔哩弹幕视频网 - ( ゜- ゜)つロ 乾杯~ - 用户配置 1 - Microsoft​ Edge",
+   "type": "Text",
+   "class": "",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "完成",
+     "window": "创作中心 - 哔哩哔哩弹幕视频网 - ( ゜- ゜)つロ 乾杯~ - 用户配置 1 - Microsoft​ Edge",
+     "type": "Text",
+     "class": "",
+     "source": "目标.py",
+     "at": "2026-12-11T02:07:25+08:00"
+    }
+   ],
+   "last_verified": "2026-12-11T02:07:25+08:00",
+   "use": 2,
+   "miss": 2,
+   "last_miss": "2026-12-11T02:07:27+08:00",
+   "miss_streak": 2,
+   "last_note": "click(2176,1248)|点中了：画面有变化（pixel_changed=True，ident_chang",
+   "demoted_at": "2026-12-11T02:07:27+08:00",
+   "demote_why": "连续失败 2 次（t29，降权不删）"
+  },
+  {
+   "template": null,
+   "tag": "创作中心 - 哔哩哔哩弹幕视频网 - ( ゜- ゜)つロ 乾杯~ - 用户配置 1 - Microsoft​ Edge",
+   "status": "active",
+   "name": "添加封面",
+   "ui_text": "添加封面",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-12-11T02:05:33+08:00",
+   "named_at": "2026-12-11T02:05:33+08:00",
+   "box": [
+    884,
+    1045,
+    80,
+    27
+   ],
+   "center": [
+    924,
+    1058
+   ],
+   "used_count": 0,
+   "attempts": 1,
+   "success": 1,
+   "window": "创作中心 - 哔哩哔哩弹幕视频网 - ( ゜- ゜)つロ 乾杯~ - 用户配置 1 - Microsoft​ Edge",
+   "type": "Text",
+   "class": "",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "添加封面",
+     "window": "创作中心 - 哔哩哔哩弹幕视频网 - ( ゜- ゜)つロ 乾杯~ - 用户配置 1 - Microsoft​ Edge",
+     "type": "Text",
+     "class": "",
+     "source": "目标.py",
+     "at": "2026-12-11T02:05:33+08:00"
+    }
+   ],
+   "use": 1,
+   "hit": 1,
+   "miss_streak": 0,
+   "last_hit": "2026-12-11T02:05:39+08:00",
+   "last_note": "click(924,1058)|点中了：画面有变化（pixel_changed=True，ident_chang"
+  },
+  {
+   "template": null,
+   "tag": "创作中心 - 哔哩哔哩弹幕视频网 - ( ゜- ゜)つロ 乾杯~ - 用户配置 1 - Microsoft​ Edge",
+   "status": "active",
+   "name": "查看进度",
+   "ui_text": "查看进度",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-12-11T02:08:54+08:00",
+   "named_at": "2026-12-11T02:08:54+08:00",
+   "box": [
+    1206,
+    1041,
+    232,
+    62
+   ],
+   "center": [
+    1322,
+    1072
+   ],
+   "used_count": 0,
+   "attempts": 1,
+   "success": 1,
+   "window": "创作中心 - 哔哩哔哩弹幕视频网 - ( ゜- ゜)つロ 乾杯~ - 用户配置 1 - Microsoft​ Edge",
+   "type": "Button",
+   "class": "bcc-button bcc-button--default max-large",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "查看进度",
+     "window": "创作中心 - 哔哩哔哩弹幕视频网 - ( ゜- ゜)つロ 乾杯~ - 用户配置 1 - Microsoft​ Edge",
+     "type": "Button",
+     "class": "bcc-button bcc-button--default max-large",
+     "source": "目标.py",
+     "at": "2026-12-11T02:08:54+08:00"
+    }
+   ],
+   "use": 1,
+   "hit": 1,
+   "miss_streak": 0,
+   "last_hit": "2026-12-11T02:08:55+08:00",
+   "last_note": "click(1322,1072)|点中了：焦点落到的正是落点上的那个控件（画面与控件身份不变也算，如列表项/按钮）"
+  },
+  {
+   "template": null,
+   "tag": "测试spine技能 - 豆包",
+   "status": "active",
+   "name": "豆包",
+   "ui_text": "豆包",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-12-11T18:24:32+08:00",
+   "named_at": "2026-12-11T18:24:32+08:00",
+   "box": [
+    731,
+    98,
+    1786,
+    1198
+   ],
+   "center": [
+    1624,
+    697
+   ],
+   "used_count": 0,
+   "attempts": 0,
+   "success": 0,
+   "window": "测试spine技能 - 豆包",
+   "type": "Pane",
+   "class": "RootView",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "豆包",
+     "window": "测试spine技能 - 豆包",
+     "type": "Pane",
+     "class": "RootView",
+     "source": "目标.py",
+     "at": "2026-12-11T18:26:41+08:00"
+    }
+   ],
+   "last_verified": "2026-12-11T18:26:41+08:00"
+  },
+  {
+   "template": null,
+   "tag": "查找",
+   "status": "active",
+   "name": "确认",
+   "ui_text": "确认",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-12-11T18:52:28+08:00",
+   "named_at": "2026-12-11T18:52:28+08:00",
+   "box": [
+    1436,
+    847,
+    145,
+    43
+   ],
+   "center": [
+    1508,
+    868
+   ],
+   "used_count": 0,
+   "attempts": 1,
+   "success": 1,
+   "window": "嘉立创EDA(专业版) - V3.2.186",
+   "type": "Button",
+   "class": "lc_btn_hCDak undefined lc_btn__type_primary_sIPu0",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "确认",
+     "window": "查找",
+     "type": "Button",
+     "class": "lc_btn_hCDak undefined lc_btn__type_primary_sIPu0",
+     "source": "目标.py",
+     "at": "2026-12-11T18:52:28+08:00"
+    }
+   ],
+   "use": 1,
+   "hit": 1,
+   "miss_streak": 0,
+   "last_hit": "2026-12-11T18:52:38+08:00",
+   "last_note": "click(1508,868)|点中了：焦点落到的正是落点上的那个控件（画面与控件身份不变也算，如列表项/按钮）"
+  },
+  {
+   "template": null,
+   "tag": "查找",
+   "status": "active",
+   "name": "Schematic1",
+   "ui_text": "Schematic1",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-12-11T18:52:50+08:00",
+   "named_at": "2026-12-11T18:52:50+08:00",
+   "box": [
+    39,
+    272,
+    338,
+    37
+   ],
+   "center": [
+    208,
+    290
+   ],
+   "used_count": 0,
+   "attempts": 7,
+   "success": 3,
+   "window": "嘉立创EDA(专业版) - V3.2.186",
+   "type": "ListItem",
+   "class": "",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "Schematic1",
+     "window": "查找",
+     "type": "ListItem",
+     "class": "",
+     "source": "目标.py",
+     "at": "2026-12-11T18:52:50+08:00"
+    }
+   ],
+   "use": 7,
+   "hit": 3,
+   "miss_streak": 0,
+   "last_hit": "2026-12-12T06:25:34+08:00",
+   "last_note": "click(192,291)|点中了：画面有变化（pixel_changed=True，ident_chang",
+   "miss": 4,
+   "demoted_at": "2026-12-11T18:54:00+08:00",
+   "demote_why": "连续失败 2 次（t29，降权不删）"
+  },
+  {
+   "template": null,
+   "tag": "查找",
+   "status": "active",
+   "name": "放置",
+   "ui_text": "放置",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-12-11T18:56:26+08:00",
+   "named_at": "2026-12-11T18:56:26+08:00",
+   "box": [
+    511,
+    12,
+    43,
+    24
+   ],
+   "center": [
+    532,
+    24
+   ],
+   "used_count": 0,
+   "attempts": 18,
+   "success": 12,
+   "window": "嘉立创EDA(专业版) - V3.2.186",
+   "type": "Text",
+   "class": "",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "放置",
+     "window": "查找",
+     "type": "Text",
+     "class": "",
+     "source": "目标.py",
+     "at": "2026-12-11T18:56:26+08:00"
+    }
+   ],
+   "use": 18,
+   "hit": 12,
+   "miss_streak": 0,
+   "last_hit": "2026-12-12T07:03:12+08:00",
+   "last_note": "click(549,25)|点中了：画面有变化（pixel_changed=True，ident_chang",
+   "miss": 6,
+   "demoted_at": "2026-12-12T04:50:48+08:00",
+   "demote_why": "连续失败 2 次（t29，降权不删）"
+  },
+  {
+   "template": null,
+   "tag": "查找",
+   "status": "active",
+   "name": "元件",
+   "ui_text": "元件",
+   "kind_source": "uia",
+   "from": "目标.py",
+   "learned_at": "2026-12-11T18:57:45+08:00",
+   "named_at": "2026-12-11T18:57:45+08:00",
+   "box": [
+    234,
+    102,
+    37,
+    25
+   ],
+   "center": [
+    252,
+    114
+   ],
+   "used_count": 0,
+   "attempts": 1,
+   "success": 0,
+   "window": "嘉立创EDA(专业版) - V3.2.186",
+   "type": "Text",
+   "class": "",
+   "targets": [
+    {
+     "by": "uia",
+     "name": "元件",
+     "window": "查找",
+     "type": "Text",
+     "class": "",
+     "source": "目标.py",
+     "at": "2026-12-11T18:57:45+08:00"
+    }
+   ],
+   "use": 1,
+   "miss": 1,
+   "last_miss": "2026-12-12T04:34:54+08:00",
+   "miss_streak": 1,
+   "last_note": "click(264,126)|画面没变、该坐标上的控件也没变：这个坐标可能落在空白处，或目标没响应（窗口整幅与"
+  }
+ ]
+}

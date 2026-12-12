@@ -1,0 +1,445 @@
+# -*- coding: utf-8 -*-
+"""一键回归：跑 `工具/界面反射` 下所有 `_测试_*_2026*.py`，逐条解析 JSON 尾行，出表格。
+判据：每条 exit 0 且自报「全过」才算过——结构化结果按自报形状分派，认三种形状：
+{"pass":true…}（布尔型：pass===true 且 rc==0 才算过）、{"pass":N,"total":M}（pass==total 且 >0）、
+{"pass":N,"fail":M,"fails":[…]}（M==0 且 N>0，fails 非空按红）；三种都不是就只能读文本，
+读不出计数一律 FAIL（不认识不当绿）；环境依赖的（需要测试 Edge 的）找不到窗口时标 SKIP，不算失败。
+用法：python 回归.py [--verbose] [--ci] [--list] [--only <正则>]
+  --ci   stdout 只输出一个机器可读 JSON（ok/total/passed/failed/skipped/duration_ms/cases），
+         有 failed 时退出码非 0；不打印表格与明细，便于下游节点直接消费。
+  --list 只列出会跑的用例文件名（每行一个，stdout 无别的内容），不跑任何用例，退出码 0。
+         与 `--ci` 同给时 `--list` 优先：只列名字、不跑、不输出 JSON。`--only` 0 匹配时
+         一律 rc=2（`--list` 下同样，stdout 打 `no case matched`）。
+  --only <正则>（可写作 --only=<正则>）
+         按**用例文件名**筛（忽略大小写，逗号或 `|` 分隔多个 = 或），在拉起子进程之前筛，
+         不在跑完之后过滤；只筛用例时不跑末行的「_验文档」对账，故 --ci 的 total 等于筛选条数。
+         「_验文档（flag/证据/版本对账）」也可被点名：正则命中 `_验文档` 时只跑这一行对账
+         （它不在 `_测试_*2026*.py` 里，所以此时 files 为空属正常）。
+         用例与对账都没匹配到、打印 `no case matched` 并退出码 2。
+"""
+import os, re, subprocess, sys, json, glob, time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SKIP_HINTS = ("找不到窗口", "没有标题包含", "测试页", "远端变化")
+# 2026-12-08（fix-7）：末行文档对账在表格/--ci 里的名字；--only 也可点名它。
+DOC_ROW_NAME = "_验文档（flag/证据/版本对账）"
+
+# 2026-12-05 fix-6（节点 4182 m3，复审 minor ③）：reason 里出现 `}`/`{`/截断 JSON 的不算失败文本。
+# 很多测试脚本末尾打的是缩进 JSON（或直接 dump 一个 dict），以前直取最后一行 → reason="}"。
+_NOISE = re.compile(r"^[\[\]{},;:]+\s*$")
+_KEYLIKE = re.compile(r'^"[^"]*"\s*:')
+_SCALAR = re.compile(r"^(-?\d+(\.\d+)?|true|false|null|None)\s*,?$", re.I)
+_SEVERE = re.compile(r"(Traceback|\w+Error|\w+Exception|失败|拒绝|超时|不一致|不是目标|缺|FAIL)")
+
+# 2026-12-05 fix-6（m3 补）：输出整段/单行是 JSON（缩进或紧凑）时，从字段本身取失败线索
+# （why/reason/err/state/pass…），不再把 `{…}` 片段或截断 JSON 当 reason。
+_INFORMATIVE = ("why", "reason", "err", "error", "fails", "missing", "state", "pass", "ok",
+                "hint", "next", "matched", "far_kind", "far_class", "class_at_probe", "probe",
+                "rows", "target", "alive", "hwnd")
+
+
+def why_from_json(j):
+    if not isinstance(j, dict):
+        return ""
+    bits = []
+    for k in _INFORMATIVE:
+        v = j.get(k)
+        if v in (None, [], {}, "", 0, False):
+            continue
+        bits.append("%s=%s" % (k, str(v)[:70]))
+        if len(bits) >= 3:
+            break
+    return ("输出是 JSON，取字段：" + "；".join(bits)) if bits else ""
+
+
+def why_tail(out, n=2):
+    """从输出里挑「读得懂的那几行」当 reason：丢掉纯结构行（{ } [ ] ,）、JSON 键行、
+    孤立标量行；整行是 JSON 的换成一两个字段摘要（不把 `{…}` 片段当文本）；
+    优先取带错误/失败字样的最后几行；一行都没剩就明说读不出，不冒充文本。"""
+    lines = [ln.rstrip() for ln in (out or "").splitlines()]
+    good = []
+    for ln in lines:
+        s = ln.strip()
+        if not s or _NOISE.match(s) or _KEYLIKE.match(s) or _SCALAR.match(s):
+            continue
+        if s.startswith("{") or s.startswith("["):
+            try:
+                jj = json.loads(s)
+            except Exception:
+                continue           # 截断的 JSON 片段：不当失败文本
+            summary = why_from_json(jj)
+            if summary:
+                good.append(summary)
+            continue
+        good.append(s)
+    if not good:
+        last = lines[-1].strip() if lines else ""
+        return ("输出只有结构字符，读不出失败文本（末行 %r）" % last[:40]) if last else ""
+    sev = [ln for ln in good if _SEVERE.search(ln)]
+    pick = (sev or good)[-n:]
+    return (" ｜ ".join(pick))[:200]
+
+
+def parse_json(out):
+    """从输出里取「脚本自报结论」的那一块 JSON（脚本可能先打一堆日志再打结果）。
+    2026-12-08（fix-7）：子进程的 stdout/stderr 是分开收的、run_one 里拼成一段，
+    脚本的 JSON 尾行后面可能还跟着 **stderr** 的告警（如 `_测试_log不打断` 里服务线程
+    打出的 `[log-degraded] …`）——旧写法把 lines[i:] 整体 loads，尾行后面有半个字就废，
+    于是「pass 9 / fail 0」被判成 FAIL。改成 raw_decode：从某一行起必须是**完整、能解析
+    完的 JSON 值**，它后面还有别的文本不影响；截断的 JSON 仍然解析不出来（不放过）。
+    2026-12-08（close-fix-c）：还要认「文档根」，别抓嵌套。缩进 JSON 的每个 case 也是一行
+    `{`，旧写法从末尾往前扫，第一个 `{` 行就是**最后那条 case**（`{"case":…,"pass":true}`）——
+    于是 `{"pass":6,"total":6}` 这个根被顶掉，计数没了就掉进文本分支，5 个原本绿的用例被判红。
+    现在先按「行首无缩进的 `{`」（= 文档根，多行缩进 JSON 与单行紧凑 JSON 都成立）从后往前找，
+    根里没有判据键再退到任意缩进（兼容旧行为），最后才认非计数的任意对象供 why_from_json 取线索。"""
+    lines = out.splitlines()
+    dec = json.JSONDecoder()
+    roots, nested, first_any = [], [], None
+    for i, ln in enumerate(lines):
+        if not ln.strip().startswith("{"):
+            continue
+        try:
+            obj, _end = dec.raw_decode("\n".join(lines[i:]).strip())
+        except Exception:
+            continue          # 截断的 JSON 片段：不当结论
+        if not isinstance(obj, dict):
+            continue
+        if ln.startswith("{"):
+            roots.append(obj)     # 行首无缩进：文档根
+        else:
+            nested.append(obj)
+        if first_any is None:
+            first_any = obj
+    for pool in (roots, nested):
+        # 从后往前：后打印的结论覆盖先前的；优先取「自报判据」的那一块（pass/total/fail）。
+        for obj in reversed(pool):
+            if "pass" in obj or "total" in obj:
+                return obj
+        if pool:
+            return pool[-1]
+    return first_any
+
+
+def _case_ran(j):
+    """这一档「有没有真的跑过 case」——只认 case 级计数，不认 total。
+
+    review-7 C2：SKIP 的唯一合法条件是「整档没有任何 case 被执行」。判据只认自报的 **case 级**
+    计数：`pass_n`（跑过并判绿的条数）+ `fail`/`fails`（跑过但判红的条数）。
+      · `{"pass_n":13,"fail_n":0,"skips":["机器在忙"],"skip_n":1}` → 跑了 13 条 → True（判 PASS）
+      · `{"pass_n":0,"fail_n":0,"skips":["机器在忙","无文档"],"skip_n":2}`  → 一条没跑 → False（判 SKIP）
+      · `{"pass":1,"total":1,"skip":"基准脚本：不给 --url/--inproc 就什么都不做"}` → 没有 case 计数，
+        无法证明跑过 → False（仍判 SKIP，不放宽成绿）
+    """
+    v = j.get("pass_n")
+    if not isinstance(v, int) or isinstance(v, bool):
+        return False
+    failn = 0
+    f = j.get("fail")
+    if isinstance(f, int) and not isinstance(f, bool):
+        failn = f
+    if isinstance(j.get("fails"), list):
+        failn = max(failn, len(j["fails"]))
+    return (v + failn) > 0
+
+
+def run_one(path):
+    try:
+        p = subprocess.run([sys.executable, path], cwd=HERE, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=600)
+    except subprocess.TimeoutExpired:
+        return "FAIL", None, None, "超时 600s", ""
+    out = (p.stdout or "") + (p.stderr or "")
+    j = parse_json(out)
+    # 2026-12-08（fix-7）：判据认脚本**自报的计数**，两种计数形状都算结构化结果：
+    #   ① {"pass":N,"total":M}                     —— 老形状
+    #   ② {"pass":N,"fail":M,"fails":[...]}        —— _测试_任务不变量 / _测试_log不打断 的形状
+    # 以前只认 ①，② 因为缺 total 键掉到文本正则 → 45 pass / 0 fail 也被判 FAIL。
+    # 认 ② 仍然守「不放过」：pass>0、fail==0、rc==0 三者同时成立才 PASS；fail=0 但 fails
+    # 列了条目（自报自相矛盾）按条目数判红；rc=3 + 非空 busy + fail=0 才是脚本自报的环境忙。
+    _pass = j.get("pass") if isinstance(j, dict) else None
+    _bool_shape = isinstance(_pass, bool)
+    _fail = j.get("fail") if isinstance(j, dict) else None
+    _fail_ok = isinstance(_fail, int) and not isinstance(_fail, bool)
+    # 2026-12-08（close-fix-c）：判据按**自报形状**分派，先认形状再判绿红。
+    #   ① 布尔型 {"pass": true}（可带 case/got/want…）—— 一条用例自报「我过了/没过」；
+    #   ② 计数型 {"pass":N,"total":M} / {"pass":N,"fail":M,"fails":[…]}；
+    #   两种都没有、只能读到文本 → 仍走下面的文本分支（不许放宽成「不认识就当绿」）。
+    if isinstance(j, dict) and "pass" in j and (_bool_shape or "total" in j or _fail_ok):
+        # 2026-12-05 fix-9（复审 m2）：「空跑」不是 PASS。基准脚本不给 --url/--inproc 时输出
+        # {"pass":1,"total":1,"skip":"基准脚本：不给 … 就什么都不做"} 且 rc=0，
+        # 以前被算成 1/1 PASS——表格里那一行通过数是假的。
+        # 跳过标记的三种写法见下（2026-12-12 review-4 C1：字符串 skip / 列表 skips / 计数 skip_n；
+        # bool 型 skip 仍然不算——那是开关，不是「这次没真跑」的理由）。
+        # 2026-12-05 fix-10（复审 m1）：还必须 rc==0——先打印 {"skip":…} 再崩溃退出的是 FAIL；
+        # 崩溃前吐个 skip 就记 SKIP 等于给假绿留门。
+        _sk = j.get("skip")
+        # 2026-12-12（review-4 C1，节点 f91ef855）：跳过意图有三种写法，以前只认**字符串型**
+        # skip。`测试_OCR定位.py` 这类脚本自报的是「计数型」——{"pass":true,"skips":[...],"skip_n":N}
+        # ——取不到字符串就掉进下面的布尔分支，SKIP 被记成 PASS（复审实测：perf 档为「机器在忙」
+        # 跳过时回归仍打 PASS，等于给假绿留门）。现在三条都认：
+        #   skip=字符串理由 / skips=[理由…] / skip_n=N（条数）。
+        # 仍然守 fix-10 的底线：只有 rc==0 才算跳过（先打印 skip 再崩溃的是 FAIL），
+        # 且自报了失败条目时不许被跳过意图盖掉（fail>0 或 fails 非空 → 不按 SKIP 处理）。
+        _sk_list = j.get("skips")
+        _sk_n = j.get("skip_n")
+        # 计数形状要用到的两个数（下面是字符串/布尔/计数三形状共用的判断，先算出来不重复解析）。
+        _count_shape = isinstance(_pass, int) and not isinstance(_pass, bool)
+        passed_n = int(_pass) if _count_shape else 0
+        try:
+            _total = int(j["total"]) if "total" in j else None
+        except Exception:
+            _total = None
+        _sk_why = ""
+        if isinstance(_sk, str) and _sk.strip():
+            _sk_why = _sk.strip()
+        elif isinstance(_sk_list, list) and [x for x in _sk_list if str(x).strip()]:
+            _sk_why = "；".join(str(x).strip() for x in _sk_list if str(x).strip())
+        elif isinstance(_sk_n, int) and not isinstance(_sk_n, bool) and _sk_n > 0:
+            _sk_why = "%d 条（只给了条数，没给理由）" % _sk_n
+        _sk_blocks = ((_fail_ok and _fail > 0)
+                      or (isinstance(j.get("fails"), list) and bool(j["fails"]))
+                      # 2026-12-12（review-4 C1）：布尔型自报 pass=false（这条用例/这档自报红了）
+                      # 也不许被跳过意图盖掉。以前这里只看 fail 整数键，`测试_OCR定位.py` 那种
+                      # {"pass": false, "skips": ["忙"]} 会被判成 SKIP —— 有红还记空跑的假绿。
+                      or (_bool_shape and _pass is False)
+                      # 计数型 {"pass":N,"total":M}：N<M 就是有红。
+                      or (_count_shape and _total is not None and passed_n < _total))
+        # review-7 C2（判定语义，指挥者裁定）：case 级 SKIP 只说明「这一档少跑了几条」，不许把同档
+        # 其它 case 的 PASS 一起吞掉。旧逻辑只要自报跳过就整档判 SKIP —— 复审实测：OCR 档
+        # 13 条 PASS + 1 条 SKIP（机器在忙）被记成 SKIP，等于把已经跑绿的档藏成「没跑」。
+        # 新口径（唯一规则，写在这里，别的分支不许再判 SKIP）：
+        #   ① 整档没有任何 case 被执行（自报了 case 计数 pass_n，且 pass_n + fail_n == 0）→ SKIP；
+        #   ② 有 case 跑了 → 按 case 结果累加判 PASS/FAIL，跳过理由并进 note（不压 PASS）；
+        #   ③ 自报失败（fail>0 / fails 非空 / pass=false）永远压过跳过意图 —— 由 _sk_blocks 挡；
+        #   ④ 没有 case 计数（老形状：{"pass":1,"total":1,"skip":"什么都不做"}，如基准脚本）→
+        #      无法证明有 case 跑过，仍判 SKIP（不放宽成绿）。
+        _sk_suffix = ("；另有跳过：%s" % _sk_why[:120]) if _sk_why else ""
+        if _sk_why and p.returncode == 0 and not _sk_blocks and not _case_ran(j):
+            return "SKIP", None, None, ("整档没有 case 被执行：" + _sk_why)[:200], out
+        if _bool_shape:
+            # 布尔型：pass === true 且 rc === 0 → 绿；pass !== true → 红（rc!=0 也红）。
+            # 2026-12-12（review-4 C1）：「pass 说 true、fails 里却列着条目」= 自报自相矛盾，
+            # 按条目判红（以前只看 pass 布尔值，这种尾巴会被判绿）。
+            _contra = ((isinstance(j.get("fails"), list) and bool(j["fails"]))
+                       or (_fail_ok and _fail > 0))
+            if _pass is True and p.returncode == 0 and not _contra:
+                return "PASS", None, None, ("自报 pass=true（布尔型）" + _sk_suffix)[:200], out
+            _why = why_from_json(j) or ("自报 pass=%r，rc=%d" % (_pass, p.returncode))
+            if _contra and _pass is True:
+                _why = ("自报 pass=true 但 fails/fail 里有失败条目；" + str(_why))[:200]
+            return "FAIL", None, None, (("自报 pass=true 但 rc=%d；" % p.returncode
+                                         if _pass is True and not _contra else "") + _why)[:200], out
+        passed = int(j["pass"])
+        fails = j.get("fails") or []
+        if "total" in j:
+            total = int(j["total"])
+        else:
+            failn = int(_fail)
+            # 自报自相矛盾：计数说 0 条失败，fails 里却列着条目 —— 按条目数判，不按计数判。
+            if failn == 0 and fails:
+                failn = len(fails)
+            total = passed + failn
+        # 计数型：fail>0 或 fails 非空 → 红；pass==0 且 total==0 → 红；rc!=0 → 红。
+        # （给了 total 但 fails 里还有条目 = 自报自相矛盾，同样按红，不放过去。）
+        status = "PASS" if (p.returncode == 0 and passed == total and total > 0
+                            and not fails) else "FAIL"
+        note = _sk_suffix.lstrip("；") if status == "PASS" else ""
+        if status == "FAIL":
+            if p.returncode == 3 and j.get("busy") and not fails:
+                # 脚本自己 exit 3 + busy 非空：环境忙（她正在用键鼠），不是缺陷。
+                return "SKIP", passed, total, ("脚本自报环境忙（busy %d 条）：%s"
+                                               % (len(j["busy"]), str(j["busy"][:2])))[:200], out
+            # 2026-12-05 fix-6（m3）：汇总 JSON 里已经有失败明细时，reason 不能只剩
+            # 「退出码非 0 / pass != total」——把那几条 case 的名字/原因抄进来。
+            names = []
+            for x in (fails or [])[:3]:
+                if isinstance(x, dict):
+                    names.append(str(x.get("case") or x.get("name") or x.get("why") or "")[:60])
+                else:
+                    names.append(str(x)[:60])
+            note = ("%d/%d 通过；失败：%s" % (passed, total, "；".join([y for y in names if y]))
+                    if names else "%d/%d 通过（汇总里没给失败明细）" % (passed, total))
+        return status, passed, total, note, out
+    # 文本型结果："4/4 PASS" 或 "失败 0 条"
+    m = re.search(r"(\d+)/(\d+)\s*PASS", out)
+    if m:
+        passed, total = int(m.group(1)), int(m.group(2))
+        return ("PASS" if (p.returncode == 0 and passed == total) else "FAIL"), passed, total, "", out
+    m2 = re.search(r"失败\s*(\d+)\s*条", out)
+    if m2 and p.returncode == 0:
+        return ("PASS" if int(m2.group(1)) == 0 else "FAIL"), None, None, "失败 %s 条" % m2.group(1), out
+    # unittest 风格
+    if "OK" in out and p.returncode == 0 and "FAILED" not in out:
+        return "PASS", None, None, "unittest OK", out
+    hint = next((h for h in SKIP_HINTS if h in out), None)
+    # 2026-12-05 fix-6（m3）：末行常常是缩进 JSON 的 `}` —— 换成 why_tail 挑真读得懂的文本；
+    # 整段只有 JSON 结构时再从 JSON 字段取线索。
+    tail = why_tail(out)
+    if (not tail) or tail.startswith("输出只有结构字符"):
+        tail = why_from_json(j) or (
+            "rc=%d；输出只有 JSON 结构、读不出 PASS/失败计数（顶层键：%s）"
+            % (p.returncode, ",".join(list(j)[:8]) if isinstance(j, dict) else "?"))
+    return ("SKIP" if (hint and p.returncode != 0) else "FAIL"), None, None, tail, out
+
+
+def parse_only(argv):
+    """从 argv 里取 --only 的值。返回 (正则串 or None, 错误 or None)。"""
+    raw = None
+    for i, a in enumerate(argv):
+        if a == "--only":
+            nxt = argv[i + 1] if i + 1 < len(argv) else None
+            if nxt is None or nxt.startswith("--"):
+                return None, "--only 后面要跟一个正则（如 --only \"任务|闸\"）"
+            raw = nxt
+        elif a.startswith("--only="):
+            raw = a.split("=", 1)[1]
+    return raw, None
+
+
+def compile_only(raw):
+    """把 --only 的原始串编成正则（逗号/`|` 分隔多个，忽略大小写）。返回 (rx or None, 错误 or None)。"""
+    if raw is None:
+        return None, None
+    parts = [p.strip() for p in raw.split(",") if p.strip()]
+    if not parts:
+        return None, "--only 给的是空正则"
+    try:
+        return re.compile("|".join("(?:%s)" % p for p in parts), re.I), None
+    except re.error as e:
+        return None, "--only 正则不合法：%s" % e
+
+
+def main():
+    ci = "--ci" in sys.argv
+    verbose = ("--verbose" in sys.argv) and not ci
+    want_list = "--list" in sys.argv
+    t0 = time.perf_counter()
+    raw_only, err = parse_only(sys.argv[1:])
+    if err:
+        sys.stderr.write(err + "\n")
+        return 2
+    rx, err = compile_only(raw_only)
+    if err:
+        sys.stderr.write(err + "\n")
+        return 2
+    all_files = sorted(glob.glob(os.path.join(HERE, "_测试_*2026*.py")))
+    # 2026-12-11（act-2 复审 m5 fix-2）：`测试_元素库原子写.py` 名字不带 `_测试_…2026`，一直没被
+    # 这个入口收进来（复审实测「全套跑完也没见过它」）。它是元素库写入口的验收件，必须常跑——
+    # 这里显式登记，不靠文件名约定。存在才加，避免别的机器上无此文件时 --list 多一行幽灵。
+    # 2026-12-11（review-2 m2，节点 ce08bb6d）：`测试_假红判据.py` 同样不带 2026 后缀，
+    # glob 收不到——守护测试进不了日常回归等于没写，一并登记。
+    # 2026-12-12（review-2，节点 f91ef855）：`测试_OCR定位.py` 也不带 2026 后缀，
+    # 而 spec 判据 1/3/4/5 全靠它跑真机——必须能被 `--only "OCR定位"` 点名。
+    for _name in ("测试_元素库原子写.py", "测试_假红判据.py", "测试_OCR定位.py"):
+        _extra = os.path.join(HERE, _name)
+        if os.path.exists(_extra) and _extra not in all_files:
+            all_files = sorted(all_files + [_extra])
+    # 2026-12-08（节点 d5894fb0）：筛选在拉起子进程之前做，不在跑完之后过滤。
+    files = [f for f in all_files if rx.search(os.path.basename(f))] if rx is not None else all_files
+    # 2026-12-08（fix-7）：末行对账 `_验文档_20261128.py` 不是 `_测试_*` 文件，但它是
+    # 一行独立结论，必须能单独点名跑/单独复验——`--only` 命中 "_验文档" 就只跑它。
+    doc = os.path.join(HERE, "_验文档_20261128.py")
+    doc_selected = bool(rx is not None and (rx.search("_验文档") or rx.search(DOC_ROW_NAME)))
+    # 2026-12-08（fix-2 m1）：--list 与 --only 同给且 0 匹配时也走 rc=2，别静默 0。
+    # fix-7：命中 "_验文档" 时 files 为空是正常的（它不在 _测试_* 里），不算 0 匹配。
+    if rx is not None and not files and not doc_selected:
+        print("no case matched")
+        sys.stderr.write("--only 没匹配到任何用例文件（共 %d 个）\n" % len(all_files))
+        return 2
+    if want_list:
+        for f in files:
+            print(os.path.basename(f))
+        return 0
+    rows, bad = [], 0
+    # 2026-12-06（fix-1）：只加读数——每例耗时，用于把总耗时变化归因到具体用例；判据不变。
+    ms_by_name = {}
+
+    def add_row(name, status, passed, total, note, out=""):
+        rows.append((name, status, passed, total, note))
+        if not ci and (verbose or status == "FAIL"):
+            print("----", name, status)
+            print(out[-1000:])
+
+    for f in files:
+        name = os.path.basename(f)
+        _t_one = time.perf_counter()
+        if "_测试_core" in name:
+            add_row(name, "SKIP", None, None, "基准脚本，不计回归")
+            ms_by_name[name] = 0
+            continue
+        if "_测试_网页换算" in name:
+            # 2026-11-28.54：这条要一个活着的 Edge 测试页（9333）与未最小化的窗口；
+            # 环境不备时跑它会 FAIL——改成 SKIP，需要时手动跑。
+            add_row(name, "SKIP", None, None, "需要活的 Edge 测试页，手动跑")
+            ms_by_name[name] = 0
+            continue
+        status, passed, total, note, out = run_one(f)
+        ms_by_name[name] = int(round((time.perf_counter() - _t_one) * 1000))
+        add_row(name, status, passed, total, note, out)
+        if status == "FAIL":
+            bad += 1
+    if os.path.exists(doc) and (rx is None or doc_selected):
+        _t_doc = time.perf_counter()
+        p = subprocess.run([sys.executable, doc], cwd=HERE, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=300)
+        j = parse_json((p.stdout or "") + (p.stderr or "")) or {}
+        okd = bool(j.get("ok"))
+        note = "refs %s / flags %s" % (j.get("report_refs"), j.get("flags_total"))
+        # 2026-12-08（fix-7）：FAIL 时 reason 要说清是哪一项对不上——以前只有两个计数，
+        # 看不出「文档写了代码里没有的 flag」还是「版本五处不齐」。
+        _miss = []
+        if j.get("flags_missing"):
+            _miss.append("文档写了但代码里没有的 flag：" + ",".join(j["flags_missing"][:8]))
+        if j.get("verbs_missing"):
+            _miss.append("文档写了但代码里没有的动词：" + ",".join(j["verbs_missing"][:8]))
+        if j.get("refs_missing"):
+            _miss.append("报告引用的证据文件不在盘：" + ",".join(j["refs_missing"][:5]))
+        _vers = [("file", j.get("version_file")), ("log", j.get("version_log_latest")),
+                 ("code", j.get("version_code")), ("agents", j.get("version_agents_md")),
+                 ("quickstart", j.get("version_quickstart"))]
+        if len({v for _, v in _vers}) > 1:
+            _miss.append("版本五处不齐：" + " / ".join("%s=%s" % kv for kv in _vers))
+        if _miss:
+            note = (note + "；" + "；".join(_miss))[:300]
+        rows.append((DOC_ROW_NAME, "PASS" if okd else "FAIL", None, None, note))
+        ms_by_name[DOC_ROW_NAME] = int(round((time.perf_counter() - _t_doc) * 1000))
+        if not okd:
+            bad += 1
+            if not ci:
+                print("---- 文档对账 FAIL")
+                print(((p.stdout or "") + (p.stderr or ""))[-800:])
+
+    npass = sum(1 for r in rows if r[1] == "PASS")
+    nskip = sum(1 for r in rows if r[1] == "SKIP")
+    duration_ms = int(round((time.perf_counter() - t0) * 1000))
+
+    if ci:
+        cases = []
+        for name, status, passed, total, note in rows:
+            item = {"name": name,
+                    "status": {"PASS": "passed", "FAIL": "failed", "SKIP": "skipped"}.get(status, "failed")}
+            if item["status"] == "failed":
+                item["reason"] = (note or "退出码非 0 / pass != total")[:200]
+            elif item["status"] == "skipped":
+                item["reason"] = (note or "环境依赖，跳过")[:200]
+            if passed is not None:
+                item["passed"], item["total"] = passed, total
+            item["ms"] = ms_by_name.get(name)
+            cases.append(item)
+        print(json.dumps({"ok": bad == 0, "total": len(rows), "passed": npass,
+                          "failed": bad, "skipped": nskip, "duration_ms": duration_ms,
+                          "cases": cases}, ensure_ascii=False))
+        return 0 if bad == 0 else 1
+
+    print("")
+    print("%-46s %-5s %s" % ("测试", "结果", "通过/总数"))
+    for name, status, passed, total, note in rows:
+        cnt = ("%s/%s" % (passed, total)) if passed is not None else (note or "")
+        print("%-46s %-5s %s" % (name[:46], status, cnt))
+    print("")
+    print("合计 %d 条：PASS %d / FAIL %d / SKIP %d" % (len(rows), npass, bad, nskip))
+    return 0 if bad == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,174 @@
+{
+ "updated": "2026-11-24T20:40+08:00",
+ "rules": [
+  {
+   "id": "no-stale-coords",
+   "when": {
+    "action": "click",
+    "no_target": true
+   },
+   "require": [
+    "先定位（模板/检测器）再点",
+    "或多截一张图确认前台"
+   ],
+   "why": "硬编码坐标点错窗口（2026-11-19 演示事故）"
+  },
+  {
+   "id": "popup-first-enter",
+   "when": {
+    "action": "click",
+    "new_window": true
+   },
+   "require": [
+    "未知对话框先按 {ENTER}（焦点默认在确定）"
+   ],
+   "why": "弹窗先按回车比找按钮快"
+  },
+  {
+   "id": "quit-via-profile",
+   "when": {
+    "action": "close"
+   },
+   "require": [
+    "按 软件档案.json 的 exit 字段关，别猜 ✕"
+   ],
+   "why": "剪映关窗后仍留 8 个进程"
+  },
+  {
+   "id": "gate-needs-readable",
+   "when": {
+    "action": "gate"
+   },
+   "require": [
+    "必须读到页面（missing 字段存在）才算通过",
+    "耗时 <300ms 先怀疑没读到"
+   ],
+   "why": "688ms 假通过"
+  },
+  {
+   "id": "edge-on-demand",
+   "when": {
+    "action": "run",
+    "interface_in": [
+     "B站",
+     "抖音"
+    ]
+   },
+   "require": [
+    "先 Edge-启动.ps1 确认 9222"
+   ],
+   "why": "浏览器没起时脚本会失败"
+  },
+  {
+   "id": "publish-never-auto",
+   "when": {
+    "action": "publish"
+   },
+   "require": [
+    "拒绝：对外发布只能人点"
+   ],
+   "block": true,
+   "why": "红线"
+  },
+  {
+   "id": "locate-before-type",
+   "when": {
+    "action": "type"
+   },
+   "require": [
+    "先点进输入框并确认焦点（点后看屏幕是否出现光标/占位变化）"
+   ],
+   "why": "打字没有坐标，焦点错了就打空"
+  },
+  {
+   "id": "verify-change-after-click",
+   "when": {
+    "action": "click"
+   },
+   "require": [
+    "点后比对哈希；容器类点击以焦点为准，不以画面变化为准"
+   ],
+   "why": "点输入框画面不变"
+  },
+  {
+   "id": "click-leaf-only",
+   "when": {
+    "action": "click"
+   },
+   "require": [
+    "按名字点网页时，只接受叶子元素（文字长度≈目标、面积<屏 1/4）",
+    "点后看 URL 变/新标签/内容变 三者任一"
+   ],
+   "why": "匹配到父容器会点不中（2026-11-19 投稿三次）"
+  },
+  {
+   "id": "restart-handle-confirm",
+   "when": {
+    "action": "restart"
+   },
+   "require": [
+    "DSH 重启：应用菜单 → 退出并重启 → **还会弹「现在重启 DSH NEXT?」必须再点「继续」**",
+    "菜单「应用」物理坐标约 (180,28)；确认框「继续」在 (1152,663)（用点图.py 按原图量）"
+   ],
+   "why": "2026-11-19 凌晨：只点第一下没重启，误判成“重启没生效”"
+  },
+  {
+   "id": "no-response-check-screen",
+   "when": {
+    "action": "click"
+   },
+   "require": [
+    "点了没反应：**先看整屏**（截图+看窗口列表），确认是弹窗挡住/窗口没在前台/坐标偏了，而不是等着或原地重试",
+    "同一坐标连点 2 次无效就停手，改为看屏 + 列窗口"
+   ],
+   "why": "2026-11-19 她原话「点了没反应看看整体界面」，别干等"
+  },
+  {
+   "id": "close-what-i-opened",
+   "when": {
+    "action": "close"
+   },
+   "require": [
+    "我自己拉起来的窗口/软件，用完**自己关**（钉钉发完、Edge 用完、剪映试完）",
+    "只关我开的那一份，不动她本来就开着的（对不上就留着问她）"
+   ],
+   "why": "2026-11-19 她原话「以后自己点开的就自己关上」"
+  },
+  {
+   "id": "no-secure-desktop-click",
+   "when": {
+    "action": "click",
+    "secured_desktop": true
+   },
+   "require": [
+    "立即停手、原地报人，禁止自动点（UIPI 挡 SendInput，坐标对也点不动）",
+    "禁止换坐标重试"
+   ],
+   "block": true,
+   "why": "2026-11-09 剪映首次联网触发 Windows 防火墙授权；2026-11-24 复核 查弹窗.py:167 与 突发阻挡.py phase=secured_desktop 一致"
+  },
+  {
+   "id": "grab-failed-not-failure",
+   "when": {
+    "action": "click",
+    "grab_failed": true
+   },
+   "require": [
+    "重试 1 次→降级主屏→phase=grab_failed 停手",
+    "成败记未知，不许记成「界面没变=点击失败」"
+   ],
+   "why": "2026-11-24 20:24:24 重负载下两条 OSError('screen grab failed')，会把成功动作误判为失败、污染统计"
+  },
+  {
+   "id": "bg-dialog-recorded",
+   "when": {
+    "action": "click",
+    "bg_dialog": true
+   },
+   "require": [
+    "不处置、不按键；记 phase=bg_dialog（标题+pid），弧继续"
+   ],
+   "why": "后台 #32770 会悄悄拿走焦点；不记录就查不到（2026-11-24 SAI2 两个「错误」框 pid 38460/40756）"
+  }
+ ]
+}

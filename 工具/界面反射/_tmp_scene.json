@@ -1,0 +1,3926 @@
+{
+ "ok": true,
+ "window": "询问游戏能力 — DeepSeek Harness",
+ "frame": {
+  "dpr": 1.5,
+  "vw": 1707,
+  "vh": 912,
+  "phys": [
+   2560,
+   1368
+  ],
+  "origin": [
+   0,
+   0
+  ],
+  "hwnd": 3212054
+ },
+ "blocks": [
+  {
+   "id": "root",
+   "label": "整个应用",
+   "use": "窗口内容区",
+   "rect": [
+    0,
+    0,
+    1707,
+    912
+   ],
+   "nInt": 0,
+   "depth": 0,
+   "parent": null,
+   "count": 3
+  },
+  {
+   "tag": "div",
+   "role": "",
+   "sem": "",
+   "cls": "KK6qrW_root",
+   "aria": "",
+   "txt": "询问游戏能力PTC 模式2 个后台任务进行中分享对话概览 · 任务轨迹上",
+   "rect": [
+    280,
+    40,
+    1427,
+    872
+   ],
+   "nInt": 10,
+   "pidx": 2,
+   "id": "b1",
+   "label": "区块",
+   "use": "10 个可点",
+   "parent": "root",
+   "depth": 1,
+   "count": 12
+  },
+  {
+   "tag": "div",
+   "role": "",
+   "sem": "",
+   "cls": "_6dqGca_panel",
+   "aria": "",
+   "txt": "空面板",
+   "rect": [
+    939,
+    40,
+    768,
+    872
+   ],
+   "nInt": 4,
+   "pidx": 2,
+   "id": "b2",
+   "label": "空面板",
+   "use": "4 个可点",
+   "parent": "root",
+   "depth": 1,
+   "count": 34
+  },
+  {
+   "tag": "div",
+   "role": "",
+   "sem": "",
+   "cls": "vcssFG_sidebarCol",
+   "aria": "",
+   "txt": "新会话Ctrl+N插件自动化任务上下文洞察图片处理Remotion更多工",
+   "rect": [
+    0,
+    40,
+    280,
+    872
+   ],
+   "nInt": 15,
+   "pidx": 2,
+   "id": "b3",
+   "label": "左侧栏",
+   "use": "15 个可点",
+   "parent": "root",
+   "depth": 1,
+   "count": 3
+  },
+  {
+   "tag": "div",
+   "role": "",
+   "sem": "",
+   "cls": "KK6qrW_composerStack",
+   "aria": "",
+   "txt": "发消息或创建任务, / 调用指令, @ 文件或对话完全权限ComfyUI",
+   "rect": [
+    280,
+    747,
+    1421,
+    165
+   ],
+   "nInt": 5,
+   "pidx": 16,
+   "id": "b4",
+   "label": "输入区",
+   "use": "5 个可点",
+   "parent": "b1",
+   "depth": 2,
+   "count": 7
+  },
+  {
+   "tag": "div",
+   "role": "",
+   "sem": "",
+   "cls": "QV5bUW_card",
+   "aria": "",
+   "txt": "发消息或创建任务, / 调用指令, @ 文件或对话完全权限ComfyUI",
+   "rect": [
+    349,
+    747,
+    1283,
+    120
+   ],
+   "nInt": 6,
+   "pidx": 33,
+   "id": "b5",
+   "label": "区块",
+   "use": "6 个可点",
+   "parent": "b4",
+   "depth": 3,
+   "count": 5
+  },
+  {
+   "tag": "div",
+   "role": "",
+   "sem": "",
+   "cls": "OgAdAW_scrollArea",
+   "aria": "",
+   "txt": "插件自动化任务上下文洞察图片处理Remotion更多工作区知鱼知乐进行中",
+   "rect": [
+    4,
+    194,
+    274,
+    532
+   ],
+   "nInt": 15,
+   "pidx": 5,
+   "id": "b6",
+   "label": "滚动区",
+   "use": "15 个可点",
+   "parent": "root",
+   "depth": 1,
+   "count": 0
+  },
+  {
+   "tag": "div",
+   "role": "",
+   "sem": "",
+   "cls": "i2sWXW_callRow",
+   "aria": "",
+   "txt": "代码加父链环检测并重跑编辑工具\\界面反射\\场景.py1KB编辑工具\\界面",
+   "rect": [
+    365,
+    486,
+    1251,
+    108
+   ],
+   "nInt": 4,
+   "pidx": 24,
+   "id": "b7",
+   "label": "区块",
+   "use": "4 个可点",
+   "parent": "b1",
+   "depth": 2,
+   "count": 2
+  },
+  {
+   "tag": "header",
+   "role": "",
+   "sem": "顶栏",
+   "cls": "KK6qrW_header",
+   "aria": "",
+   "txt": "询问游戏能力PTC 模式2 个后台任务进行中分享对话概览 · 任务轨迹上",
+   "rect": [
+    280,
+    40,
+    1427,
+    76
+   ],
+   "nInt": 11,
+   "pidx": 16,
+   "id": "b8",
+   "label": "顶栏",
+   "use": "11 个可点",
+   "parent": "b1",
+   "depth": 2,
+   "count": 11
+  },
+  {
+   "tag": "div",
+   "role": "",
+   "sem": "",
+   "cls": "OgAdAW_regionArea",
+   "aria": "",
+   "txt": "工作区知鱼知乐进行中询问游戏能力8分钟5 个自动化任务炒股专家自动看盘交",
+   "rect": [
+    8,
+    412,
+    264,
+    409
+   ],
+   "nInt": 14,
+   "pidx": 6,
+   "id": "b9",
+   "label": "工作区",
+   "use": "14 个可点",
+   "parent": "b6",
+   "depth": 2,
+   "count": 4
+  },
+  {
+   "tag": "div",
+   "role": "",
+   "sem": "",
+   "cls": "hba4ya_listArea",
+   "aria": "",
+   "txt": "知鱼知乐进行中询问游戏能力8分钟5 个自动化任务炒股专家自动看盘交易2小",
+   "rect": [
+    4,
+    448,
+    274,
+    373
+   ],
+   "nInt": 23,
+   "pidx": 9,
+   "id": "b10",
+   "label": "区块",
+   "use": "23 个可点",
+   "parent": "b9",
+   "depth": 3,
+   "count": 0
+  },
+  {
+   "tag": "div",
+   "role": "",
+   "sem": "",
+   "cls": "i2sWXW_callRow",
+   "aria": "",
+   "txt": "代码读 print_tree 源码搜索文件内容def print_tre",
+   "rect": [
+    365,
+    144,
+    1251,
+    80
+   ],
+   "nInt": 3,
+   "pidx": 24,
+   "id": "b11",
+   "label": "区块",
+   "use": "3 个可点",
+   "parent": "b1",
+   "depth": 2,
+   "count": 6
+  },
+  {
+   "tag": "div",
+   "role": "",
+   "sem": "",
+   "cls": "i2sWXW_callRow",
+   "aria": "",
+   "txt": "代码改 DFS 打印并重跑编辑工具\\界面反射\\场景.py3KB运行命令D",
+   "rect": [
+    365,
+    258,
+    1251,
+    80
+   ],
+   "nInt": 3,
+   "pidx": 24,
+   "id": "b12",
+   "label": "区块",
+   "use": "3 个可点",
+   "parent": "b1",
+   "depth": 2,
+   "count": 7
+  },
+  {
+   "tag": "div",
+   "role": "",
+   "sem": "",
+   "cls": "i2sWXW_callRow",
+   "aria": "",
+   "txt": "代码修根节点自环后重跑编辑工具\\界面反射\\场景.py1KB运行命令DFS",
+   "rect": [
+    365,
+    372,
+    1251,
+    80
+   ],
+   "nInt": 3,
+   "pidx": 24,
+   "id": "b13",
+   "label": "区块",
+   "use": "3 个可点",
+   "parent": "b1",
+   "depth": 2,
+   "count": 9
+  },
+  {
+   "tag": "div",
+   "role": "",
+   "sem": "",
+   "cls": "i2sWXW_subCalls",
+   "aria": "",
+   "txt": "编辑工具\\界面反射\\场景.py1KB编辑工具\\界面反射\\场景.py1KB",
+   "rect": [
+    387,
+    514,
+    1229,
+    80
+   ],
+   "nInt": 3,
+   "pidx": 30,
+   "id": "b14",
+   "label": "区块",
+   "use": "3 个可点",
+   "parent": "b7",
+   "depth": 3,
+   "count": 8
+  },
+  {
+   "tag": "div",
+   "role": "",
+   "sem": "",
+   "cls": "QV5bUW_row",
+   "aria": "",
+   "txt": "完全权限ComfyUI 未启动DeepSeek-V4.1-FlashHi",
+   "rect": [
+    349,
+    805,
+    1283,
+    62
+   ],
+   "nInt": 5,
+   "pidx": 34,
+   "id": "b15",
+   "label": "区块",
+   "use": "5 个可点",
+   "parent": "b5",
+   "depth": 4,
+   "count": 8
+  },
+  {
+   "tag": "nav",
+   "role": "",
+   "sem": "导航",
+   "cls": "OgAdAW_panelList",
+   "aria": "全局面板",
+   "txt": "插件自动化任务上下文洞察图片处理Remotion更多",
+   "rect": [
+    8,
+    202,
+    264,
+    200
+   ],
+   "nInt": 10,
+   "pidx": 6,
+   "id": "b16",
+   "label": "全局面板",
+   "use": "10 个可点",
+   "parent": "b6",
+   "depth": 2,
+   "count": 12
+  },
+  {
+   "tag": "div",
+   "role": "",
+   "sem": "",
+   "cls": "OgAdAW_footArea",
+   "aria": "",
+   "txt": "Remote插件市场GAGAxiangxue",
+   "rect": [
+    8,
+    726,
+    264,
+    180
+   ],
+   "nInt": 3,
+   "pidx": 4,
+   "id": "b17",
+   "label": "侧栏底部",
+   "use": "3 个可点",
+   "parent": "b3",
+   "depth": 2,
+   "count": 5
+  },
+  {
+   "tag": "div",
+   "role": "",
+   "sem": "",
+   "cls": "hba4ya_groupSection",
+   "aria": "",
+   "txt": "知鱼知乐进行中询问游戏能力8分钟5 个自动化任务炒股专家自动看盘交易2小",
+   "rect": [
+    8,
+    448,
+    264,
+    177
+   ],
+   "nInt": 20,
+   "pidx": 12,
+   "id": "b18",
+   "label": "分组",
+   "use": "20 个可点",
+   "parent": "b9",
+   "depth": 3,
+   "count": 9
+  },
+  {
+   "tag": "div",
+   "role": "",
+   "sem": "",
+   "cls": "KK6qrW_titleRow",
+   "aria": "",
+   "txt": "询问游戏能力PTC 模式2 个后台任务进行中分享",
+   "rect": [
+    300,
+    50,
+    1379,
+    31
+   ],
+   "nInt": 4,
+   "pidx": 17,
+   "id": "b19",
+   "label": "标题行",
+   "use": "4 个可点",
+   "parent": "b8",
+   "depth": 3,
+   "count": 10
+  },
+  {
+   "tag": "div",
+   "role": "",
+   "sem": "",
+   "cls": "hba4ya_groupSection",
+   "aria": "",
+   "txt": "插件工坊已完成图片处理插件开发3小时虚拟形象无法启动1天Structur",
+   "rect": [
+    8,
+    629,
+    264,
+    145
+   ],
+   "nInt": 16,
+   "pidx": 12,
+   "id": "b20",
+   "label": "分组",
+   "use": "16 个可点",
+   "parent": "b9",
+   "depth": 3,
+   "count": 9
+  }
+ ],
+ "items": [
+  {
+   "kind": "interactive",
+   "name": "新建会话",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    25,
+    71,
+    231,
+    24
+   ],
+   "screen": [
+    38,
+    106,
+    346,
+    36
+   ],
+   "func": "点击",
+   "region": "左侧栏",
+   "region_id": "b3"
+  },
+  {
+   "kind": "interactive",
+   "name": "收起侧边栏",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    12,
+    6,
+    28,
+    28
+   ],
+   "screen": [
+    18,
+    9,
+    42,
+    42
+   ],
+   "func": "点击",
+   "region": "整个应用",
+   "region_id": "root"
+  },
+  {
+   "kind": "interactive",
+   "name": "新建会话",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    12,
+    124,
+    256,
+    58
+   ],
+   "screen": [
+    18,
+    186,
+    384,
+    87
+   ],
+   "func": "点击",
+   "region": "左侧栏",
+   "region_id": "b3"
+  },
+  {
+   "kind": "text",
+   "name": "新会话",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    126,
+    142,
+    48,
+    22
+   ],
+   "screen": [
+    189,
+    213,
+    72,
+    33
+   ],
+   "func": "显示",
+   "region": "左侧栏",
+   "region_id": "b3"
+  },
+  {
+   "kind": "interactive",
+   "name": "插件",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    11,
+    202,
+    254,
+    32
+   ],
+   "screen": [
+    16,
+    303,
+    381,
+    48
+   ],
+   "func": "点击",
+   "region": "全局面板",
+   "region_id": "b16"
+  },
+  {
+   "kind": "text",
+   "name": "插件",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    42,
+    207,
+    28,
+    22
+   ],
+   "screen": [
+    63,
+    310,
+    42,
+    33
+   ],
+   "func": "显示",
+   "region": "全局面板",
+   "region_id": "b16"
+  },
+  {
+   "kind": "interactive",
+   "name": "自动化任务",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    11,
+    236,
+    254,
+    32
+   ],
+   "screen": [
+    16,
+    354,
+    381,
+    48
+   ],
+   "func": "点击",
+   "region": "全局面板",
+   "region_id": "b16"
+  },
+  {
+   "kind": "text",
+   "name": "自动化任务",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    42,
+    241,
+    70,
+    22
+   ],
+   "screen": [
+    63,
+    362,
+    105,
+    33
+   ],
+   "func": "显示",
+   "region": "全局面板",
+   "region_id": "b16"
+  },
+  {
+   "kind": "interactive",
+   "name": "上下文洞察",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    11,
+    270,
+    254,
+    32
+   ],
+   "screen": [
+    16,
+    405,
+    381,
+    48
+   ],
+   "func": "点击",
+   "region": "全局面板",
+   "region_id": "b16"
+  },
+  {
+   "kind": "text",
+   "name": "上下文洞察",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    42,
+    275,
+    70,
+    22
+   ],
+   "screen": [
+    63,
+    412,
+    105,
+    33
+   ],
+   "func": "显示",
+   "region": "全局面板",
+   "region_id": "b16"
+  },
+  {
+   "kind": "interactive",
+   "name": "图片处理",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    11,
+    304,
+    254,
+    32
+   ],
+   "screen": [
+    16,
+    456,
+    381,
+    48
+   ],
+   "func": "点击",
+   "region": "全局面板",
+   "region_id": "b16"
+  },
+  {
+   "kind": "text",
+   "name": "图片处理",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    42,
+    309,
+    56,
+    22
+   ],
+   "screen": [
+    63,
+    464,
+    84,
+    33
+   ],
+   "func": "显示",
+   "region": "全局面板",
+   "region_id": "b16"
+  },
+  {
+   "kind": "interactive",
+   "name": "Remotion",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    11,
+    338,
+    254,
+    32
+   ],
+   "screen": [
+    16,
+    507,
+    381,
+    48
+   ],
+   "func": "点击",
+   "region": "全局面板",
+   "region_id": "b16"
+  },
+  {
+   "kind": "text",
+   "name": "Remotion",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    42,
+    343,
+    60,
+    22
+   ],
+   "screen": [
+    63,
+    514,
+    90,
+    33
+   ],
+   "func": "显示",
+   "region": "全局面板",
+   "region_id": "b16"
+  },
+  {
+   "kind": "interactive",
+   "name": "更多",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    8,
+    372,
+    259,
+    32
+   ],
+   "screen": [
+    12,
+    558,
+    388,
+    48
+   ],
+   "func": "点击",
+   "region": "全局面板",
+   "region_id": "b16"
+  },
+  {
+   "kind": "text",
+   "name": "更多",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    42,
+    377,
+    28,
+    22
+   ],
+   "screen": [
+    63,
+    566,
+    42,
+    33
+   ],
+   "func": "显示",
+   "region": "全局面板",
+   "region_id": "b16"
+  },
+  {
+   "kind": "text",
+   "name": "工作区",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    19,
+    420,
+    46,
+    20
+   ],
+   "screen": [
+    28,
+    630,
+    69,
+    30
+   ],
+   "func": "显示",
+   "region": "工作区",
+   "region_id": "b9"
+  },
+  {
+   "kind": "interactive",
+   "name": "搜索会话",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    179,
+    416,
+    28,
+    28
+   ],
+   "screen": [
+    268,
+    624,
+    42,
+    42
+   ],
+   "func": "点击",
+   "region": "工作区",
+   "region_id": "b9"
+  },
+  {
+   "kind": "interactive",
+   "name": "视图选项",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    211,
+    416,
+    28,
+    28
+   ],
+   "screen": [
+    316,
+    624,
+    42,
+    42
+   ],
+   "func": "点击",
+   "region": "工作区",
+   "region_id": "b9"
+  },
+  {
+   "kind": "interactive",
+   "name": "添加工作区",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    243,
+    416,
+    28,
+    28
+   ],
+   "screen": [
+    364,
+    624,
+    42,
+    42
+   ],
+   "func": "点击",
+   "region": "工作区",
+   "region_id": "b9"
+  },
+  {
+   "kind": "text",
+   "name": "知鱼知乐",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    42,
+    459,
+    220,
+    20
+   ],
+   "screen": [
+    63,
+    688,
+    330,
+    30
+   ],
+   "func": "显示",
+   "region": "分组",
+   "region_id": "b18"
+  },
+  {
+   "kind": "text",
+   "name": "询问游戏能力",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    38,
+    497,
+    189,
+    20
+   ],
+   "screen": [
+    57,
+    746,
+    284,
+    30
+   ],
+   "func": "显示",
+   "region": "分组",
+   "region_id": "b18"
+  },
+  {
+   "kind": "text",
+   "name": "8分钟",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    233,
+    499,
+    33,
+    16
+   ],
+   "screen": [
+    350,
+    748,
+    50,
+    24
+   ],
+   "func": "显示",
+   "region": "分组",
+   "region_id": "b18"
+  },
+  {
+   "kind": "text",
+   "name": "炒股专家自动看盘交易",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    38,
+    531,
+    189,
+    20
+   ],
+   "screen": [
+    57,
+    796,
+    284,
+    30
+   ],
+   "func": "显示",
+   "region": "分组",
+   "region_id": "b18"
+  },
+  {
+   "kind": "text",
+   "name": "2小时",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    233,
+    533,
+    32,
+    16
+   ],
+   "screen": [
+    350,
+    800,
+    48,
+    24
+   ],
+   "func": "显示",
+   "region": "分组",
+   "region_id": "b18"
+  },
+  {
+   "kind": "text",
+   "name": "Greeting",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    38,
+    565,
+    189,
+    20
+   ],
+   "screen": [
+    57,
+    848,
+    284,
+    30
+   ],
+   "func": "显示",
+   "region": "分组",
+   "region_id": "b18"
+  },
+  {
+   "kind": "text",
+   "name": "3小时",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    233,
+    567,
+    32,
+    16
+   ],
+   "screen": [
+    350,
+    850,
+    48,
+    24
+   ],
+   "func": "显示",
+   "region": "分组",
+   "region_id": "b18"
+  },
+  {
+   "kind": "text",
+   "name": "剪辑师",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    38,
+    599,
+    191,
+    20
+   ],
+   "screen": [
+    57,
+    898,
+    286,
+    30
+   ],
+   "func": "显示",
+   "region": "分组",
+   "region_id": "b18"
+  },
+  {
+   "kind": "text",
+   "name": "1小时",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    235,
+    601,
+    31,
+    16
+   ],
+   "screen": [
+    352,
+    902,
+    46,
+    24
+   ],
+   "func": "显示",
+   "region": "分组",
+   "region_id": "b18"
+  },
+  {
+   "kind": "text",
+   "name": "插件工坊",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    45,
+    641,
+    217,
+    20
+   ],
+   "screen": [
+    68,
+    962,
+    326,
+    30
+   ],
+   "func": "显示",
+   "region": "分组",
+   "region_id": "b20"
+  },
+  {
+   "kind": "text",
+   "name": "图片处理插件开发",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    38,
+    680,
+    189,
+    20
+   ],
+   "screen": [
+    57,
+    1020,
+    284,
+    30
+   ],
+   "func": "显示",
+   "region": "分组",
+   "region_id": "b20"
+  },
+  {
+   "kind": "text",
+   "name": "3小时",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    233,
+    682,
+    32,
+    16
+   ],
+   "screen": [
+    350,
+    1023,
+    48,
+    24
+   ],
+   "func": "显示",
+   "region": "分组",
+   "region_id": "b20"
+  },
+  {
+   "kind": "text",
+   "name": "虚拟形象无法启动",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    38,
+    714,
+    203,
+    20
+   ],
+   "screen": [
+    57,
+    1071,
+    304,
+    30
+   ],
+   "func": "显示",
+   "region": "分组",
+   "region_id": "b20"
+  },
+  {
+   "kind": "text",
+   "name": "1天",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    247,
+    716,
+    19,
+    16
+   ],
+   "screen": [
+    370,
+    1074,
+    28,
+    24
+   ],
+   "func": "显示",
+   "region": "分组",
+   "region_id": "b20"
+  },
+  {
+   "kind": "text",
+   "name": "Structured spinal interface redesign and diagnostics",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    38,
+    748,
+    201,
+    20
+   ],
+   "screen": [
+    57,
+    1122,
+    302,
+    30
+   ],
+   "func": "显示",
+   "region": "分组",
+   "region_id": "b20"
+  },
+  {
+   "kind": "text",
+   "name": "3天",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    245,
+    750,
+    20,
+    16
+   ],
+   "screen": [
+    368,
+    1125,
+    30,
+    24
+   ],
+   "func": "显示",
+   "region": "分组",
+   "region_id": "b20"
+  },
+  {
+   "kind": "text",
+   "name": "未分组",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    45,
+    790,
+    217,
+    20
+   ],
+   "screen": [
+    68,
+    1185,
+    326,
+    30
+   ],
+   "func": "显示",
+   "region": "侧栏底部",
+   "region_id": "b17"
+  },
+  {
+   "kind": "interactive",
+   "name": "Remote",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    28,
+    732,
+    93,
+    42
+   ],
+   "screen": [
+    42,
+    1098,
+    140,
+    63
+   ],
+   "func": "点击",
+   "region": "分组",
+   "region_id": "b20"
+  },
+  {
+   "kind": "text",
+   "name": "Remote",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    62,
+    742,
+    48,
+    22
+   ],
+   "screen": [
+    93,
+    1113,
+    72,
+    33
+   ],
+   "func": "显示",
+   "region": "分组",
+   "region_id": "b20"
+  },
+  {
+   "kind": "interactive",
+   "name": "插件市场",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    24,
+    786,
+    228,
+    42
+   ],
+   "screen": [
+    36,
+    1179,
+    342,
+    63
+   ],
+   "func": "点击",
+   "region": "侧栏底部",
+   "region_id": "b17"
+  },
+  {
+   "kind": "interactive",
+   "name": "账号菜单",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    28,
+    836,
+    224,
+    44
+   ],
+   "screen": [
+    42,
+    1254,
+    336,
+    66
+   ],
+   "func": "点击",
+   "region": "侧栏底部",
+   "region_id": "b17"
+  },
+  {
+   "kind": "icon",
+   "name": "",
+   "tag": "img",
+   "role": "",
+   "rect": [
+    35,
+    846,
+    24,
+    24
+   ],
+   "screen": [
+    52,
+    1269,
+    36,
+    36
+   ],
+   "func": "图标",
+   "region": "侧栏底部",
+   "region_id": "b17"
+  },
+  {
+   "kind": "text",
+   "name": "GAGAxiangxue",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    67,
+    849,
+    92,
+    19
+   ],
+   "screen": [
+    100,
+    1274,
+    138,
+    28
+   ],
+   "func": "显示",
+   "region": "侧栏底部",
+   "region_id": "b17"
+  },
+  {
+   "kind": "text",
+   "name": "询问游戏能力",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    300,
+    51,
+    100,
+    28
+   ],
+   "screen": [
+    450,
+    76,
+    150,
+    42
+   ],
+   "func": "显示",
+   "region": "标题行",
+   "region_id": "b19"
+  },
+  {
+   "kind": "text",
+   "name": "PTC 模式",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    410,
+    54,
+    67,
+    22
+   ],
+   "screen": [
+    615,
+    81,
+    100,
+    33
+   ],
+   "func": "显示",
+   "region": "标题行",
+   "region_id": "b19"
+  },
+  {
+   "kind": "interactive",
+   "name": "2 个后台任务",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    487,
+    51,
+    92,
+    28
+   ],
+   "screen": [
+    730,
+    76,
+    138,
+    42
+   ],
+   "func": "点击",
+   "region": "标题行",
+   "region_id": "b19"
+  },
+  {
+   "kind": "text",
+   "name": "2 个后台任务",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    507,
+    56,
+    70,
+    18
+   ],
+   "screen": [
+    760,
+    84,
+    105,
+    27
+   ],
+   "func": "显示",
+   "region": "标题行",
+   "region_id": "b19"
+  },
+  {
+   "kind": "interactive",
+   "name": "分享",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    1566,
+    53,
+    57,
+    24
+   ],
+   "screen": [
+    2349,
+    80,
+    86,
+    36
+   ],
+   "func": "点击",
+   "region": "标题行",
+   "region_id": "b19"
+  },
+  {
+   "kind": "text",
+   "name": "分享",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    1575,
+    57,
+    24,
+    16
+   ],
+   "screen": [
+    2362,
+    86,
+    36,
+    24
+   ],
+   "func": "显示",
+   "region": "标题行",
+   "region_id": "b19"
+  },
+  {
+   "kind": "interactive",
+   "name": "更多操作",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    1631,
+    51,
+    28,
+    28
+   ],
+   "screen": [
+    2446,
+    76,
+    42,
+    42
+   ],
+   "func": "点击",
+   "region": "标题行",
+   "region_id": "b19"
+  },
+  {
+   "kind": "interactive",
+   "name": "打开右侧边栏",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    1667,
+    51,
+    28,
+    28
+   ],
+   "screen": [
+    2500,
+    76,
+    42,
+    42
+   ],
+   "func": "点击",
+   "region": "顶栏",
+   "region_id": "b8"
+  },
+  {
+   "kind": "text",
+   "name": "对话",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    308,
+    91,
+    26,
+    16
+   ],
+   "screen": [
+    462,
+    136,
+    39,
+    24
+   ],
+   "func": "显示",
+   "region": "顶栏",
+   "region_id": "b8"
+  },
+  {
+   "kind": "text",
+   "name": "概览 · 任务",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    366,
+    91,
+    62,
+    16
+   ],
+   "screen": [
+    549,
+    136,
+    93,
+    24
+   ],
+   "func": "显示",
+   "region": "顶栏",
+   "region_id": "b8"
+  },
+  {
+   "kind": "text",
+   "name": "轨迹",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    460,
+    91,
+    26,
+    16
+   ],
+   "screen": [
+    690,
+    136,
+    39,
+    24
+   ],
+   "func": "显示",
+   "region": "顶栏",
+   "region_id": "b8"
+  },
+  {
+   "kind": "text",
+   "name": "上下文",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    518,
+    91,
+    39,
+    16
+   ],
+   "screen": [
+    777,
+    136,
+    58,
+    24
+   ],
+   "func": "显示",
+   "region": "顶栏",
+   "region_id": "b8"
+  },
+  {
+   "kind": "text",
+   "name": "压缩账本",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    589,
+    91,
+    52,
+    16
+   ],
+   "screen": [
+    884,
+    136,
+    78,
+    24
+   ],
+   "func": "显示",
+   "region": "顶栏",
+   "region_id": "b8"
+  },
+  {
+   "kind": "text",
+   "name": "编队",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    673,
+    91,
+    26,
+    16
+   ],
+   "screen": [
+    1010,
+    136,
+    39,
+    24
+   ],
+   "func": "显示",
+   "region": "顶栏",
+   "region_id": "b8"
+  },
+  {
+   "kind": "interactive",
+   "name": "更多会话视图",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    719,
+    88,
+    22,
+    22
+   ],
+   "screen": [
+    1078,
+    132,
+    33,
+    33
+   ],
+   "func": "点击",
+   "region": "顶栏",
+   "region_id": "b8"
+  },
+  {
+   "kind": "interactive",
+   "name": "加载并跳转到第 1 轮",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    1661,
+    277,
+    28,
+    10
+   ],
+   "screen": [
+    2492,
+    416,
+    42,
+    15
+   ],
+   "func": "点击",
+   "region": "空面板",
+   "region_id": "b2"
+  },
+  {
+   "kind": "interactive",
+   "name": "加载并跳转到第 2 轮",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    1661,
+    287,
+    28,
+    10
+   ],
+   "screen": [
+    2492,
+    430,
+    42,
+    15
+   ],
+   "func": "点击",
+   "region": "空面板",
+   "region_id": "b2"
+  },
+  {
+   "kind": "interactive",
+   "name": "加载并跳转到第 3 轮",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    1661,
+    297,
+    28,
+    10
+   ],
+   "screen": [
+    2492,
+    446,
+    42,
+    15
+   ],
+   "func": "点击",
+   "region": "空面板",
+   "region_id": "b2"
+  },
+  {
+   "kind": "interactive",
+   "name": "跳转到第 4 轮",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    1661,
+    307,
+    28,
+    10
+   ],
+   "screen": [
+    2492,
+    460,
+    42,
+    15
+   ],
+   "func": "点击",
+   "region": "空面板",
+   "region_id": "b2"
+  },
+  {
+   "kind": "interactive",
+   "name": "跳转到第 5 轮",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    1661,
+    317,
+    28,
+    10
+   ],
+   "screen": [
+    2492,
+    476,
+    42,
+    15
+   ],
+   "func": "点击",
+   "region": "空面板",
+   "region_id": "b2"
+  },
+  {
+   "kind": "interactive",
+   "name": "跳转到第 6 轮",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    1661,
+    327,
+    28,
+    10
+   ],
+   "screen": [
+    2492,
+    490,
+    42,
+    15
+   ],
+   "func": "点击",
+   "region": "空面板",
+   "region_id": "b2"
+  },
+  {
+   "kind": "interactive",
+   "name": "跳转到第 7 轮",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    1661,
+    337,
+    28,
+    10
+   ],
+   "screen": [
+    2492,
+    506,
+    42,
+    15
+   ],
+   "func": "点击",
+   "region": "空面板",
+   "region_id": "b2"
+  },
+  {
+   "kind": "interactive",
+   "name": "跳转到第 8 轮",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    1661,
+    347,
+    28,
+    10
+   ],
+   "screen": [
+    2492,
+    520,
+    42,
+    15
+   ],
+   "func": "点击",
+   "region": "空面板",
+   "region_id": "b2"
+  },
+  {
+   "kind": "interactive",
+   "name": "跳转到第 9 轮",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    1661,
+    357,
+    28,
+    10
+   ],
+   "screen": [
+    2492,
+    536,
+    42,
+    15
+   ],
+   "func": "点击",
+   "region": "空面板",
+   "region_id": "b2"
+  },
+  {
+   "kind": "interactive",
+   "name": "跳转到第 10 轮",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    1661,
+    367,
+    28,
+    10
+   ],
+   "screen": [
+    2492,
+    550,
+    42,
+    15
+   ],
+   "func": "点击",
+   "region": "空面板",
+   "region_id": "b2"
+  },
+  {
+   "kind": "interactive",
+   "name": "跳转到第 11 轮",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    1661,
+    377,
+    28,
+    10
+   ],
+   "screen": [
+    2492,
+    566,
+    42,
+    15
+   ],
+   "func": "点击",
+   "region": "空面板",
+   "region_id": "b2"
+  },
+  {
+   "kind": "interactive",
+   "name": "跳转到第 12 轮",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    1661,
+    387,
+    28,
+    10
+   ],
+   "screen": [
+    2492,
+    580,
+    42,
+    15
+   ],
+   "func": "点击",
+   "region": "空面板",
+   "region_id": "b2"
+  },
+  {
+   "kind": "interactive",
+   "name": "跳转到第 13 轮",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    1661,
+    397,
+    28,
+    10
+   ],
+   "screen": [
+    2492,
+    596,
+    42,
+    15
+   ],
+   "func": "点击",
+   "region": "空面板",
+   "region_id": "b2"
+  },
+  {
+   "kind": "interactive",
+   "name": "跳转到第 14 轮",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    1661,
+    407,
+    28,
+    10
+   ],
+   "screen": [
+    2492,
+    610,
+    42,
+    15
+   ],
+   "func": "点击",
+   "region": "空面板",
+   "region_id": "b2"
+  },
+  {
+   "kind": "interactive",
+   "name": "跳转到第 15 轮",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    1661,
+    417,
+    28,
+    10
+   ],
+   "screen": [
+    2492,
+    626,
+    42,
+    15
+   ],
+   "func": "点击",
+   "region": "空面板",
+   "region_id": "b2"
+  },
+  {
+   "kind": "interactive",
+   "name": "跳转到第 16 轮",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    1661,
+    427,
+    28,
+    10
+   ],
+   "screen": [
+    2492,
+    640,
+    42,
+    15
+   ],
+   "func": "点击",
+   "region": "空面板",
+   "region_id": "b2"
+  },
+  {
+   "kind": "interactive",
+   "name": "跳转到第 17 轮",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    1661,
+    437,
+    28,
+    10
+   ],
+   "screen": [
+    2492,
+    656,
+    42,
+    15
+   ],
+   "func": "点击",
+   "region": "空面板",
+   "region_id": "b2"
+  },
+  {
+   "kind": "interactive",
+   "name": "跳转到第 18 轮",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    1661,
+    447,
+    28,
+    10
+   ],
+   "screen": [
+    2492,
+    670,
+    42,
+    15
+   ],
+   "func": "点击",
+   "region": "空面板",
+   "region_id": "b2"
+  },
+  {
+   "kind": "interactive",
+   "name": "跳转到第 19 轮",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    1661,
+    457,
+    28,
+    10
+   ],
+   "screen": [
+    2492,
+    686,
+    42,
+    15
+   ],
+   "func": "点击",
+   "region": "空面板",
+   "region_id": "b2"
+  },
+  {
+   "kind": "interactive",
+   "name": "跳转到第 20 轮",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    1661,
+    467,
+    28,
+    10
+   ],
+   "screen": [
+    2492,
+    700,
+    42,
+    15
+   ],
+   "func": "点击",
+   "region": "空面板",
+   "region_id": "b2"
+  },
+  {
+   "kind": "interactive",
+   "name": "跳转到第 21 轮",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    1661,
+    477,
+    28,
+    10
+   ],
+   "screen": [
+    2492,
+    716,
+    42,
+    15
+   ],
+   "func": "点击",
+   "region": "空面板",
+   "region_id": "b2"
+  },
+  {
+   "kind": "interactive",
+   "name": "跳转到第 22 轮",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    1661,
+    487,
+    28,
+    10
+   ],
+   "screen": [
+    2492,
+    730,
+    42,
+    15
+   ],
+   "func": "点击",
+   "region": "空面板",
+   "region_id": "b2"
+  },
+  {
+   "kind": "interactive",
+   "name": "跳转到第 23 轮",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    1661,
+    497,
+    28,
+    10
+   ],
+   "screen": [
+    2492,
+    746,
+    42,
+    15
+   ],
+   "func": "点击",
+   "region": "空面板",
+   "region_id": "b2"
+  },
+  {
+   "kind": "interactive",
+   "name": "跳转到第 24 轮",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    1661,
+    507,
+    28,
+    10
+   ],
+   "screen": [
+    2492,
+    760,
+    42,
+    15
+   ],
+   "func": "点击",
+   "region": "空面板",
+   "region_id": "b2"
+  },
+  {
+   "kind": "interactive",
+   "name": "跳转到第 25 轮",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    1661,
+    517,
+    28,
+    10
+   ],
+   "screen": [
+    2492,
+    776,
+    42,
+    15
+   ],
+   "func": "点击",
+   "region": "空面板",
+   "region_id": "b2"
+  },
+  {
+   "kind": "interactive",
+   "name": "跳转到第 26 轮",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    1661,
+    527,
+    28,
+    10
+   ],
+   "screen": [
+    2492,
+    790,
+    42,
+    15
+   ],
+   "func": "点击",
+   "region": "空面板",
+   "region_id": "b2"
+  },
+  {
+   "kind": "interactive",
+   "name": "跳转到第 27 轮",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    1661,
+    537,
+    28,
+    10
+   ],
+   "screen": [
+    2492,
+    806,
+    42,
+    15
+   ],
+   "func": "点击",
+   "region": "空面板",
+   "region_id": "b2"
+  },
+  {
+   "kind": "interactive",
+   "name": "跳转到第 28 轮",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    1661,
+    547,
+    28,
+    10
+   ],
+   "screen": [
+    2492,
+    820,
+    42,
+    15
+   ],
+   "func": "点击",
+   "region": "空面板",
+   "region_id": "b2"
+  },
+  {
+   "kind": "interactive",
+   "name": "跳转到第 29 轮",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    1661,
+    557,
+    28,
+    10
+   ],
+   "screen": [
+    2492,
+    836,
+    42,
+    15
+   ],
+   "func": "点击",
+   "region": "空面板",
+   "region_id": "b2"
+  },
+  {
+   "kind": "interactive",
+   "name": "跳转到第 30 轮",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    1661,
+    567,
+    28,
+    10
+   ],
+   "screen": [
+    2492,
+    850,
+    42,
+    15
+   ],
+   "func": "点击",
+   "region": "空面板",
+   "region_id": "b2"
+  },
+  {
+   "kind": "interactive",
+   "name": "跳转到第 31 轮",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    1661,
+    577,
+    28,
+    10
+   ],
+   "screen": [
+    2492,
+    866,
+    42,
+    15
+   ],
+   "func": "点击",
+   "region": "空面板",
+   "region_id": "b2"
+  },
+  {
+   "kind": "text",
+   "name": "运行命令",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    418,
+    0,
+    52,
+    24
+   ],
+   "screen": [
+    627,
+    0,
+    78,
+    36
+   ],
+   "func": "显示",
+   "region": "整个应用",
+   "region_id": "root"
+  },
+  {
+   "kind": "text",
+   "name": "重跑场景图",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    488,
+    4,
+    65,
+    15
+   ],
+   "screen": [
+    732,
+    6,
+    98,
+    22
+   ],
+   "func": "显示",
+   "region": "整个应用",
+   "region_id": "root"
+  },
+  {
+   "kind": "text",
+   "name": "思考",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    387,
+    30,
+    26,
+    24
+   ],
+   "screen": [
+    580,
+    45,
+    39,
+    36
+   ],
+   "func": "显示",
+   "region": "顶栏",
+   "region_id": "b8"
+  },
+  {
+   "kind": "text",
+   "name": "代码",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    387,
+    58,
+    26,
+    24
+   ],
+   "screen": [
+    580,
+    87,
+    39,
+    36
+   ],
+   "func": "显示",
+   "region": "标题行",
+   "region_id": "b19"
+  },
+  {
+   "kind": "text",
+   "name": "压缩记忆回执与场景.py 调试段",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    431,
+    62,
+    178,
+    15
+   ],
+   "screen": [
+    646,
+    93,
+    267,
+    22
+   ],
+   "func": "显示",
+   "region": "标题行",
+   "region_id": "b19"
+  },
+  {
+   "kind": "text",
+   "name": "工具调用",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    418,
+    86,
+    52,
+    24
+   ],
+   "screen": [
+    627,
+    129,
+    78,
+    36
+   ],
+   "func": "显示",
+   "region": "顶栏",
+   "region_id": "b8"
+  },
+  {
+   "kind": "text",
+   "name": "compress · m00587–m00594 记忆反思回执（2026-11-30 22:59–23:02）",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    488,
+    90,
+    422,
+    15
+   ],
+   "screen": [
+    732,
+    135,
+    633,
+    22
+   ],
+   "func": "显示",
+   "region": "顶栏",
+   "region_id": "b8"
+  },
+  {
+   "kind": "text",
+   "name": "思考",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    387,
+    116,
+    26,
+    24
+   ],
+   "screen": [
+    580,
+    174,
+    39,
+    36
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b1"
+  },
+  {
+   "kind": "text",
+   "name": "Now fix print_tree to DFS so the tree reads properly, and inspect the actual blo",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    431,
+    120,
+    944,
+    15
+   ],
+   "screen": [
+    646,
+    180,
+    1416,
+    22
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b1"
+  },
+  {
+   "kind": "text",
+   "name": "代码",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    387,
+    144,
+    26,
+    24
+   ],
+   "screen": [
+    580,
+    216,
+    39,
+    36
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b11"
+  },
+  {
+   "kind": "text",
+   "name": "读 print_tree 源码",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    431,
+    148,
+    105,
+    15
+   ],
+   "screen": [
+    646,
+    222,
+    158,
+    22
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b11"
+  },
+  {
+   "kind": "text",
+   "name": "搜索文件内容",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    418,
+    172,
+    78,
+    24
+   ],
+   "screen": [
+    627,
+    258,
+    117,
+    36
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b11"
+  },
+  {
+   "kind": "text",
+   "name": "def print_tree",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    514,
+    176,
+    81,
+    15
+   ],
+   "screen": [
+    771,
+    264,
+    122,
+    22
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b11"
+  },
+  {
+   "kind": "text",
+   "name": "读取",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    418,
+    200,
+    26,
+    24
+   ],
+   "screen": [
+    627,
+    300,
+    39,
+    36
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b11"
+  },
+  {
+   "kind": "text",
+   "name": "工具\\界面反射\\场景.py",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    462,
+    204,
+    142,
+    15
+   ],
+   "screen": [
+    693,
+    306,
+    213,
+    22
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b11"
+  },
+  {
+   "kind": "text",
+   "name": "思考",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    387,
+    230,
+    26,
+    24
+   ],
+   "screen": [
+    580,
+    345,
+    39,
+    36
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b1"
+  },
+  {
+   "kind": "text",
+   "name": "Replace print_tree with DFS ordering: build children map by parent, iterate root",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    431,
+    234,
+    679,
+    15
+   ],
+   "screen": [
+    646,
+    351,
+    1018,
+    22
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b1"
+  },
+  {
+   "kind": "text",
+   "name": "代码",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    387,
+    258,
+    26,
+    24
+   ],
+   "screen": [
+    580,
+    387,
+    39,
+    36
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b12"
+  },
+  {
+   "kind": "text",
+   "name": "改 DFS 打印并重跑",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    431,
+    262,
+    109,
+    15
+   ],
+   "screen": [
+    646,
+    393,
+    164,
+    22
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b12"
+  },
+  {
+   "kind": "text",
+   "name": "编辑",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    418,
+    286,
+    26,
+    24
+   ],
+   "screen": [
+    627,
+    429,
+    39,
+    36
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b12"
+  },
+  {
+   "kind": "text",
+   "name": "工具\\界面反射\\场景.py",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    462,
+    290,
+    142,
+    15
+   ],
+   "screen": [
+    693,
+    435,
+    213,
+    22
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b12"
+  },
+  {
+   "kind": "text",
+   "name": "3KB",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    607,
+    286,
+    25,
+    24
+   ],
+   "screen": [
+    910,
+    429,
+    38,
+    36
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b12"
+  },
+  {
+   "kind": "text",
+   "name": "运行命令",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    418,
+    314,
+    52,
+    24
+   ],
+   "screen": [
+    627,
+    471,
+    78,
+    36
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b12"
+  },
+  {
+   "kind": "text",
+   "name": "DFS 打印场景树",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    488,
+    318,
+    93,
+    15
+   ],
+   "screen": [
+    732,
+    477,
+    140,
+    22
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b12"
+  },
+  {
+   "kind": "text",
+   "name": "思考",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    387,
+    344,
+    26,
+    24
+   ],
+   "screen": [
+    580,
+    516,
+    39,
+    36
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b1"
+  },
+  {
+   "kind": "text",
+   "name": "Root parent is \"root\"? Actually root's parent is None → key \"root\"; and root's i",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    431,
+    348,
+    1365,
+    15
+   ],
+   "screen": [
+    646,
+    522,
+    2048,
+    22
+   ],
+   "func": "显示",
+   "region": "空面板",
+   "region_id": "b2"
+  },
+  {
+   "kind": "text",
+   "name": "代码",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    387,
+    372,
+    26,
+    24
+   ],
+   "screen": [
+    580,
+    558,
+    39,
+    36
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b13"
+  },
+  {
+   "kind": "text",
+   "name": "修根节点自环后重跑",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    431,
+    376,
+    117,
+    15
+   ],
+   "screen": [
+    646,
+    564,
+    176,
+    22
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b13"
+  },
+  {
+   "kind": "text",
+   "name": "编辑",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    418,
+    400,
+    26,
+    24
+   ],
+   "screen": [
+    627,
+    600,
+    39,
+    36
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b13"
+  },
+  {
+   "kind": "text",
+   "name": "工具\\界面反射\\场景.py",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    462,
+    404,
+    142,
+    15
+   ],
+   "screen": [
+    693,
+    606,
+    213,
+    22
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b13"
+  },
+  {
+   "kind": "text",
+   "name": "1KB",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    607,
+    400,
+    23,
+    24
+   ],
+   "screen": [
+    910,
+    600,
+    34,
+    36
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b13"
+  },
+  {
+   "kind": "text",
+   "name": "运行命令",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    418,
+    428,
+    52,
+    24
+   ],
+   "screen": [
+    627,
+    642,
+    78,
+    36
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b13"
+  },
+  {
+   "kind": "text",
+   "name": "DFS 打印场景树",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    488,
+    432,
+    93,
+    15
+   ],
+   "screen": [
+    732,
+    648,
+    140,
+    22
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b13"
+  },
+  {
+   "kind": "text",
+   "name": "思考",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    387,
+    458,
+    26,
+    24
+   ],
+   "screen": [
+    580,
+    687,
+    39,
+    36
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b1"
+  },
+  {
+   "kind": "text",
+   "name": "Still cycle among non-root blocks: parent chain loop (b.parent → b1.parent → ...",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    431,
+    462,
+    1658,
+    15
+   ],
+   "screen": [
+    646,
+    693,
+    2487,
+    22
+   ],
+   "func": "显示",
+   "region": "空面板",
+   "region_id": "b2"
+  },
+  {
+   "kind": "text",
+   "name": "代码",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    387,
+    486,
+    26,
+    24
+   ],
+   "screen": [
+    580,
+    729,
+    39,
+    36
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b7"
+  },
+  {
+   "kind": "text",
+   "name": "加父链环检测并重跑",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    431,
+    490,
+    117,
+    15
+   ],
+   "screen": [
+    646,
+    735,
+    176,
+    22
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b7"
+  },
+  {
+   "kind": "text",
+   "name": "编辑",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    418,
+    514,
+    26,
+    24
+   ],
+   "screen": [
+    627,
+    771,
+    39,
+    36
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b14"
+  },
+  {
+   "kind": "text",
+   "name": "工具\\界面反射\\场景.py",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    462,
+    518,
+    142,
+    15
+   ],
+   "screen": [
+    693,
+    777,
+    213,
+    22
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b14"
+  },
+  {
+   "kind": "text",
+   "name": "1KB",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    607,
+    514,
+    23,
+    24
+   ],
+   "screen": [
+    910,
+    771,
+    34,
+    36
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b14"
+  },
+  {
+   "kind": "text",
+   "name": "编辑",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    418,
+    542,
+    26,
+    24
+   ],
+   "screen": [
+    627,
+    813,
+    39,
+    36
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b14"
+  },
+  {
+   "kind": "text",
+   "name": "工具\\界面反射\\场景.py",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    462,
+    546,
+    142,
+    15
+   ],
+   "screen": [
+    693,
+    819,
+    213,
+    22
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b14"
+  },
+  {
+   "kind": "text",
+   "name": "1KB",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    607,
+    542,
+    23,
+    24
+   ],
+   "screen": [
+    910,
+    813,
+    34,
+    36
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b14"
+  },
+  {
+   "kind": "text",
+   "name": "运行命令",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    418,
+    570,
+    52,
+    24
+   ],
+   "screen": [
+    627,
+    855,
+    78,
+    36
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b14"
+  },
+  {
+   "kind": "text",
+   "name": "重跑场景树",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    488,
+    574,
+    65,
+    15
+   ],
+   "screen": [
+    732,
+    861,
+    98,
+    22
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b14"
+  },
+  {
+   "kind": "text",
+   "name": "思考",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    387,
+    600,
+    26,
+    24
+   ],
+   "screen": [
+    580,
+    900,
+    39,
+    36
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b1"
+  },
+  {
+   "kind": "text",
+   "name": "Now tree is DFS but hierarchy is wrong: 滚动区 (sidebar scroll, x=6) should be chil",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    431,
+    604,
+    2083,
+    15
+   ],
+   "screen": [
+    646,
+    906,
+    3124,
+    22
+   ],
+   "func": "显示",
+   "region": "空面板",
+   "region_id": "b2"
+  },
+  {
+   "kind": "text",
+   "name": "代码",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    387,
+    628,
+    26,
+    24
+   ],
+   "screen": [
+    580,
+    942,
+    39,
+    36
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b1"
+  },
+  {
+   "kind": "text",
+   "name": "导出场景 JSON 备查",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    431,
+    632,
+    118,
+    15
+   ],
+   "screen": [
+    646,
+    948,
+    177,
+    22
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b1"
+  },
+  {
+   "kind": "text",
+   "name": "运行命令",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    418,
+    656,
+    52,
+    24
+   ],
+   "screen": [
+    627,
+    984,
+    78,
+    36
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b1"
+  },
+  {
+   "kind": "text",
+   "name": "导出场景 JSON",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    488,
+    660,
+    89,
+    15
+   ],
+   "screen": [
+    732,
+    990,
+    134,
+    22
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b1"
+  },
+  {
+   "kind": "text",
+   "name": "深度求索中，用时 8分31秒 ···",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    394,
+    704,
+    159,
+    22
+   ],
+   "screen": [
+    591,
+    1056,
+    238,
+    33
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b1"
+  },
+  {
+   "kind": "interactive",
+   "name": "发消息或创建任务, / 调用指令, @ 文件或对话",
+   "tag": "div",
+   "role": "textbox",
+   "rect": [
+    349,
+    763,
+    1279,
+    32
+   ],
+   "screen": [
+    524,
+    1144,
+    1918,
+    48
+   ],
+   "func": "输入",
+   "region": "区块",
+   "region_id": "b5"
+  },
+  {
+   "kind": "interactive",
+   "name": "添加文件或调用指令",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    363,
+    814,
+    38,
+    38
+   ],
+   "screen": [
+    544,
+    1221,
+    57,
+    57
+   ],
+   "func": "点击",
+   "region": "区块",
+   "region_id": "b15"
+  },
+  {
+   "kind": "interactive",
+   "name": "访问模式，当前：完全权限",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    410,
+    814,
+    38,
+    38
+   ],
+   "screen": [
+    615,
+    1221,
+    57,
+    57
+   ],
+   "func": "点击",
+   "region": "区块",
+   "region_id": "b15"
+  },
+  {
+   "kind": "text",
+   "name": "ComfyUI 未启动",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    1271,
+    827,
+    85,
+    12
+   ],
+   "screen": [
+    1906,
+    1240,
+    128,
+    18
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b15"
+  },
+  {
+   "kind": "interactive",
+   "name": "选择模型，当前 DeepSeek-V4.1-Flash，推理等级 High",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    1364,
+    817,
+    200,
+    32
+   ],
+   "screen": [
+    2046,
+    1226,
+    300,
+    48
+   ],
+   "func": "点击",
+   "region": "区块",
+   "region_id": "b15"
+  },
+  {
+   "kind": "text",
+   "name": "High",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    1508,
+    823,
+    33,
+    20
+   ],
+   "screen": [
+    2262,
+    1234,
+    50,
+    30
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b15"
+  },
+  {
+   "kind": "interactive",
+   "name": "停止生成",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    1580,
+    814,
+    38,
+    38
+   ],
+   "screen": [
+    2370,
+    1221,
+    57,
+    57
+   ],
+   "func": "点击",
+   "region": "区块",
+   "region_id": "b15"
+  },
+  {
+   "kind": "text",
+   "name": "188 tok/s",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    781,
+    886,
+    50,
+    20
+   ],
+   "screen": [
+    1172,
+    1329,
+    75,
+    30
+   ],
+   "func": "显示",
+   "region": "输入区",
+   "region_id": "b4"
+  },
+  {
+   "kind": "text",
+   "name": "缓存命中 98%",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    878,
+    886,
+    74,
+    20
+   ],
+   "screen": [
+    1317,
+    1329,
+    111,
+    30
+   ],
+   "func": "显示",
+   "region": "输入区",
+   "region_id": "b4"
+  },
+  {
+   "kind": "text",
+   "name": "允许操作 开",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    1002,
+    890,
+    65,
+    12
+   ],
+   "screen": [
+    1503,
+    1335,
+    98,
+    18
+   ],
+   "func": "显示",
+   "region": "输入区",
+   "region_id": "b4"
+  },
+  {
+   "kind": "text",
+   "name": "屏幕之眼待命",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    1086,
+    890,
+    69,
+    12
+   ],
+   "screen": [
+    1629,
+    1335,
+    104,
+    18
+   ],
+   "func": "显示",
+   "region": "输入区",
+   "region_id": "b4"
+  },
+  {
+   "kind": "interactive",
+   "name": "上下文已用 10%",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    1167,
+    885,
+    61,
+    22
+   ],
+   "screen": [
+    1750,
+    1328,
+    92,
+    33
+   ],
+   "func": "点击",
+   "region": "输入区",
+   "region_id": "b4"
+  },
+  {
+   "kind": "text",
+   "name": "10%",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    1195,
+    886,
+    25,
+    20
+   ],
+   "screen": [
+    1792,
+    1329,
+    38,
+    30
+   ],
+   "func": "显示",
+   "region": "输入区",
+   "region_id": "b4"
+  },
+  {
+   "kind": "interactive",
+   "name": "在图片处理里打开这张图",
+   "tag": "button",
+   "role": "",
+   "rect": [
+    873,
+    425,
+    59,
+    24
+   ],
+   "screen": [
+    1310,
+    638,
+    88,
+    36
+   ],
+   "func": "点击",
+   "region": "区块",
+   "region_id": "b13"
+  },
+  {
+   "kind": "text",
+   "name": "处理",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    900,
+    429,
+    23,
+    16
+   ],
+   "screen": [
+    1350,
+    644,
+    34,
+    24
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b13"
+  },
+  {
+   "kind": "icon",
+   "name": "",
+   "tag": "svg",
+   "role": "",
+   "rect": [
+    829,
+    67,
+    22,
+    22
+   ],
+   "screen": [
+    1244,
+    100,
+    33,
+    33
+   ],
+   "func": "图标",
+   "region": "标题行",
+   "region_id": "b19"
+  },
+  {
+   "kind": "icon",
+   "name": "DeepSeek 余额",
+   "tag": "img",
+   "role": "",
+   "rect": [
+    1594,
+    808,
+    104,
+    104
+   ],
+   "screen": [
+    2391,
+    1212,
+    156,
+    156
+   ],
+   "func": "图标",
+   "region": "输入区",
+   "region_id": "b4"
+  },
+  {
+   "kind": "icon",
+   "name": "",
+   "tag": "svg",
+   "role": "",
+   "rect": [
+    1523,
+    737,
+    175,
+    119
+   ],
+   "screen": [
+    2284,
+    1106,
+    262,
+    178
+   ],
+   "func": "图标",
+   "region": "区块",
+   "region_id": "b5"
+  },
+  {
+   "kind": "text",
+   "name": "DeepSeek 余额",
+   "tag": "div",
+   "role": "",
+   "rect": [
+    1560,
+    746,
+    81,
+    14
+   ],
+   "screen": [
+    2340,
+    1119,
+    122,
+    21
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b5"
+  },
+  {
+   "kind": "text",
+   "name": "¥ 214.46",
+   "tag": "div",
+   "role": "",
+   "rect": [
+    1559,
+    761,
+    83,
+    24
+   ],
+   "screen": [
+    2338,
+    1142,
+    124,
+    36
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b5"
+  },
+  {
+   "kind": "text",
+   "name": "今日已用 ¥ 47.09",
+   "tag": "div",
+   "role": "",
+   "rect": [
+    1567,
+    786,
+    66,
+    11
+   ],
+   "screen": [
+    2350,
+    1179,
+    99,
+    16
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b5"
+  },
+  {
+   "kind": "text",
+   "name": "谷",
+   "tag": "span",
+   "role": "",
+   "rect": [
+    1578,
+    805,
+    8,
+    10
+   ],
+   "screen": [
+    2367,
+    1208,
+    12,
+    15
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b15"
+  },
+  {
+   "kind": "text",
+   "name": "09:48:46",
+   "tag": "div",
+   "role": "",
+   "rect": [
+    1592,
+    803,
+    35,
+    13
+   ],
+   "screen": [
+    2388,
+    1204,
+    52,
+    20
+   ],
+   "func": "显示",
+   "region": "区块",
+   "region_id": "b15"
+  }
+ ],
+ "ms": {
+  "probe": 30.1,
+  "read": 428.4,
+  "eval": 426.6
+ }
+}

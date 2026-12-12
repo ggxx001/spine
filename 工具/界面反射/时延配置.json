@@ -1,0 +1,30 @@
+{
+  "version": "2026-12-09.1",
+  "updated": "2026-12-09",
+  "purpose": "脊髓单步时延的三处开关：常驻 pwsh 通道、证据图抽样率、观察窗提前收。**本文件参与执行**（序列.py 读它）；环境变量优先于本文件，本文件优先于代码内置默认。口径见 交接\\脊髓-单步时延-20261209.md。",
+  "invariants": [
+    "关掉常驻通道只换「谁来跑 pwsh」，动作.ps1 的参数与语义不变；回退短命 pwsh 时回执必须带 fallback=short-lived。",
+    "观察窗只允许提前结束，最长仍是 observe.max_s（0.8s）；幂等判定与 effect 判定不许关。",
+    "证据图：失败必存；成功按 cap.evidence_sample 抽样存（0 = 全不存，1 = 全存）。"
+  ],
+  "daemon": {
+    "enabled": true,
+    "env": "SPINE_PWSH_DAEMON=0 关；SPINE_DAEMON_IDLE_S 改空闲自退秒数；SPINE_DAEMON_START_S 改起不来判超时",
+    "idle_exit_s": 600,
+    "start_timeout_s": 8.0,
+    "note": "默认开启；SPINE_PWSH_DAEMON=0 关。start_timeout_s 是「按需拉起」的等待上限（守护先监听再后台预热，正常 0.3s 就能应答，8s 只为兜住慢机器）。守护是独立进程、跨调用共享：空闲 idle_exit_s 自退，下一步按需拉起。"
+  },
+  "cap": {
+    "evidence_sample": 0.05,
+    "env": "SPINE_EVIDENCE_SAMPLE=0.05",
+    "note": "成功步按这个概率留一张 after 证据图（PNG 落在 训练\\ui-detect\\shots\\_手眼\\YYYYMMDD\\）。"
+  },
+  "observe": {
+    "early_exit": true,
+    "max_s": 0.8,
+    "poll_s": 0.2,
+    "confirm_s": 0.12,
+    "env": "SPINE_OBSERVE_EARLY=0 关提前收；SPINE_OBSERVE_MAX 改上限秒",
+    "note": "每 poll_s 抓一张判变化；变化出现后再抓一张确认（防光标闪烁这类一闪而过），确认到就收，最长 max_s。"
+  }
+}
