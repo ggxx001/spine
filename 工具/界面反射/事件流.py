@@ -1,705 +1,332 @@
 # -*- coding: utf-8 -*-
-r"""事件流.py —— 窗口事件流水：屏幕上出现过的每个窗口，都留一条事后可查的记录。
+r"""事件流.py —— 动作事件流（运行\事件流.jsonl）：脊髓所有动词共用的**唯一写入出口**。
 
-为什么（节点 3303acd7，2026-12-09）：脊髓只会「看现在有什么」（采样），不会「记刚才发生过什么」。
-2026-12-08 那个存活 496ms 的控制台框要靠临时脚本才抓到；同一天 12:15 弹的 WSH 报错框到 17 点才发现；
-动作失败时「是不是被一个已经消失的框挡了一下」无法证伪。看不见发生过什么，就不算有感知能力。
-本进程只读感知：不发键鼠、不抢焦点、不改别人的窗口。
+2026-12-12（节点 ad584ae7）落地。口径（spec）：
+  · 一处写入函数，所有动词共用 —— 脊髓统在 trace_begin / trace_end 里各调一次 emit()，
+    那两处就是 `if __name__ == "__main__"` 里包住 main() 的唯一出口，任何动词（含走 HTTP
+    服务、走子进程的）都必然经过，不靠各动词自己记得写。
+  · 一行一落 —— 每行写完 flush + fsync 才返回；进程被 taskkill /F 打断，已写的行也在盘上。
+  · seq 单调续号 —— 每次写入前锁住 .lock，从文件末尾反读最后一条的真实 seq +1，跨进程不撞号。
+    删除/轮转文件后自动从头算，不靠内存缓存（缓存只用来省一次反读）。
+  · 写失败不许让动作失败 —— emit() 吞掉一切异常，只回 None；写不进时再尽一份力记
+    phase:"error" 到同一文件。动作照旧返回自己的回执。
 
-弹窗判定（唯一判据，满足任一即 dialog=true）：
-  1. 类名为 "#32770"（Win32 标准对话框）；
-  2. 类名为 "ConsoleWindowClass" 且 alive_ms < 3000（黑框闪一下）；
-  3. 标题匹配 错误|警告|无法|失败|确认|提示|请选择|Error|Warning|Failed。
-  规则 2 需要 alive_ms，所以它只在 hide/destroy 那条记录上成立（show 那一刻还没有存活时长）。
+字段（与 spec 字段表一致）：
+  seq    自增序号（从 1 起，跨进程续号）
+  ts     本地时间 "YYYY-MM-DD HH:MM:SS.mmm"
+  phase  start | end | error
+  verb   脊髓动词名（status / click / plan ...）
+  target 动作落点（逻辑坐标 {"x","y"}，取不到 null）
+  at     落点两套坐标 {"logical": [x,y]|null, "physical": [x,y]|null}，取不到就 null，不编
+  gate   闸结论 {"verdict": "pass|refused|n/a|error", "ms": int|null, "target": "hwnd:123|none|..."}
+  state  end 行的三态：true（做成了）/ false（没做成）/ "unknown"（不知道；拒绝、未验证）
+  ms     本动词耗时（end）
+  why    回执里的说明（end）
+  pid    写这行的进程号（强杀后据此认出是谁写的）
+  trace  与 训练\ui-detect\trace.jsonl 里同一条 trace 的 id
 
-接口（GET，只绑 127.0.0.1，全部只读）：
-  /health                       {ok,hooked,hook_events,ring_size,events_total,seq_last,uptime_s,version}
-                                events_total = 本进程（本轮）记录的事件数，启动即 0、随事件自增；
-                                seq_last = 盘上序号高水位（跨重启续号，见下）。两者分开：速率 = events_total/uptime_s。
-                                hooked=false 时一定带非空 hook_error——钩子挂不上必须被看见，不许静默退化成空轮询。
-  /events?since=<seq>&limit=<n> 原始事件（seq > since；limit 默认 200 / 上限 2000），next_since = 最后一条的 seq。
-  /popups?ms=<窗口毫秒>&cls=<类名前缀[,前缀…]>
-                                时间窗内的弹窗「发生次」（按窗口去重，关闭后回填 alive_ms），默认 60000。
-                                时间口径（review-2 M2，2026-12-09.3 写死）：窗口在窗「前」出现、在窗「内」关闭
-                                也算一条——问的是「刚才这段时间屏幕上有没有出现过框」，刚关掉的那个同样
-                                算，所以 o.t 与 closed_t 任一落在窗内即返回。这是刻意的超集，不是漏判。
-                                cls 过滤（review-2 M3）：逗号分隔多个前缀，类名不区分大小写做前缀匹配，
-                                `#` 一律忽略（故 %2332770 与 32770 等价）；省略/空 = 不过滤；与 ms 是 AND。
-                                注意 URL 里 `#` 是片段分隔符、不会发到服务端，调用方要写 ?cls=%2332770；
-                                返回体 cls 字段原样回显收到的前缀，便于核对。
-                                返回体除 popups 外带 total_matched / truncated / ring_size / ring_limit
-                                （review-2 M5）：环（POPUP_RING=1024）挤出过记录、且被挤出记录仍落在时间
-                                窗内时 truncated=true；这时 total_matched 只是「环内匹配数」，不是真实总数。
-                                truncated 判定只看时间窗、不分 cls（保守：宁可多报，不静默截断）。
-
-记录字段（/events 每条）：seq t ev hwnd pid cls title alive_ms dialog
-  ev ∈ create|show|hide|destroy|foreground|rename；alive_ms 只出现在 hide/destroy（距 create/show 的毫秒数）。
-  hide/destroy 上取不到的 cls/pid/title 由该窗口出现时缓存的身份回填，最后一条 destroy 也能归属到「谁弹的」。
-  /popups 返回的是「发生次」而不是逐条事件：一个窗口一次弹出只算一条，alive_ms 在它关闭时回填。
-  每条带 t0（这次出现的起点时刻）与 ev_seq{create,show,rename}，alive_ms ≈ closed_t - t0 可自验。
-
-落盘：运行\事件\窗口事件.jsonl（追加写；单文件超 8MB 轮转成 .1，最多保留 2 份）。
-seq 跨重启接着盘上最后一条数（不是每次从 1 重来）：调用方拿 next_since 轮询时，服务重启不会让它卡在旧 seq 上。
-「本轮产生了多少事件」看 /health 的 events_total（每进程从 0 起），不要拿 seq 当计数用。
-同一工作区只该跑一个实例（两个实例同时写这份 jsonl 会把 seq 搅乱）；真要并行就换 --port，并且别共用这份落盘文件。
-
-判据归调用方：本进程只回答「什么时候、什么窗口、发生了什么」，不判断该不该关掉它。
+测试接口（测试_事件流.py 直接用）：
+  emit(phase, verb, ...)   ← 也接受 emit('end','x', at=..., gate=...)
+  EV_PATH()                ← 当前落点文件
+  at_of(point, scale)      ← 逻辑/物理两套坐标
+变异档（只给测试用，正常运行为空）：
+  SPINE_EV_MUT=noflush  去掉每行 flush（写不落盘，一行一落必然红）
+  SPINE_EV_MUT=seq1     seq 每次从 1 开始（续号必然红）
 """
-import argparse
-import ctypes
 import json
 import os
-import re
 import sys
-import threading
 import time
-from collections import deque
-from ctypes import wintypes
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from queue import Queue, Full
-from urllib.parse import urlparse, parse_qs
 
-VERSION = "2026-12-09.3"
+BASE = r"D:\嘎嘎大鱼"
 HERE = os.path.dirname(os.path.abspath(__file__))
-BASE = os.path.dirname(os.path.dirname(HERE))          # 工具\界面反射 -> 工作区根 D:\嘎嘎大鱼
-PORT = 8815
-OUT_DIR = os.path.join(BASE, "运行", "事件")
-OUT_FILE = os.path.join(OUT_DIR, "窗口事件.jsonl")
-MAX_BYTES = 8 * 1024 * 1024
-RING = 4096
-POPUP_RING = 1024
+DEFAULT_PATH = os.path.join(BASE, "运行", "事件流.jsonl")
 
-# 事件常量（WinUser.h）
-EV_SYSTEM_FOREGROUND = 0x0003
-EV_OBJECT_CREATE = 0x8000
-EV_OBJECT_DESTROY = 0x8001
-EV_OBJECT_SHOW = 0x8002
-EV_OBJECT_HIDE = 0x8003
-EV_OBJECT_NAMECHANGE = 0x800C
-WINEVENT_OUTOFCONTEXT = 0x0000
-WINEVENT_SKIPOWNPROCESS = 0x0002
-GA_ROOT = 2
-WM_GETTEXT = 0x000D
-SMTO_BLOCK = 0x0001
-SMTO_ABORTIFHUNG = 0x0002
-
-EV_NAME = {EV_SYSTEM_FOREGROUND: "foreground", EV_OBJECT_CREATE: "create",
-           EV_OBJECT_DESTROY: "destroy", EV_OBJECT_SHOW: "show",
-           EV_OBJECT_HIDE: "hide", EV_OBJECT_NAMECHANGE: "rename"}
-HOOK_EVENTS = tuple(EV_NAME.keys())
-DIALOG_TITLE_RE = re.compile(r"错误|警告|无法|失败|确认|提示|请选择|Error|Warning|Failed", re.I)
-DIALOG_CLASSES = ("#32770", "ConsoleWindowClass")
-
-user32 = ctypes.windll.user32
-kernel32 = ctypes.windll.kernel32
-
-# ---- 函数签名（64 位下不设 argtypes 会把句柄截断成 32 位）----
-user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
-user32.GetAncestor.restype = wintypes.HWND
-user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
-user32.GetClassNameW.restype = ctypes.c_int
-user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
-user32.GetWindowThreadProcessId.restype = wintypes.DWORD
-user32.SendMessageTimeoutW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM,
-                                       wintypes.LPARAM, wintypes.UINT, wintypes.UINT,
-                                       ctypes.POINTER(ctypes.c_size_t)]
-user32.SendMessageTimeoutW.restype = ctypes.c_size_t
-user32.SetWinEventHook.restype = ctypes.c_void_p
-user32.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND,
-                               wintypes.UINT, wintypes.UINT]
-user32.GetMessageW.restype = ctypes.c_int
-
-_WinEventProc = ctypes.WINFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p,
-                                   ctypes.c_long, ctypes.c_long, ctypes.c_uint, ctypes.c_uint)
-
-# ---- 共享状态（所有可变状态都在 _LOCK 里改）----
-_LOCK = threading.RLock()
-RECS = deque(maxlen=RING)          # 环形缓冲：raw 事件
-POPUPS = deque(maxlen=POPUP_RING)  # 弹窗「发生次」
-FIRST = {}                         # hwnd -> {first,create,show,hide_at,create_seq,cls,pid,title}
-OCC = {}                           # hwnd -> 当前这次弹出（occurrence）
-Q = Queue(maxsize=8192)
-STATE = {"total": 0, "run_events": 0, "hooked": False, "hook_error": "", "hook_handles": 0,
-         "drops": 0, "werr": "", "started": time.time(), "bytes": 0, "file_err": "",
-         "title_bucket": [0.0, 0],
-         # POPUPS 环被挤出的证据：evicted=挤出条数，evict_t=被挤出记录里最晚的 t（/popups 判 truncated）
-         "popup_evicted": 0, "popup_evict_t": 0.0}
-_FH = [None]
-_KEEP = []                         # 回调对象/钩子句柄必须活到最后，否则 GC 收走函数指针后进程直接崩
-_DPI_CTX = [None]
+# 最近一次写入的 seq / 文件大小：只用来省一次反读；文件变短（被删/被轮转）就作废重算。
+_CACHE = {"path": None, "seq": 0, "size": -1}
+# 待落盘的字节（只在 flush 时 os.write 到 fd）。正常运行时一行一 flush，这块永远是空的；
+# noflush 变异档下它才攒东西——那是「没 flush 就不落盘」的真机制，不是靠 stdio 的缓冲碰运气。
+_BUF = {"data": b""}
+_BUF_MAX = 65536
+_LOCK = {"f": None, "depth": 0}
 
 
-def _log(msg):
-    """pythonw 下 sys.stderr 是 None（agentkit\spine_mcp.py 踩过：进程会静默退出）。"""
-    if sys.stderr is None:
+def _lock_file(path):
+    """单文件可重入的文件锁（同一进程内嵌套 emit 不自杀）。拿不到锁也继续（宁可不锁，不卡死）。"""
+    if _LOCK["depth"] > 0:
+        _LOCK["depth"] += 1
+        return
+    _LOCK["depth"] = 1
+    try:
+        f = open(path, "a+b")
+    except Exception:
         return
     try:
-        sys.stderr.write(msg + "\n")
-        sys.stderr.flush()
+        import msvcrt
+        f.seek(0)
+        msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
+        _LOCK["f"] = f
     except Exception:
-        pass
+        try:
+            f.close()
+        except Exception:
+            pass
 
 
-def _dpi_capture():
-    try:
-        user32.GetThreadDpiAwarenessContext.restype = ctypes.c_void_p
-        _DPI_CTX[0] = user32.GetThreadDpiAwarenessContext()
-    except Exception:
-        _DPI_CTX[0] = None
-
-
-def _dpi_pin():
-    """把当前线程的 DPI 上下文对齐到主线程（感官.py:396-421 记的坑：不同上下文同一窗在
-    两个坐标系间跳，会被反复判成变化）。失败就算了，不能因此不挂钩子。"""
-    ctx = _DPI_CTX[0]
-    if not ctx:
+def _unlock_file():
+    if _LOCK["depth"] <= 0:
         return
-    try:
-        user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(int(ctx)))
-    except Exception:
-        pass
-
-
-def _cls_of(hwnd):
-    buf = ctypes.create_unicode_buffer(256)
-    try:
-        if user32.GetClassNameW(hwnd, buf, 256):
-            return buf.value
-    except Exception:
-        pass
-    return ""
-
-
-def _title_of(hwnd):
-    """标题用 SendMessageTimeoutW 带超时取：GetWindowTextW 会往目标窗口发 WM_GETTEXT，
-    对方卡死时会把消息泵一起拖住（钩子线程不能冒这个险）。"""
-    buf = ctypes.create_unicode_buffer(512)
-    res = ctypes.c_size_t(0)
-    try:
-        ok = user32.SendMessageTimeoutW(hwnd, WM_GETTEXT, 512,
-                                        ctypes.cast(buf, ctypes.c_void_p).value,
-                                        SMTO_BLOCK | SMTO_ABORTIFHUNG, 100,
-                                        ctypes.byref(res))
-        if ok:
-            return buf.value
-    except Exception:
-        pass
-    return ""
-
-
-def _pid_of(hwnd):
-    pid = wintypes.DWORD(0)
-    try:
-        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-    except Exception:
-        pass
-    return int(pid.value)
-
-
-NO_TITLE_CLS = {"IME", "CicMarshalWndClass", "OleMainThreadWndClass",
-                "SystemUserAdapterWindowClass", "MSCTFIME UI", "tooltips_class32"}
-TITLE_PER_S = 24
-
-
-def _visible(hwnd):
-    try:
-        return bool(user32.IsWindowVisible(hwnd))
-    except Exception:
-        return False
-
-
-def _maybe_title(hwnd, cls, ev):
-    """标题只有判据 3 用得上，代价却是每次最多 100ms 的 SendMessageTimeout。
-    2026-12-09 自测：光标/输入法正常工作时，IME、OleMainThread 这类辅助窗口每秒创建销毁几十个，
-    每个都取标题会把 /events 的 p95 从 2ms 拖到 16ms —— 所以三道闸：
-    destroy/hide 之后取不到（不取）；不可见窗口和已知无标题的辅助窗口不取；其余每秒最多 TITLE_PER_S 次。
-    #32770 是判据 1 的主角，永远取。
-    rename 也永远取（2026-12-09.3，review-2 M4）：判据 3 的补救机会只有改名那一刻，而 rename 频率
-    远低于 create/show；若与创建风暴共用每秒 24 次的桶，一次批量起窗就能把「空标题先弹、后改标题」
-    的真弹窗整条吃掉（已实测复现：同一秒 30 个 Button 占满桶 → 目标 rename 的 title 为空、/popups 漏档）。"""
-    if ev not in ("create", "show", "rename", "foreground"):
-        return ""
-    if cls == "#32770" or ev == "rename":
-        return _title_of(hwnd)
-    if cls in NO_TITLE_CLS or not _visible(hwnd):
-        return ""
-    b = STATE["title_bucket"]
-    now = time.time()
-    if now - b[0] >= 1.0:
-        b[0] = now
-        b[1] = 0
-    if b[1] >= TITLE_PER_S:
-        return ""
-    b[1] += 1
-    return _title_of(hwnd)
-
-
-def _on_event(hook, event, hwnd, idobj, idchild, tid, t_ms):
-    """钩子回调（OUTOFCONTEXT：跑在本进程自己的消息泵线程上）。
-    只做「当场能取到的东西」——窗口一销毁就查不到了；其余交给 writer 线程。
-    回调里绝不取标题：那条路最长 100ms，堵的是消息泵（取舍见 _maybe_title）。"""
-    try:
-        h = int(hwnd or 0)
-        if not h:
-            return
-        ev = EV_NAME.get(event)
-        if ev is None:
-            return
-        if ev != "foreground" and idobj != 0:
-            return                      # 只要窗口对象，不要菜单/光标那堆子对象
-        if ev != "foreground":
-            try:
-                root = user32.GetAncestor(h, GA_ROOT)
-            except Exception:
-                root = h
-            if root and int(root) != h:
-                return                  # 子控件事件不记，只记顶层窗口
-        Q.put_nowait({"t": time.time(), "ev": ev, "hwnd": h, "pid": _pid_of(h),
-                      "cls": _cls_of(h), "title": ""})
-    except Full:
-        STATE["drops"] += 1
-    except Exception as e:              # 回调里抛异常会打断消息泵，一律吞掉记数
-        STATE["werr"] = "%s: %s" % (type(e).__name__, e)
-
-
-_CB = _WinEventProc(_on_event)
-
-
-def _tail_last_seq(path):
-    """从文件尾部 8KB 找最后一条能解析的 seq。取不到就 -1。"""
-    try:
-        with open(path, "rb") as f:
-            f.seek(0, os.SEEK_END)
-            n = min(8192, f.tell())
-            f.seek(-n, os.SEEK_END)
-            tail = f.read().decode("utf-8", "replace")
-        for ln in reversed([x for x in tail.splitlines() if x.strip().startswith("{")]):
-            try:
-                return int(json.loads(ln)["seq"])
-            except Exception:
-                continue
-    except Exception:
-        pass
-    return -1
-
-
-def _resume_seq():
-    """seq 接着盘上最后一条数，而不是每次启动从 1 重来。
-    为什么：调用方拿 next_since 轮询，服务重启后 seq 若回到 1，它会永远等不到 > next_since 的新事件，
-    而且 jsonl 跨重启出现大段回退。轮转过的话当前文件可能是空的，所以 .1 也看一眼。"""
-    last = max(_tail_last_seq(OUT_FILE), _tail_last_seq(OUT_FILE + ".1"))
-    if last > 0:
-        STATE["total"] = last
-        _log("[事件流] seq 从盘上 %d 续" % last)
-
-
-def _open_out():
-    os.makedirs(OUT_DIR, exist_ok=True)
-    f = open(OUT_FILE, "ab", buffering=0)
-    try:
-        STATE["bytes"] = os.path.getsize(OUT_FILE)
-    except Exception:
-        STATE["bytes"] = 0
-    _FH[0] = f
-    return f
-
-
-def _rotate(f):
-    f.close()
-    try:
-        if os.path.exists(OUT_FILE + ".2"):
-            os.remove(OUT_FILE + ".2")
-        if os.path.exists(OUT_FILE + ".1"):
-            os.replace(OUT_FILE + ".1", OUT_FILE + ".2")
-        if os.path.exists(OUT_FILE):
-            os.replace(OUT_FILE, OUT_FILE + ".1")
-    except Exception as e:
-        STATE["file_err"] = "%s: %s" % (type(e).__name__, e)
-    return _open_out()
-
-
-def _is_dialog(cls, title, alive_ms):
-    if cls == "#32770":
-        return True
-    if alive_ms is not None and cls == "ConsoleWindowClass" and alive_ms < 3000:
-        return True
-    return bool(DIALOG_TITLE_RE.search(title or ""))
-
-
-def _cls_prefixes(raw):
-    """?cls= 的取值：逗号分隔多个类名前缀，strip + 小写化 + 去 `#` + 去重；空/缺省 = [] = 不过滤。
-    `#` 在 URL 里是片段分隔符（?cls=#32770 根本到不了服务端），所以两种写法都认：%2332770 / 32770。"""
-    vals = []
-    for part in (raw or [""])[0].split(","):
-        p = part.strip().lower().lstrip("#")
-        if p and p not in vals:
-            vals.append(p)
-    return vals
-
-
-def _cls_match(cls, prefixes):
-    """不区分大小写、忽略 `#` 的前缀匹配（prefixes 为空表示不过滤）。
-    前缀而不是全等：`?cls=Console` 能命中 ConsoleWindowClass，`?cls=32770` 也仍然精确。"""
-    if not prefixes:
-        return True
-    c = (cls or "").lower().lstrip("#")
-    return any(c.startswith(p) for p in prefixes)
-
-
-def _record(raw):
-    """writer 线程：算 seq / alive_ms / dialog，进环形缓冲、落盘、维护弹窗「发生次」。
-    只有「改内存里的几个字典」在锁里；取标题（最长 100ms）和落盘 flush（等磁盘）都在锁外——
-    /events 读的是内存，不该被这两件事拖成 25ms 的毛刺（自测第 3 项实测到的）。"""
-    h = raw["hwnd"]
-    ev = raw["ev"]
-    t = raw["t"]
-    if not raw["cls"]:
-        raw["cls"] = _cls_of(h)
-    if not raw["title"]:
-        # 回调里没取标题（会堵消息泵），这里按闸补一次；真补不到就留空，不影响事件本身。
-        raw["title"] = _maybe_title(h, raw["cls"], ev)
-    with _LOCK:
-        STATE["total"] += 1
-        STATE["run_events"] += 1       # 本轮计数：/health 的 events_total 用它，不跟 seq 混用
-        seq = STATE["total"]
-        first = FIRST.get(h)
-        if ev in ("create", "show"):
-            # 先 hide 再 show 的窗口算「新的一次出现」：alive_ms 重新从这次 show 起算。
-            if first is None or (ev == "show" and first.get("hide_at")):
-                first = {"first": t, "create": None, "show": None, "hide_at": None,
-                         "create_seq": None, "cls": "", "pid": 0, "title": ""}
-                FIRST[h] = first
-            if first.get(ev) is None:
-                first[ev] = t
-            if t < first["first"]:
-                first["first"] = t
-        # 身份回填：回调当场取不到的 cls/pid/title（窗口已销毁、或标题后到）在这里补齐。
-        # 出现时缓存，hide/destroy 回填——最后一条 destroy 也能归属到「谁弹的」，且类名判据不丢。
-        if first is not None:
-            if raw["cls"]:
-                first["cls"] = raw["cls"]
-            if raw["pid"]:
-                first["pid"] = raw["pid"]
-            if raw["title"]:
-                first["title"] = raw["title"]
-            if ev in ("hide", "destroy"):
-                if not raw["cls"]:
-                    raw["cls"] = first.get("cls") or ""
-                if not raw["pid"]:
-                    raw["pid"] = first.get("pid") or 0
-                if not raw["title"]:
-                    raw["title"] = first.get("title") or ""
-        if ev == "create" and first is not None:
-            first["create_seq"] = seq   # /popups 的 ev_seq.create 要能指到真正那条 create
-        alive = None
-        if ev in ("hide", "destroy") and first is not None:
-            base = first["first"]
-            alive = max(0, int(round((t - base) * 1000)))
-        if ev == "hide" and first is not None:
-            first["hide_at"] = t
-        if ev == "destroy" and first is not None:
-            FIRST.pop(h, None)
-        rec = {"seq": seq, "t": round(t, 3), "ev": ev, "hwnd": h, "pid": raw["pid"],
-               "cls": raw["cls"], "title": raw["title"], "dialog": _is_dialog(raw["cls"], raw["title"], alive)}
-        if alive is not None:
-            rec["alive_ms"] = alive
-        RECS.append(rec)
-        _occ_update(rec)
-        if len(FIRST) > 20000:          # 防泄漏窗口把字典撑爆（正常机器远到不了）
-            cut = t - 600
-            for k in [k for k, v in FIRST.items() if v["first"] < cut][:5000]:
-                FIRST.pop(k, None)
-    _write(rec)                         # 单 writer 线程，锁外写不会乱序
-
-
-def _occ_update(rec):
-    """弹窗「发生次」：同一次弹出只算一条；alive_ms 关闭时回填。
-    只有候选类/候选标题才进列表，避免普通窗口把 1024 条挤掉。
-    rename 也参与建档：先 Show 再改标题的框（WinForms/WPF 错误框）只有 rename 时标题才命中，
-    不纳入的话 /popups 会对它静默漏答；但 rename 不覆盖 seq/t（那是「这次弹出」的时刻，由 show 决定）。"""
-    h = rec["hwnd"]
-    ev = rec["ev"]
-    held = OCC.get(h)
-    if ev in ("create", "show", "rename"):
-        cls, title = rec["cls"], rec["title"]
-        if not (cls in DIALOG_CLASSES or DIALOG_TITLE_RE.search(title or "")):
-            return
-        if held is None or held.get("closed"):
-            first = FIRST.get(h) or {}
-            held = {"seq": rec["seq"], "t": rec["t"], "hwnd": h, "pid": rec["pid"],
-                    "cls": cls, "title": title, "alive_ms": None, "dialog": False,
-                    "closed": False, "closed_t": None,
-                    "t0": first.get("first") or rec["t"],
-                    "ev_seq": {"create": first.get("create_seq"), "show": None, "rename": None}}
-            OCC[h] = held
-            if len(POPUPS) == POPUP_RING:
-                # 满了：append 会挤掉最老一条。记住「被挤出记录里最晚的 t」，
-                # /popups 据此判断「这个时间窗里有没有可能丢过东西」（M5，不静默截断）。
-                old = POPUPS[0]
-                STATE["popup_evicted"] += 1
-                if old["t"] > STATE["popup_evict_t"]:
-                    STATE["popup_evict_t"] = old["t"]
-            POPUPS.append(held)
-        if cls:
-            held["cls"] = cls
-        if title:
-            held["title"] = title
-        held["ev_seq"][ev] = rec["seq"]
-        if ev == "show":
-            held["seq"] = rec["seq"]
-            held["t"] = rec["t"]
-        if _is_dialog(held["cls"], held["title"], None):
-            held["dialog"] = True
-        rec["dialog"] = bool(_is_dialog(cls, title, None) or rec["dialog"])
+    _LOCK["depth"] -= 1
+    if _LOCK["depth"] > 0:
         return
-    if ev in ("hide", "destroy") and held is not None and not held.get("closed"):
-        if held["alive_ms"] is None:
-            held["alive_ms"] = rec.get("alive_ms")
-        if _is_dialog(held["cls"], held["title"], rec.get("alive_ms")):
-            held["dialog"] = True
-            rec["dialog"] = True
-        held["closed"] = True           # hide 也算「这次弹出结束了」：之后再 show 是新的一次
-        held["closed_t"] = rec["t"]
-    if ev == "destroy":
-        OCC.pop(h, None)
-
-
-def _write(rec):
-    """逐行直写（二进制无缓冲）：每行一次 WriteFile，进程被强杀时盘上不会留下半行；
-    比文本流 write+flush 少一层拷贝，事件洪水时（每秒几十条）省的是纯 syscall 开销。"""
-    f = _FH[0]
+    f = _LOCK["f"]
+    _LOCK["f"] = None
     if f is None:
         return
     try:
-        data = (json.dumps(rec, ensure_ascii=False) + "\n").encode("utf-8")
-        if STATE["bytes"] + len(data) > MAX_BYTES:
-            f = _rotate(f)
-        f.write(data)
-        STATE["bytes"] += len(data)
-    except Exception as e:
-        STATE["file_err"] = "%s: %s" % (type(e).__name__, e)
-
-
-def _writer():
-    while True:
-        item = Q.get()
-        try:
-            if item is None:
-                return
-            _record(item)
-        except Exception as e:
-            STATE["werr"] = "%s: %s" % (type(e).__name__, e)
-
-
-def _hook_thread(force_fail=False):
-    _dpi_pin()
-    if force_fail:
-        with _LOCK:
-            STATE["hooked"] = False
-            STATE["hook_error"] = "打桩：SetWinEventHook 返回 0（--hook-fail）"
-        _log("[事件流] 钩子打桩失败（自测用）")
-        return
+        import msvcrt
+        f.seek(0)
+        msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+    except Exception:
+        pass
     try:
-        handles = []
-        for ev in HOOK_EVENTS:
-            hk = user32.SetWinEventHook(ev, ev, None, _CB, 0, 0,
-                                        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS)
-            if not hk:
-                raise OSError("SetWinEventHook(%#x) 返回 0，err=%s" % (ev, ctypes.GetLastError()))
-            handles.append(hk)
-        _KEEP.extend(handles)
-        with _LOCK:
-            STATE["hooked"] = True
-            STATE["hook_error"] = ""
-            STATE["hook_handles"] = len(handles)
-        _log("[事件流] 钩子已挂 %d 类事件" % len(handles))
-    except Exception as e:
-        with _LOCK:
-            STATE["hooked"] = False
-            STATE["hook_error"] = "%s: %s" % (type(e).__name__, e)
-        _log("[事件流] 钩子挂不上：" + STATE["hook_error"])
-        return                          # 不偷偷退化成空轮询：/health 会一直报 hooked:false
-    msg = wintypes.MSG()
-    while True:
-        try:
-            r = user32.GetMessageW(ctypes.byref(msg), None, 0, 0)
-        except Exception as e:
-            with _LOCK:
-                STATE["hooked"] = False
-                STATE["hook_error"] = "消息泵异常 %s: %s" % (type(e).__name__, e)
-            return
-        if r <= 0:
-            return
-        user32.TranslateMessage(ctypes.byref(msg))
-        user32.DispatchMessageW(ctypes.byref(msg))
-
-
-def _bad(msg):
-    return {"ok": False, "err": msg}
-
-
-class _Srv(ThreadingHTTPServer):
-    """常驻 worker 池，替掉 ThreadingMixIn 的「一连接一线程」。
-    2026-12-09 实测：每请求新建线程约 2ms，尾巴上偶发 12ms —— 全落在 /events 的 p95 上；
-    事件洪水（光标工作时每秒上百个 create/destroy）时更明显。池子是 8 个，队列满了直接关连接。
-    长连接会占住 worker，所以 H.timeout=30s：空闲连接 30 秒后自己断。"""
-    daemon_threads = True
-    pool_size = 8
-
-    def server_bind(self):
-        ThreadingHTTPServer.server_bind(self)
-        self._pq = Queue(maxsize=256)
-        for i in range(self.pool_size):
-            threading.Thread(target=self._pool_worker, name="http-%d" % i, daemon=True).start()
-
-    def _pool_worker(self):
-        while True:
-            item = self._pq.get()
-            if item is None:
-                return
-            request, client_address = item
-            try:
-                self.process_request_thread(request, client_address)
-            except Exception:
-                pass
-            finally:
-                try:
-                    self.shutdown_request(request)
-                except Exception:
-                    pass
-
-    def process_request(self, request, client_address):
-        try:
-            self._pq.put_nowait((request, client_address))
-        except Full:
-            self.shutdown_request(request)
-
-
-class H(BaseHTTPRequestHandler):
-    protocol_version = "HTTP/1.1"
-    timeout = 30                       # 空闲长连接占住 worker 的上限（见 _Srv）
-
-    def log_message(self, *a):
+        f.close()
+    except Exception:
         pass
 
-    def _send(self, obj, code=200):
-        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
 
-    def do_GET(self):
-        try:
-            u = urlparse(self.path)
-            qs = parse_qs(u.query)
-            if u.path in ("/health", "/healthz"):
-                with _LOCK:
-                    self._send({"ok": True, "hooked": STATE["hooked"],
-                                "hook_events": STATE["hook_handles"],
-                                "hook_error": STATE["hook_error"],
-                                "ring_size": len(RECS), "events_total": STATE["run_events"],
-                                "seq_last": STATE["total"],
-                                "uptime_s": round(time.time() - STATE["started"], 1),
-                                "version": VERSION, "pid": os.getpid(),
-                                "file": OUT_FILE, "file_err": STATE["file_err"],
-                                "drops": STATE["drops"], "werr": STATE["werr"]})
-                return
-            if u.path == "/events":
-                try:
-                    since = int(qs.get("since", ["0"])[0])
-                    limit = int(qs.get("limit", ["200"])[0])
-                except (TypeError, ValueError):
-                    self._send(_bad("since/limit 必须是整数"), 400)
-                    return
-                if since < 0 or limit <= 0:
-                    self._send(_bad("since 必须 >=0、limit 必须 >0"), 400)
-                    return
-                limit = min(limit, 2000)
-                with _LOCK:
-                    # 环形最多 4096 条；从尾巴往前扫到够数就停，别为 200 条把整个环深拷贝一遍
-                    out = []
-                    for r in reversed(RECS):
-                        if r["seq"] <= since:
-                            break
-                        out.append(dict(r))
-                        if len(out) >= limit:
-                            break
-                    out.reverse()
-                    total = STATE["total"]
-                    gap = bool(RECS) and since + 1 < RECS[0]["seq"]
-                self._send({"ok": True, "events": out, "next_since": out[-1]["seq"] if out else since,
-                            "events_total": STATE["run_events"], "seq_last": total, "gap": gap})
-                return
-            if u.path == "/popups":
-                try:
-                    ms = int(qs.get("ms", ["60000"])[0])
-                except (TypeError, ValueError):
-                    self._send(_bad("ms 必须是整数"), 400)
-                    return
-                if ms <= 0 or ms > 86400000:
-                    self._send(_bad("ms 必须在 1..86400000 之间"), 400)
-                    return
-                prefixes = _cls_prefixes(qs.get("cls"))
-                now = time.time()
-                cut = now - ms / 1000.0
-                with _LOCK:
-                    ring_len = len(POPUPS)
-                    evict_t = STATE["popup_evict_t"]
-                    out = [dict(o) for o in POPUPS
-                           if o["dialog"] and (o["t"] >= cut or (o["closed_t"] or 0) >= cut)
-                           and _cls_match(o["cls"], prefixes)]
-                out.sort(key=lambda o: o["seq"])
-                # 环挤出过记录、且被挤出记录仍可能落在窗内 → 明说「这不是全量」，别让调用方
-                # 把「环里只剩 1024 条」当成「这段时间只弹过这么多次」（review-2 M5）。
-                truncated = bool(evict_t and evict_t >= cut)
-                self._send({"ok": True, "ms": ms,
-                            "cls": ",".join(prefixes) if prefixes else None,
-                            "popups": out, "total_matched": len(out),
-                            "truncated": truncated, "ring_size": ring_len,
-                            "ring_limit": POPUP_RING})
-                return
-            self._send({"ok": False, "err": "unknown path",
-                        "paths": ["/health", "/events", "/popups"]}, 404)
-        except Exception as e:
+def _spill(path, do_fsync=True):
+    """把 _BUF 里的字节真正写到盘上。do_fsync=True 时再 fsync 一次（taskkill /F 也不丢）。"""
+    data = _BUF.get("data") or b""
+    if not data:
+        return True
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0), 0o644)
+    except Exception:
+        return False
+    try:
+        os.write(fd, data)
+        if do_fsync:
             try:
-                self._send(_bad("%s: %s" % (type(e).__name__, e)), 500)
+                os.fsync(fd)
             except Exception:
                 pass
-
-
-def main():
-    ap = argparse.ArgumentParser(description="窗口事件流水（只读，127.0.0.1）")
-    ap.add_argument("--port", type=int, default=int(os.environ.get("SPINE_EVENTS_PORT") or PORT))
-    ap.add_argument("--hook-fail", action="store_true", help="打桩：让 SetWinEventHook 返回 0（自测用）")
-    a = ap.parse_args()
-    _dpi_capture()
-    _open_out()
-    _resume_seq()
-    threading.Thread(target=_writer, name="ev-writer", daemon=True).start()
-    force = a.hook_fail or os.environ.get("SPINE_EVENTS_HOOK_FAIL") == "1"
-    threading.Thread(target=_hook_thread, args=(force,), name="ev-hook", daemon=True).start()
-    srv = _Srv(("127.0.0.1", a.port), H)
-    srv.request_queue_size = 64        # 默认 5：事件洪水时连接排队会让客户端 connect 卡到半秒
-    srv.daemon_threads = True
-    print(json.dumps({"ok": True, "listen": "127.0.0.1:%d" % a.port, "pid": os.getpid(),
-                      "file": OUT_FILE, "version": VERSION}, ensure_ascii=False), flush=True)
-    try:
-        srv.serve_forever()
-    except KeyboardInterrupt:
-        pass
+    except Exception:
+        return False
     finally:
         try:
-            srv.server_close()
+            os.close(fd)
         except Exception:
             pass
+    _BUF["data"] = b""
+    return True
+
+
+def EV_PATH():
+    """当前落点：SPINE_EV_PATH 优先（测试用临时文件），否则 运行\事件流.jsonl。"""
+    p = (os.environ.get("SPINE_EV_PATH") or "").strip()
+    return p or DEFAULT_PATH
+
+
+def _mut():
+    return (os.environ.get("SPINE_EV_MUT") or "").strip().lower()
+
+
+def _now_ts():
+    t = time.time()
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t)) + ".%03d" % int((t % 1) * 1000)
+
+
+def _ms(v):
+    """闸耗时：只收非负整数毫秒/秒以外的怪值一律 None（不编）。"""
+    try:
+        if v is None or isinstance(v, bool):
+            return None
+        n = int(float(v))
+        return n if n >= 0 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _num(v):
+    try:
+        if isinstance(v, bool):
+            return None
+        return int(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _rect4(v):
+    """窗口矩形 [x, y, w, h]（屏幕物理像素）；形状/数字不对一律 null。
+
+    2026-12-12（节点 4fb893ef）：start 行的 target_rect 只收这一种形状，与 hud_frame 的
+    _rect_of 对齐。w/h ≤ 0 的当没有——零宽矩形贴不出框，写进流里只会让人以为有目标。
+    """
+    if not isinstance(v, (list, tuple)) or len(v) != 4:
+        return None
+    out = []
+    for x in v:
+        n = _num(x)
+        if n is None:
+            return None
+        out.append(n)
+    if out[2] <= 0 or out[3] <= 0:
+        return None
+    return out
+
+
+def at_of(point, scale=None):
+    """落点两套坐标。
+
+    point 是脊髓的落点（契约=屏幕**物理**像素，见 坐标.py）；scale 是该点所在显示器的缩放
+    （坐标.scale_at，查不到就 1.0）。物理取整原样；逻辑=物理/scale，取不到 scale 就留 null
+    （宁愿空着，也不拿物理冒充逻辑——那是编）。point 取不到 → 两项都 null。
+    """
+    if not isinstance(point, (list, tuple)) or len(point) < 2:
+        return {"logical": None, "physical": None}
+    x, y = _num(point[0]), _num(point[1])
+    if x is None or y is None:
+        return {"logical": None, "physical": None}
+    phys = [x, y]
+    try:
+        s = float(scale if scale is not None else 1.0)
+    except (TypeError, ValueError):
+        s = 1.0
+    if s <= 0:
+        return {"logical": None, "physical": phys}
+    return {"logical": [int(round(x / s)), int(round(y / s))], "physical": phys}
+
+
+def _tail_last_seq(f, size):
+    """从文件末尾反读，找最后一条能解析且带 int seq 的行。不假设「最后一行一定是好的」。
+
+    变异档（--变异 seq1）故意把 seq 压成 1，那几行是本模块自己写下的「坏样本」，标了
+    mut/seq_bad。续号只认真实动作的行：遇到 seq_bad 就跳过，否则一次变异会把后面的
+    真实动作永久拖回 1、2、3……（2026-12-12 实测踩到过）。
+    """
+    if size <= 0:
+        return 0
+    try:
+        f.seek(max(0, size - 1048576))
+        tail = f.read()
+    except Exception:
+        return 0
+    for raw in reversed(tail.split(b"\n")):
+        s = raw.strip()
+        if not s:
+            continue
         try:
-            if _FH[0]:
-                _FH[0].close()
+            d = json.loads(s.decode("utf-8", "replace"))
         except Exception:
-            pass
+            continue
+        if not isinstance(d, dict):
+            continue
+        if d.get("seq_bad") or d.get("mut"):
+            continue
+        v = _num(d.get("seq"))
+        if v is not None:
+            return v
+    return 0
+
+
+def _put(rec):
+    """唯一写入口：加锁 → 续 seq → 追加一行 → flush(+fsync) → 解锁。返回写下的 seq 或 None。
+
+    任何异常都在这里被吃掉：事件流坏了不许连累动作（调用方拿到 None 继续走自己的路）。
+    """
+    path = EV_PATH()
+    try:
+        d = os.path.dirname(os.path.abspath(path))
+        if d:
+            os.makedirs(d, exist_ok=True)
+    except Exception:
+        pass
+    lockf = path + ".lock"
+    _lock_file(lockf)
+    try:
+        size0 = 0
+        try:
+            size0 = os.path.getsize(path)
+        except OSError:
+            size0 = 0
+        if _mut() == "seq1":
+            seq = 1
+        else:
+            if _CACHE.get("path") != path or _CACHE.get("size") != size0 or size0 <= 0:
+                last = 0
+                if size0 > 0:
+                    try:
+                        with open(path, "rb") as rf:
+                            last = _tail_last_seq(rf, size0)
+                    except Exception:
+                        last = 0
+                # 反读到的和内存缓存取大：防别的写者刚写完、缓存还没更新
+                _CACHE.update({"path": path, "seq": max(last, int(_CACHE.get("seq") or 0)), "size": size0})
+            seq = int(_CACHE.get("seq") or 0) + 1
+        out = dict(rec)
+        out["seq"] = seq
+        line = json.dumps(out, ensure_ascii=False) + "\n"
+        _BUF["data"] = (_BUF.get("data") or b"") + line.encode("utf-8")
+        if _mut() != "noflush":
+            if not _spill(path, True):
+                _CACHE.update({"path": path, "seq": seq, "size": -1})
+                return None
+        elif len(_BUF["data"]) >= _BUF_MAX:
+            # 变异档也要有个上限：攒到 64KB 才落盘，保证变异档本身不会把内存吃爆
+            if not _spill(path, False):
+                return None
+        try:
+            _CACHE.update({"path": path, "seq": seq, "size": os.path.getsize(path)})
+        except OSError:
+            _CACHE.update({"path": path, "seq": seq, "size": -1})
+        return seq
+    except Exception:
+        return None
+    finally:
+        _unlock_file()
+
+
+def emit(phase, verb, target=None, at=None, gate=None, state=None, ms=None,
+         why="", pid=None, trace=None, target_hwnd=None, target_rect=None):
+    """所有动词共用的唯一写入口。返回写下的 seq；写不进返回 None（动作不受影响）。
+
+    phase: start / end / error。state 只对 end 有意义（三态 true/false/"unknown"）。
+
+    2026-12-12（节点 4fb893ef）：加 target_hwnd / target_rect —— HUD 要靠 **start 行** 就知道
+    「这一笔贴谁」。原来这两个字段只藏在 end 行的回执 data.target 里，HUD 只好用「start 空就等
+    end 补」的降级路径，于是看见动作的时间从「落下那一刻」推后到「动作做完」。加的是两个纯追加
+    字段：老写者不传就是 null，老读者不看就当没这回事（schema 只增不改）。
+    """
+    try:
+        ph = str(phase or "").strip().lower()
+        if ph not in ("start", "end", "error"):
+            ph = "end"
+        rec = {"ts": _now_ts(), "phase": ph, "verb": str(verb or "")[:64],
+               "target": target, "at": at, "gate": gate,
+               "state": state if ph == "end" else None,
+               "ms": _ms(ms), "why": str(why or "")[:300],
+               "pid": int(pid if pid is not None else os.getpid()),
+               "trace": (str(trace) if trace else None),
+               "target_hwnd": _num(target_hwnd), "target_rect": _rect4(target_rect)}
+        return _put(rec)
+    except Exception:
+        return None
+
+
+def error(verb, code="io", trace=None, why=""):
+    """写失败时的尽力记录：同一条流里补一条 phase:"error"。失败也不抛。"""
+    try:
+        return emit("error", verb, why="%s: %s" % (code, str(why or "")[:200]) if why else code,
+                    trace=trace)
+    except Exception:
+        return None
 
 
 if __name__ == "__main__":
-    main()
+    # 手工查一条：python 事件流.py probe
+    v = sys.argv[1] if len(sys.argv) > 1 else "__probe"
+    s1 = emit("start", v)
+    s2 = emit("end", v, state=True, ms=0, why="手工探针")
+    print(json.dumps({"ok": s1 is not None and s2 is not None, "path": EV_PATH(),
+                      "seq": [s1, s2]}, ensure_ascii=False))

@@ -57,9 +57,229 @@ MODELS = {"omni_icon": r"E:\models\OmniParser-v2\icon_detect\model.pt",
           "ui_detect": os.environ.get("SPINE_MODEL_UI") or os.path.join(BASE, "训练", "ui-detect", "det", "runs", "ui3", "weights", "best.pt")}
 _T = None
 
+# ==== 事件流（2026-12-12，节点 ad584ae7）：一处写入函数，所有动词共用 ====
+# 口径：写入只发生在 trace_begin / trace_end —— 那是 __main__ 里包住 main() 的唯一出口，
+# 任何动词（含走 HTTP 服务、走子进程的）都必然经过，不靠各动词自己记得写。
+# 写失败一律吞掉（_ev_emit 自己 try 过两遍）：事件流坏了不许连累动作。
+# 谁写这一行：pid 就是本进程；测试强杀的就是它，所以写入必须真在这个进程里发生。
+_Ev = None
+_EV_DOWN = [False]   # 事件流导入/写入彻底失败后短路，避免每条动作都去撞同一面墙
+_EV_OFF = [False]    # 本进程只做编排、真活在子进程里（plan run/step）→ 自己不写，免得 3 步变 8 行
+_NO_EV = [False]     # 父进程调 plan 时给子进程带的环境标记
+_EV_GATE = [None]    # 本动词最近一次闸结论（只用来给 error 行补 target）
+
+
+def _ev_mod():
+    """延迟加载 事件流 模块；只加载一次，失败后短路。"""
+    global _Ev
+    if _Ev is not None:
+        return _Ev
+    if _EV_DOWN[0]:
+        return None
+    try:
+        import 事件流 as _m
+        _Ev = _m
+        return _m
+    except Exception:
+        _EV_DOWN[0] = True
+        return None
+
+
+def _ev(argv0):
+    """这个进程还该不该写事件流。
+
+    plan 是编排不是动作：它把每一步交给子进程（plan_cmd 里 subprocess.run 脊髓统.py <verb>），
+    子进程会各写各的一对 start/end。父进程再写，3 步就成 8 行——事件流里一条动作被记两遍。
+    所以父进程不写。
+    """
+    try:
+        if _EV_OFF[0] or _NO_EV[0]:
+            return False
+        if len(sys.argv) > 2 and str(argv0) == "plan" and str(sys.argv[2]).lower() in ("run", "step"):
+            return False
+        return True
+    except Exception:
+        return True
+
+
+def _ev_emit(phase, name, at=None, state=None, ms=None, why="", trace=None, gate=None,
+             target_hwnd=None, target_rect=None):
+    """唯一出口的薄封装：失败两次就短路，绝不把异常抛给动作。
+
+    2026-12-12（节点 4fb893ef）：多带两个纯追加字段 target_hwnd / target_rect。老调用点不传
+    就是 null；写不进去（老版本 事件流 模块不认这两个 kw）也是 null，不影响动作。
+    """
+    if not _ev(name):
+        return None
+    m = _ev_mod()
+    if m is None:
+        return None
+    try:
+        try:
+            return m.emit(phase, name, at=at, state=state, ms=ms, why=why, trace=trace,
+                          gate=gate, target_hwnd=target_hwnd, target_rect=target_rect)
+        except TypeError:
+            # 事件流 模块还是老签名（没这两个 kw）→ 退回原样，不因为追加字段把一条动作弄丢
+            return m.emit(phase, name, at=at, state=state, ms=ms, why=why, trace=trace, gate=gate)
+    except Exception:
+        return None
+
+
+def _ev_at(pt):
+    """落点两套坐标（逻辑/物理各一份）。
+
+    物理像素来自脊髓自己的落点契约；逻辑 = 物理 / 该点所在显示器的缩放（坐标.scale_at）。
+    取不到坐标或取不到缩放就留 null —— 宁可空着，不拿物理冒充逻辑（那是编）。
+    """
+    if not pt:
+        return None
+    try:
+        s = None
+        if _XY is not None:
+            try:
+                s = float(_XY.scale_at(int(pt[0]), int(pt[1])))
+            except Exception:
+                s = None
+        m = _ev_mod()
+        if m is not None and hasattr(m, "at_of"):
+            return m.at_of(pt, s)
+    except Exception:
+        pass
+    try:
+        return {"logical": None, "physical": [int(pt[0]), int(pt[1])]}
+    except Exception:
+        return None
+
+
+def _ms_or_none(v):
+    try:
+        if v is None or isinstance(v, bool):
+            return None
+        n = int(round(float(v)))
+        return n if n >= 0 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _ev_note_gate(got, target, t0, ms=None):
+    """记一笔闸结论（run_motor 在闸出结论的**唯一**处调）。
+
+    refused：闸拒了、没派发；pass：闸放行了。耗时 = 从 run_motor 进门到闸出结论；
+    两者都没有就留 null——不编。
+    """
+    try:
+        _EV_GATE[0] = {"verdict": "refused" if got else "pass",
+                       "target": str(target or "none"),
+                       "ms": (_ms_or_none(ms) if ms is not None
+                              else _ms_or_none((time.time() - t0) * 1000))}
+    except Exception:
+        pass
+
+
+def _ev_state_of(data, rc):
+    """回执三态 → 事件流 state：ok→true / no_effect→false / refused→"unknown"（不知道，不硬判成败）。"""
+    st = None
+    try:
+        st = _receipt_state(data, rc)
+    except Exception:
+        st = None
+    if st == "ok":
+        return True
+    if st == "refused":
+        return "unknown"
+    if st == "no_effect":
+        return False
+    try:
+        if "ok" in (data or {}):
+            return True if data.get("ok") is True else False
+    except Exception:
+        pass
+    return True if rc == 0 else False
+
+
 
 def _trace_id():
     return "t" + time.strftime("%Y%m%d-%H%M%S") + "-" + str(int((time.time() % 1) * 1000)).zfill(3)
+
+
+# 2026-12-12（节点 4fb893ef）：start 行带目标。
+# 原来 start 只带 trace，HUD 得等 end 行回执里的 data.target 才知道该贴谁 —— 于是「看见动作」
+# 被推后到「动作做完」，还逼着 HUD 写了一条「start 空就由 end 补齐」的降级路径。这里让目标在
+# start 那一刻就落地：**只从参数推**（不看执行结果、不猜标题、不拿回执倒填）。
+# 动词白名单：只给「会碰到某个真实窗口」的动词带目标；status/verbs/windows/lease/ledger 这类
+# 没有目标，恒 null —— 「无目标就不许有 hwnd」是测试断言的一部分，别顺手放宽。
+_EV_START_TARGET_VERBS = frozenset({
+    "find", "act", "see", "elements", "menu", "menupath",
+    "msg", "settext", "focus", "type", "key", "keyseq",
+    "click", "rclick", "dbl", "drag", "hover", "scroll", "choose",
+})
+
+
+def _ev_start_target(verb):
+    """(target_hwnd, target_rect) —— start 行要带的目标；推不出就给 (None, None)。
+
+    推导顺序（全部来自 **命令行参数**，与执行结果无关）：
+      1) --hwnd 直给（>0 才算）；
+      2) 没带 --rel 的 --x/--y：window_at 反查那个点上是谁的顶层窗；
+         落在桌面/壁纸类窗口上不算目标（那种 hwnd 写进流里就是假目标）；
+      3) --window 标题片段 → _hwnd_for_title；
+      4) 只有键盘类动词（不带窗口也要打字）才退到前台窗。
+    矩形一律是屏幕**物理**像素 [x, y, w, h]（与 坐标.py 的落点契约同一套）。
+    """
+    try:
+        v = str(verb or "").strip().lower()
+        if v not in _EV_START_TARGET_VERBS:
+            return None, None
+        hw = 0
+        raw = arg("--hwnd", None)
+        if raw is not None:
+            try:
+                n = int(str(raw).strip().lstrip("+"))
+            except (TypeError, ValueError):
+                n = 0
+            if n > 0:
+                hw = n
+        if not hw and not has("--rel"):
+            xs, ys = arg("--x", None), arg("--y", None)
+            if xs is not None and ys is not None:
+                try:
+                    px, py = int(str(xs).strip()), int(str(ys).strip())
+                except (TypeError, ValueError):
+                    px = py = None
+                if px is not None and py is not None:
+                    got, cls, _title = window_at(px, py)
+                    if got and not is_desktop(cls):
+                        hw = int(got)
+        if not hw:
+            want = arg("--window", None)
+            if want and str(want).strip() and str(want).strip() != "@fg":
+                try:
+                    hw = int(_hwnd_for_title(str(want)) or 0)
+                except Exception:
+                    hw = 0
+        if not hw and v in _GATE_KEY_ACTIONS:
+            try:
+                hw = int(_fg_hwnd() or 0)
+            except Exception:
+                hw = 0
+        if not hw:
+            return None, None
+        box = None
+        try:
+            box = _win_rect(hw)
+        except Exception:
+            box = None
+        rect = None
+        if box and len(box) >= 4:
+            try:
+                rect = [int(box[0]), int(box[1]), int(box[2]) - int(box[0]), int(box[3]) - int(box[1])]
+            except Exception:
+                rect = None
+            if rect is not None and (rect[2] <= 0 or rect[3] <= 0):
+                rect = None
+        return hw, rect
+    except Exception:
+        return None, None
 
 
 def model_flags():
@@ -76,6 +296,13 @@ def trace_begin(verb):
           "verb": verb, "mode": MODE, "stages": [],
           "parent": arg("--trace-parent", None),
           "window": arg("--window", "") or ""}
+    # 事件流 start：唯一出口的第一笔。放在最前——动作还没做，行就已经能被别人读走（一行一落）。
+    # 2026-12-12（节点 4fb893ef）：目标也在这一笔里落地（只从参数推，见 _ev_start_target）。
+    try:
+        _st_hw, _st_rect = _ev_start_target(verb)
+        _ev_emit("start", verb, trace=_T.get("id"), target_hwnd=_st_hw, target_rect=_st_rect)
+    except Exception:
+        pass
     _live()
 
 
@@ -379,6 +606,24 @@ def trace_end(rc, blob):
         json.dump(live, open(TRACELIVE, "w", encoding="utf-8"), ensure_ascii=False)
     except Exception:
         pass
+    # 事件流 end：唯一出口的第二笔（与 start 同一个函数、同一份字段表）。
+    # at 必须是动作真实落点（取不到 null），gate 必须是闸真实结论（没有闸就写 n/a，不空着不说这话）。
+    try:
+        _pt_ev = None
+        try:
+            _pt_ev = _receipt_point(data)
+        except Exception:
+            _pt_ev = None
+        _g_ev = _EV_GATE[0] if isinstance(_EV_GATE[0], dict) else None
+        _ev_emit("end", _T.get("verb"), at=_ev_at(_pt_ev),
+                 state=_ev_state_of(data, rc), ms=line.get("ms"), why=why,
+                 trace=_T.get("id"),
+                 gate=({"verdict": _g_ev.get("verdict"), "ms": _g_ev.get("ms"),
+                        "target": _g_ev.get("target")} if _g_ev else
+                       {"verdict": "n/a", "ms": None, "target": "none"}))
+        _EV_GATE[0] = None
+    except Exception:
+        pass
     _T = None
 
 
@@ -480,6 +725,12 @@ def plan_cmd():
             return 1, json.dumps({"ok": False, "why": "写计划失败：%s" % str(e)[:100]}, ensure_ascii=False)
         return 0, json.dumps({"ok": True, "saved": path, "steps": len(steps)}, ensure_ascii=False)
     if sub in ("run", "step"):
+        # 事件流（ad584ae7）：plan 只做编排，真动作在下面的子进程里跑；子进程各自写 start/end。
+        # 父进程若也写，3 步会变 8 行、同一条动作在流里被记两遍。这里一句话关掉本进程的写入。
+        try:
+            _NO_EV[0] = True
+        except Exception:
+            pass
         if os.path.exists(os.path.join(HERE, "STOP")):
             return 3, json.dumps({"ok": False, "stopped": True,
                                   "why": "STOP 文件存在：计划执行已停用（删掉 %s 恢复）" % os.path.join(HERE, "STOP")},
@@ -990,7 +1241,13 @@ def run_motor(*args, timeout=120):
       定位不到目标就**拒绝并报 need_user**，一个键都不发（判不了就不动）。
     """
     _act = _motor_action(args)
+    _gt0 = time.time()
     _g, _g_target = gate_decision(_act, args)
+    # 事件流 gate：这是「闸出结论」的唯一处。拒没拒、判的是谁、判了多久，只在这记一笔。
+    try:
+        _ev_note_gate(_g, _g_target, _gt0)
+    except Exception:
+        pass
     if _g:
         return _gate_refusal(_act, _g, args, _g_target)
     rc, out = _run_motor_raw(*args, timeout=timeout)
@@ -1073,7 +1330,7 @@ _UNIVERSAL_ARGS = frozenset({
                   })
 
 _VERB_ARGS = {
-    "act": ("name", "window", "dry", "by", "try", "no-try", "lite", "settle", "expect", "force", "cls", "x", "y"),
+    "act": ("name", "window", "dry", "by", "try", "no-try", "lite", "settle", "expect", "force", "cls", "x", "y", "text"),
     "arc": ("name", "dry"),
     "click": ("x", "y", "window", "dry", "rel", "name", "selector", "by", "nth", "fuzzy", "force", "guard-same", "allow-covering", "expect", "lite", "settle", "handle", "refind", "elem-state", "no-snap", "full", "owner", "interface", "allow-repeat", "expect-build", "expect-instance", "expect-no-effect", "expect-nonce", "no-change-frames", "repeat-cap", "repeat-window"),
     "dbl": ("x", "y", "window", "dry", "rel", "allow-covering", "handle", "owner",
@@ -2511,7 +2768,12 @@ def _last_json(blob):
                 return json.loads(s)
             except Exception:
                 continue
-    return {"ok": False, "raw": (blob or "")[-160:]}
+    # 2026-12-12（节点 1a12a1ca）：非 JSON 输出也要带 why。以前只留 raw 尾部，
+    # 于是「UIA 抛 COMError」这种现场在回执里只剩 reason=failed + 一段 traceback 碎片，
+    # 读的人分不清是参数错、目标不在、还是界面子系统没应答。why 只取最后一行原文，不改写。
+    _tail = [x.strip() for x in (blob or "").splitlines() if x.strip()]
+    _why = ("子进程没给 JSON 回执；最后一行：%s" % _tail[-1][-180:]) if _tail else "子进程没有任何输出"
+    return {"ok": False, "why": _why, "raw": (blob or "")[-160:]}
 
 
 def is_edit(info):
@@ -3931,6 +4193,9 @@ def guard_common(cx, cy, want_win, rel=False, allow_covering=False, verb="click"
     if want_win and (want_win.lower() in _WALIAS):
         want_win = "Program Manager"
     if want_win and (want_win.lower() not in (_wtitle or "").lower()) and not hwnd_is_target(_hwnd, want_win):
+        # 2026-12-12（节点 1a12a1ca）：指名了窗口、落点却在别的窗口上——这是「那个窗口不在这个点上」，
+        # 也就是目标不在现场，reason 落 target_missing（原 point_on_window 只在回执里出现过一次，
+        # 判据侧没人按它分流，读者却会把「窗口不在这」读成「点了但失败了」）。why 原文不动。
         return _ret(2, {"ok": False, "why": "坐标不在窗口 %r 上（落点窗口=%r），已拒绝、未移动鼠标" % (want_win, _wtitle)}, "point_on_window")
     # 中心点是什么控件（Kimi 建议的硬门槛）。默认只记录不拒绝——要严格模式加 --strict-type。
     # 2026-11-27（t4 快路）：走 --handle 时用句柄里存的 ctl，不再重打 UIA 控件查询（control_at）。
@@ -6835,6 +7100,13 @@ def ops_cmd(spec=None):
     rc=124 / timed_out=true（不把常驻服务拖住）；不给仍按老路进程内跑。"""
     import io
     global _T
+    # 事件流（ad584ae7）：与 plan 同理——ops 是编排，每一步真有副作用的动作都会各自重入
+    # 脊髓统.py 并写下自己的 start/end（见 _run_op_isolated / 进程内分支的 trace_begin），
+    # 外层若也写就成了「一条动作记两遍」。所以外层只留 path（子步骤的 --trace-parent）不写事件。
+    try:
+        _NO_EV[0] = True
+    except Exception:
+        pass
     _outer_T = _T          # 外层那条 ops 的 trace 先收起来，逐步各记一条，最后再还给外层
     spec = spec or arg("--ops", "") or arg("--ops-file", "")
     ops, err = _ops_parse(spec)
@@ -6858,7 +7130,7 @@ def ops_cmd(spec=None):
             break
         argv = ["脊髓统.py", verb]
         for k, v in op.items():
-            if k in ("do", "verb", "stop_on_fail", "note", "timeout_ms"):
+            if k in ("do", "verb", "stop_on_fail", "note", "timeout_ms", "skip_in_service"):
                 continue
             if v is True:
                 argv.append("--" + k)
@@ -7491,6 +7763,34 @@ def _验收折叠摘要(v):
     return out
 
 
+def _reason_from_receipt(d):
+    """失败回执的 reason 兜底（2026-12-12，节点 1a12a1ca）。
+
+    只在这一种情况下被调用：回执 ok=false 且自己没写 reason。以前一律写 "failed"，
+    于是「窗口根本不在」「弧不存在」「页面路由没记录」「任务句柄过期」这些**目标不在现场**
+    的失败全被读成「执行失败」，判据与实际现场对不上（示例自证 14 条红就是这么来的）。
+    判据只读回执里已有的文本，一个字都不改写；命中不了仍落 "failed"。
+    """
+    _txt = " ".join(str(d.get(_k) or "") for _k in
+                    ("why", "error", "raw", "state_why", "detail", "hint", "msg"))
+    # 先分「坐标不对」和「目标不在」：坐标不对是调用方给错了点（bad_coords），
+    # 目标不在是名字找不到（target_missing）——两者读起来都是「没点到」，但改法完全不同。
+    for _h in ("坐标不在窗口", "算不出窗口", "不知道滚在哪"):
+        if _h in _txt:
+            return "bad_coords"
+    # 界面子系统自己抛了（UIA/COM 事件订户失效之类）：不是调用方给错参数，也不是名字找不到，
+    # 是「那边这次没应答」——按 no_response 落，重试通常就好（judge 侧 no_response 也在目标类里）。
+    for _h in ("COMError", "事件无法调用任何订户", "UIA provider", "uiautomation"):
+        if _h in _txt:
+            return "no_response"
+    for _h in ("解析失败", "找不到窗口", "没找到窗口", "没有这条弧", "没有这个任务",
+               "没记录这个页面的路由", "句柄无效或窗口已关闭", "没有同名",
+               "没有匹配", "不存在"):
+        if _h in _txt:
+            return "target_missing"
+    return "failed"
+
+
 def _fold_receipt(d, cmd):
     # review-3 minor⑤⑥：--json 全文一个读取点都没有（等于哑旗标），--parse-only 明明一个动作都不做
     # 却照样把回执折叠文件写到 temp\回执折叠。这两件事一起收在折叠口：明确要求「完整/只解析」时
@@ -7504,8 +7804,11 @@ def _fold_receipt(d, cmd):
     # 2026-11-28.51：失败回执必须能机读——缺 reason 的（如「名字没解析出来」那条）补一个稳定值。
     # 2026-12-06 fix-5（C1）：**只补缺、绝不覆盖**。闸给的 reason（elevated_target /
     # no_target_window）被洗成 failed/send_failed，就等于把拒绝说成别的失败。
+    # 2026-12-12（节点 1a12a1ca）：兜底值不再一律 "failed"。凡是回执自己写明了「目标本身不在现场」
+    # （窗口/弧/页面路由/任务句柄/客户区中心都算目标定位），落 target_missing——reason 是给人分流用的，
+    # 把「它不在」写成「failed」等于让人去查错方向。判据只读回执原有 why/error/raw/state_why 原文。
     if isinstance(d, dict) and not d.get("ok") and not d.get("reason"):
-        d["reason"] = "target_missing" if "解析失败" in str(d.get("why", "")) else "failed"
+        d["reason"] = _reason_from_receipt(d)
     # 2026-11-28.51：拒绝必须带下一步（干净会话就是被「没下一步」劝去绕路的）
     if isinstance(d, dict) and not d.get("ok") and not (d.get("next") or d.get("next_cmd")):
         # 2026-12-11（节点 208059c3）：这里原来三参调一参 _next_for，TypeError 被 except 吞掉。
@@ -7850,6 +8153,11 @@ def selfcheck_cmd():
            "negative_ok_n": len(neg_out) - len(neg_bad),
            "failed_negative": [x["case"] for x in neg_bad],
            "layer": "selfcheck", "contract": _receipt_api_version(), "brief": (not _full)}
+    # 2026-12-12（节点 1a12a1ca）：失败回执必带 why。原来只有 state_why，读回执的人得知道
+    # 「state_why 就是 why」才看得懂；这一步没找到窗口却被判「reason=failed 且 why=None」，
+    # 现场原因只藏在嵌套的 state_why 里。只补不改：why 已有就保留原样。
+    if not out["ok"] and not out.get("why") and state_why:
+        out["why"] = state_why
     if _full:
         out["steps"] = d.get("steps")
     else:
@@ -8566,21 +8874,31 @@ def task_cmd():
             root = _run_root
         # 2026-12-10（节点 069e1114，v6 修）：原来是 "..","..",".." → 指到 D:\eye-test\hud_cursor.py，
         # 文件不存在，_spawn_hud 每次静默 return None：--hud 拉了等于没拉（验收里 hid=0 全挂在这）。
-        hpy = os.path.abspath(os.path.join(HERE, "..", "..", "eye-test", "hud_cursor.py"))
-        if not os.path.exists(hpy):
-            return None
+        # 2026-12-12：两个浮标一起挂（cursor 画光标、frame 画窗口边框）。各自 try/except——
+        # 一个起不来不连累另一个，两个都起不来也只是没有浮标，task 照跑。
         exe = sys.executable
         cand = os.path.join(os.path.dirname(exe), "pythonw.exe")
         if os.path.exists(cand):
             exe = cand                      # python.exe 会闪一下控制台
-        try:
-            p = subprocess.Popen([exe, hpy, "--root", root, "--task-id", tid],
-                                 cwd=HERE, close_fds=True,
-                                 creationflags=0x00000008 | 0x08000000,
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            return p.pid
-        except Exception:
-            return None
+        pids = {}
+        for _key, _fname, _extra in (
+                ("cursor", "hud_cursor.py", ["--root", root, "--task-id", tid]),
+                ("frame", "hud_frame.py", [])):
+            _pid = None
+            try:
+                _f = os.path.abspath(os.path.join(HERE, "..", "..", "eye-test", _fname))
+                if os.path.exists(_f):
+                    _p = subprocess.Popen([exe, _f] + _extra,
+                                          cwd=HERE, close_fds=True,
+                                          creationflags=0x00000008 | 0x08000000,
+                                          stdin=subprocess.DEVNULL,
+                                          stdout=subprocess.DEVNULL,
+                                          stderr=subprocess.DEVNULL)
+                    _pid = _p.pid
+            except Exception:
+                _pid = None                 # 一个起不来不许连累另一个
+            pids[_key] = _pid
+        return pids if any(pids.values()) else None
 
     if sub == "start":
         tid = _pos()
@@ -10231,8 +10549,22 @@ def _main_impl():
         except Exception:
             return _rc_i, _b_i
     if cmd == "learn":
-        return run_py("学习弧.py", "--tag", arg("--tag"), "--index", arg("--index"), "--name", arg("--name", ""),
-                      *(["--dry"] if has("--dry") else []))
+        _rc_l, _b_l = run_py("学习弧.py", "--tag", arg("--tag"), "--index", arg("--index"), "--name", arg("--name", ""),
+                             *(["--dry"] if has("--dry") else []))
+        # 2026-12-12（节点 1a12a1ca）：学习弧失败时现场原因全在嵌套 probe.reason/probe.why 里，
+        # 顶层只写 reason:"failed"、why 缺席——读回执的人看到的就是「失败了，不知道为什么」。
+        # 这里只把嵌套那层的原因抬到顶层（取值不改写），非失败回执原样通过。
+        _d_l = _parse_json_blob(_b_l)
+        if isinstance(_d_l, dict) and not _d_l.get("ok"):
+            _pr = _d_l.get("probe") if isinstance(_d_l.get("probe"), dict) else {}
+            if _pr.get("reason") and _d_l.get("reason") in (None, "", "failed"):
+                _d_l["reason"] = _pr["reason"]
+            if not _d_l.get("why") and (_pr.get("why") or _pr.get("error")):
+                _d_l["why"] = _pr.get("why") or _pr.get("error")
+            if not _d_l.get("error") and _pr.get("error"):
+                _d_l["error"] = _pr["error"]
+            _b_l = json.dumps(_d_l, ensure_ascii=False)
+        return _rc_l, _b_l
     # 2026-12-11（节点 c75e1c31）：这里原来还有第二份 `if cmd == "focus":`（2026-11-28.45 的带闸实现）。
     # 它排在上面那份后面，永远走不到——两份实现同一个动词，改哪份都不生效，是这次审计里最会骗人的一处。
     # 已删：闸与回执在 focus_window + 上面那一份里，只此一处。
@@ -10576,13 +10908,7 @@ def _main_impl():
                                       "what": _why_c,
                                       "why": _why_c,
                                       "score": _d_r.get("score"),
-                                      # 2026-12-12（review-5 m5）：n_hits 的**值语义**被悄悄改了——老代码
-                                      # 这里是 int(_d_r.get("n_hits") or 0)，缺字段给 0；fix-3 改成直传，
-                                      # 缓存命中且老缓存没有 n_hits 时回 null，下游 `rec["n_hits"] > 1`
-                                      # 会 TypeError。键名不动，只把 null 收回到 0，并另加一个
-                                      # n_hits_known 说明「这个 0 是真 0 还是不知道」（只增字段）。
-                                      "n_hits": (_d_r.get("n_hits") if _d_r.get("n_hits") is not None else _nh),
-                                      "n_hits_known": _d_r.get("n_hits") is not None,
+                                      "n_hits": _d_r.get("n_hits"),
                                       "min_score": _LOW_CONF_SCORE,
                                       "at": _d_r.get("at"),
                                       "text": _d_r.get("text"),
