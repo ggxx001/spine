@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="330" viewBox="0 0 1400 330" role="img" aria-label="一次点击的五步：量、选层、算落点、动手、留回执">
+  <defs>
+    <linearGradient id="bg2" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0A0E13"/><stop offset="1" stop-color="#0C1219"/>
+    </linearGradient>
+    <marker id="arw" markerWidth="10" markerHeight="10" refX="7" refY="3" orient="auto">
+      <path d="M0,0 L0,6 L8,3 z" fill="#3A5560"/>
+    </marker>
+  </defs>
+  <rect width="1400" height="330" fill="url(#bg2)"/>
+
+  <g font-family="Segoe UI, Noto Sans SC, Microsoft YaHei, sans-serif">
+    <text x="60" y="56" font-size="22" font-weight="600" fill="#E6EDF3">一次点击，五步留痕</text>
+    <text x="60" y="84" font-size="15" fill="#6F7F8E">每一步都能停、都能查；回执不是结论，是证据</text>
+
+    <!-- 五张卡 -->
+    <g transform="translate(60 120)">
+      <!-- 1 -->
+      <rect x="0" y="0" width="230" height="150" rx="12" fill="#0F1720" stroke="#243642"/>
+      <text x="22" y="36" font-size="13" fill="#5E7383" font-family="JetBrains Mono, Consolas, monospace">01</text>
+      <text x="22" y="68" font-size="21" fill="#E6EDF3">量</text>
+      <text x="22" y="98" font-size="14" fill="#8A97A6">窗口在前台吗</text>
+      <text x="22" y="120" font-size="14" fill="#8A97A6">控件还在吗</text>
+      <line x1="230" y1="75" x2="268" y2="75" stroke="#3A5560" stroke-width="1.5" marker-end="url(#arw)"/>
+
+      <!-- 2 -->
+      <rect x="280" y="0" width="230" height="150" rx="12" fill="#0F1720" stroke="#243642"/>
+      <text x="302" y="36" font-size="13" fill="#5E7383" font-family="JetBrains Mono, Consolas, monospace">02</text>
+      <text x="302" y="68" font-size="21" fill="#E6EDF3">选层</text>
+      <text x="302" y="98" font-size="14" fill="#8A97A6">UIA 结构 → DOM</text>
+      <text x="302" y="120" font-size="14" fill="#8A97A6">→ OCR → 图标</text>
+      <line x1="510" y1="75" x2="548" y2="75" stroke="#3A5560" stroke-width="1.5" marker-end="url(#arw)"/>
+
+      <!-- 3 -->
+      <rect x="560" y="0" width="230" height="150" rx="12" fill="#0F1720" stroke="#243642"/>
+      <text x="582" y="36" font-size="13" fill="#5E7383" font-family="JetBrains Mono, Consolas, monospace">03</text>
+      <text x="582" y="68" font-size="21" fill="#E6EDF3">算落点</text>
+      <text x="582" y="98" font-size="14" fill="#8A97A6">矩形 → 中心点</text>
+      <text x="582" y="120" font-size="14" fill="#8A97A6">被遮挡就换</text>
+      <line x1="790" y1="75" x2="828" y2="75" stroke="#3A5560" stroke-width="1.5" marker-end="url(#arw)"/>
+
+      <!-- 4 -->
+      <rect x="840" y="0" width="230" height="150" rx="12" fill="#10241F" stroke="#2F6B57"/>
+      <text x="862" y="36" font-size="13" fill="#5E7383" font-family="JetBrains Mono, Consolas, monospace">04</text>
+      <text x="862" y="68" font-size="21" fill="#7CFFCB">动手</text>
+      <text x="862" y="98" font-size="14" fill="#8A97A6">真 SendInput</text>
+      <text x="862" y="120" font-size="14" fill="#8A97A6">人一动就让开</text>
+      <line x1="1070" y1="75" x2="1108" y2="75" stroke="#3A5560" stroke-width="1.5" marker-end="url(#arw)"/>
+
+      <!-- 5 -->
+      <rect x="1120" y="0" width="230" height="150" rx="12" fill="#1C1710" stroke="#6B522F"/>
+      <text x="1142" y="36" font-size="13" fill="#5E7383" font-family="JetBrains Mono, Consolas, monospace">05</text>
+      <text x="1142" y="68" font-size="21" fill="#FFC46B">留回执</text>
+      <text x="1142" y="98" font-size="14" fill="#8A97A6">ok: true / false</text>
+      <text x="1142" y="120" font-size="14" fill="#8A97A6">/ null</text>
+    </g>
+
+    <!-- 底部三态 -->
+    <g transform="translate(60 296)" font-size="14">
+      <circle cx="6" cy="-5" r="5" fill="#7CFFCB"/>
+      <text x="20" y="0" fill="#8A97A6">true 动作发生，留下痕迹</text>
+      <circle cx="236" cy="-5" r="5" fill="#FF6B6B"/>
+      <text x="250" y="0" fill="#8A97A6">false 没做成，原因写清楚</text>
+      <circle cx="476" cy="-5" r="5" fill="#FFC46B"/>
+      <text x="490" y="0" fill="#8A97A6">null 没查到底，不许当成功</text>
+    </g>
+  </g>
+</svg>
