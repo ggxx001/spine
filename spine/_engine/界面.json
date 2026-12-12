@@ -1,0 +1,6 @@
+{
+  "_说明": "空界面表。interfaces 的键是界面名，值形如 {\"kind\": \"app|web\", \"script\": \"界面/<名>/<名>.py\", \"status\": \"待写|可用\", \"offsets\": {...}, \"selectors\": {...}}。执行器只读这张表，不写死坐标；要登记自己的界面就往 interfaces 里加。",
+  "version": "1",
+  "updated": "",
+  "interfaces": {}
+}

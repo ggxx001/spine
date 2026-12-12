@@ -10,3 +10,14 @@ _tmp/
 *.jsonl
 .venv/
 node_modules/
+build/
+dist/
+*.egg-info/
+.pytest_cache/
+spine-examples*/
+
+_v0快照/
+pip-uninstall-*/
+pip-uninstall-*
+dist-*/
+*.whl

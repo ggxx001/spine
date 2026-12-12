@@ -47,7 +47,7 @@ site-packages」量则是 67.5 MiB（不含 pip/setuptools），**超了**。再
 ## 用
 
 ```powershell
-spine --version                  # 2026.12.5.2（包内 VERSION 是唯一版本源）
+spine --version                  # 2026.12.12.1（包内 VERSION 是唯一版本源）
 spine verbs                      # 引擎 40 个动词 + 包自带 7 个，分开标注
 spine windows                    # 现在有哪些窗口
 spine find --window 记事本 --by uia --name 保存

@@ -1,7 +1,0 @@
-# 脊髓命令（dsh-spine-cmd）
-#
-# 一个斜杠命令：/spine 把脊髓 skill（SKILL.md）加载进当前会话。
-- insert:
-    - id: spine-cmd
-      name: dsh-spine-cmd
-      config: {}

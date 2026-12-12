@@ -1,4 +1,0 @@
-- insert:
-    - id: dsh-reflex
-      name: '@local/dsh-reflex'
-      config: {}
