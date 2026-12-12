@@ -14,6 +14,13 @@
 #   python 脊髓统.py learn --tag DSH --index 3 --name 名字  # 探针→挑→点→验→入库
 #   python 脊髓统.py icons --want 20               # 只列可点图标
 import os, sys, json, time, re
+# 2026-12-12（P18 fix-2 / 复审 C1-①）：进程级起点提到这里——`import time` 之后第一行。
+# 原来它挂在 7943 行（回执收敛段），于是 `cmd_wall_ms` 漏掉了模块顶层的全部执行：常量表、动作模型
+# 读盘、条件导入（本地鉴权/坐标/ctypes）都算她等的时间，却是判据的免检区。复审的口径探针证明：
+# 把 2.8s 初始化写在 _PROC_T0 之前，F2 读数只有 54ms 而用户等了 3.079s。提到这里以后，
+# cmd_wall_ms 覆盖模块顶层执行，只剩解释器自身启动在读数之外（那一段由测试侧整进程 dt 与
+# 「启动税 0..600ms」断言兜住，见 测试_plan批量.py 的 F2/F2b）。
+_PROC_T0 = time.time()
 import os as _os, sys as _sys
 _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
 # 2026-12-08（节点 e4bdc0d8，判定4）：sense 是**每次冷启一次**的只读探活，调用方路径的 p95 全靠导入段。
@@ -66,7 +73,11 @@ _T = None
 _Ev = None
 _EV_DOWN = [False]   # 事件流导入/写入彻底失败后短路，避免每条动作都去撞同一面墙
 _EV_OFF = [False]    # 本进程只做编排、真活在子进程里（plan run/step）→ 自己不写，免得 3 步变 8 行
-_NO_EV = [False]     # 父进程调 plan 时给子进程带的环境标记
+_NO_EV = [False]
+# 2026-12-13（fix-3 / lead m01064）：进程内 plan 的「这一步」允许写事件流（父层仍不写）。
+_EV_BYPASS = [False]
+# (hwnd, rect) —— 当前 plan 的目标窗；步自己没有目标时 _ev_start_target 兜底用它。
+_PLAN_TARGET = [None]     # 父进程调 plan 时给子进程带的环境标记
 _EV_GATE = [None]    # 本动词最近一次闸结论（只用来给 error 行补 target）
 
 
@@ -89,12 +100,17 @@ def _ev_mod():
 def _ev(argv0):
     """这个进程还该不该写事件流。
 
-    plan 是编排不是动作：它把每一步交给子进程（plan_cmd 里 subprocess.run 脊髓统.py <verb>），
-    子进程会各写各的一对 start/end。父进程再写，3 步就成 8 行——事件流里一条动作被记两遍。
-    所以父进程不写。
+    plan 是编排不是动作：它把每一步交给动词自己跑（默认同进程，见 _run_verb_inproc；
+    SPINE_PLAN_SUBPROC=1 时每步一个子进程），每一步都会写自己的一对 start/end。
+    父进程再写，3 步就成 8 行——事件流里一条动作被记两遍。所以父进程不写。
     """
     try:
-        if _EV_OFF[0] or _NO_EV[0]:
+        # 2026-12-13（fix-3 / lead m01064）：_NO_EV 是给「编排层」关的，不是给每一步关的。
+        # 进程内档每一步跟父进程是同一个解释器，父进程一句 _NO_EV[0]=True 就把
+        # 每步的 start/end 一起掐了 —— 生产事件流里一次 plan 一条都没有，HUD 无从画框。
+        # _EV_BYPASS 只在那一步的 trace_begin/trace_end 窗口里为真（见 _run_verb_inproc）。
+        # _EV_OFF 是用户显式关（--no-ev 之类），它优先，不绕过。
+        if _EV_OFF[0] or (_NO_EV[0] and not _EV_BYPASS[0]):
             return False
         if len(sys.argv) > 2 and str(argv0) == "plan" and str(sys.argv[2]).lower() in ("run", "step"):
             return False
@@ -104,11 +120,14 @@ def _ev(argv0):
 
 
 def _ev_emit(phase, name, at=None, state=None, ms=None, why="", trace=None, gate=None,
-             target_hwnd=None, target_rect=None):
+             target_hwnd=None, target_rect=None, layer=None):
     """唯一出口的薄封装：失败两次就短路，绝不把异常抛给动作。
 
     2026-12-12（节点 4fb893ef）：多带两个纯追加字段 target_hwnd / target_rect。老调用点不传
     就是 null；写不进去（老版本 事件流 模块不认这两个 kw）也是 null，不影响动作。
+
+    2026-12-13（节点 ce405c93）：再带一个纯追加字段 layer（回执里的「哪一层认出来的」）。
+    老调用点不传就是 null；老版本 事件流 不认这个 kw 就整句退回（连 target_hwnd 一起退回老签名）。
     """
     if not _ev(name):
         return None
@@ -118,7 +137,8 @@ def _ev_emit(phase, name, at=None, state=None, ms=None, why="", trace=None, gate
     try:
         try:
             return m.emit(phase, name, at=at, state=state, ms=ms, why=why, trace=trace,
-                          gate=gate, target_hwnd=target_hwnd, target_rect=target_rect)
+                          gate=gate, target_hwnd=target_hwnd, target_rect=target_rect,
+                          layer=layer)
         except TypeError:
             # 事件流 模块还是老签名（没这两个 kw）→ 退回原样，不因为追加字段把一条动作弄丢
             return m.emit(phase, name, at=at, state=state, ms=ms, why=why, trace=trace, gate=gate)
@@ -167,12 +187,25 @@ def _ev_note_gate(got, target, t0, ms=None):
 
     refused：闸拒了、没派发；pass：闸放行了。耗时 = 从 run_motor 进门到闸出结论；
     两者都没有就留 null——不编。
+
+    2026-12-13（节点 ce405c93 fix-1 / C3）：耗时加微秒分辨率。t0 由 run_motor 用
+    time.perf_counter() 打（time.time() 在本机两次连读差是 0.0us，整型毫秒会让三次重复撞值）；
+    一次读数同时算 ms（整数毫秒，口径与以前一致）与 us（整数微秒，纯追加字段）。
+    ms 由调用方直接给时，us 留 null——不从毫秒乘回去假装有微秒分辨率。
     """
     try:
+        if ms is not None:
+            _ms = _ms_or_none(ms)
+            _us = None
+        else:
+            _el = time.perf_counter() - t0
+            if _el < 0:
+                _el = 0.0
+            _ms = _ms_or_none(_el * 1000.0)
+            _us = int(round(_el * 1000000.0))
         _EV_GATE[0] = {"verdict": "refused" if got else "pass",
                        "target": str(target or "none"),
-                       "ms": (_ms_or_none(ms) if ms is not None
-                              else _ms_or_none((time.time() - t0) * 1000))}
+                       "ms": _ms, "us": _us}
     except Exception:
         pass
 
@@ -229,7 +262,16 @@ def _ev_start_target(verb):
     """
     try:
         v = str(verb or "").strip().lower()
+        # 2026-12-13（fix-3 / lead m01064）：白名单外的步（verify/status/windows/verbs 这类
+        # 只读或断言步）也要有框 —— 用计划目标窗兜底，别在第一步就 return None。
+        # 计划目标解析不出（_PLAN_TARGET 为空）时仍然老实给 (None, None)：宁可没框，不编目标。
         if v not in _EV_START_TARGET_VERBS:
+            try:
+                _ph0, _pr0 = _PLAN_TARGET[0] or (None, None)
+            except Exception:
+                _ph0, _pr0 = None, None
+            if _ph0:
+                return int(_ph0), (list(_pr0) if _pr0 else None)
             return None, None
         hw = 0
         raw = arg("--hwnd", None)
@@ -240,6 +282,17 @@ def _ev_start_target(verb):
                 n = 0
             if n > 0:
                 hw = n
+                # 2026-12-12（修「框在客户区/外壳之间跳」）：--hwnd 可能是客户区子窗
+                # （UWP 的 Windows.UI.Core.CoreWindow 就是），它的 rect 只是窗口里一块，
+                # 一次动作内 start 按子窗建帧、end 按顶层收，屏上看到框换位置。
+                # HUD 要的是「这一整个窗口」，所以统一归到 GA_ROOT；已经是顶层时返回自身。
+                try:
+                    import ctypes as _ct
+                    _top = int(_ct.windll.user32.GetAncestor(_ct.c_void_p(hw), 2) or 0)
+                    if _top > 0:
+                        hw = _top
+                except Exception:
+                    pass
         if not hw and not has("--rel"):
             xs, ys = arg("--x", None), arg("--y", None)
             if xs is not None and ys is not None:
@@ -264,6 +317,15 @@ def _ev_start_target(verb):
             except Exception:
                 hw = 0
         if not hw:
+            # 2026-12-13（fix-3 / lead m01064）：这一步自己没有目标（status/verbs/windows/
+            # verify 这类只读步，或断言步）→ 用「计划目标窗」。这不是编目标：plan 是围着
+            # 一个窗口干的一串动作，HUD 该在这一步也框住那个窗。
+            try:
+                _ph, _pr = _PLAN_TARGET[0] or (None, None)
+            except Exception:
+                _ph, _pr = None, None
+            if _ph:
+                return int(_ph), (list(_pr) if _pr else None)
             return None, None
         box = None
         try:
@@ -278,6 +340,11 @@ def _ev_start_target(verb):
                 rect = None
             if rect is not None and (rect[2] <= 0 or rect[3] <= 0):
                 rect = None
+            # 2026-12-13（fix-3 / lead m01064，实测纠错）：这里原来又乘了一次 scale，是**双重换算**。
+            # 证据：靶窗 --pos 1500,80,600,480，DPI-aware 的 GetWindowRect = [1500,80,600,480]，
+            # 而 坐标.window_rect 就是 GetWindowRect（脊髓进程本身 DPI-aware），本来就是物理像素；
+            # 再乘 1.5 变成 [2250,120,900,720] —— 框比窗口大 1.5 倍还整体偏出去，正是「框套偏」。
+            # 现在 rect 直接就是物理像素，不再乘。
         return hw, rect
     except Exception:
         return None, None
@@ -616,12 +683,42 @@ def trace_end(rc, blob):
         except Exception:
             _pt_ev = None
         _g_ev = _EV_GATE[0] if isinstance(_EV_GATE[0], dict) else None
+        # layer：回执里「哪一层认出来的」（verb / web / name / template / ocr / tier …）。
+        # 2026-12-13（节点 ce405c93）纯追加：回执没这个键就写 null，HUD 照实画「层级 无」，
+        # 不拿 verb 冒充（verb 是动作名，不是层）。
+        # fix-1/C4：_receipt_wrap 给每条回执补的 layer="verb" 是**回执形状**的默认值，不是动作
+        # 真给过的层。它现在会同时打 layer_default 标记，带这个标记的层一律当 null——否则 HUD 上
+        # 每条都显示「层级 verb」，和上面这句自相矛盾。
+        _lay = None
+        try:
+            if isinstance(data, dict):
+                _lay = data.get("layer")
+                # 默认值只认「带标记 + 值就是默认的 verb」这一种；动词后来真算出的
+                # template / ocr 等**真层名**带着标记也一样如实写，不许一刀切抹平。
+                if _lay in (None, ""):
+                    _lay = None
+                elif isinstance(_lay, str) and _lay.strip().lower() in ("none", "null"):
+                    # "none"/"null" 是字符串形式的「没有层」（目标.py:143 会这么补），
+                    # 账本口径一律 null，免得 HUD 上出现「层级 none」这种读数
+                    _lay = None
+                elif data.get("layer_default") and _lay == "verb":
+                    _lay = None
+                elif isinstance(_lay, str) and _lay.strip().lower() in _VERB_NAME_SET:
+                    # 2026-12-13（fix-3，review-3 C2）：动词名被塞进 layer 的写法不止字面
+                    # "verb" 一种 —— act 的回执直接写 layer="act"（脊髓统.py:10833），旧条件
+                    # 只堵了字面 "verb"，这一族照样漏到 HUD 上当「层级 act」。层的位置只放
+                    # 层名，所以凡是落在动词名集合里的值一律置空。集合取自 _VERB_TABLE，
+                    # 不手抄第二份清单。
+                    _lay = None
+        except Exception:
+            _lay = None
         _ev_emit("end", _T.get("verb"), at=_ev_at(_pt_ev),
                  state=_ev_state_of(data, rc), ms=line.get("ms"), why=why,
-                 trace=_T.get("id"),
+                 trace=_T.get("id"), layer=_lay,
                  gate=({"verdict": _g_ev.get("verdict"), "ms": _g_ev.get("ms"),
+                        "us": _g_ev.get("us"),
                         "target": _g_ev.get("target")} if _g_ev else
-                       {"verdict": "n/a", "ms": None, "target": "none"}))
+                       {"verdict": "n/a", "ms": None, "us": None, "target": "none"}))
         _EV_GATE[0] = None
     except Exception:
         pass
@@ -668,6 +765,430 @@ def _args_to_cli(args):
         else:
             out += [k, str(v)]
     return out
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# 2026-12-12（节点 4fec3024，P18）：plan 批量执行 —— 进程内逐步跑、每步三态、失败当场停
+#
+# 为什么不再每步起子进程：Python311 + uiautomation/rapidocr 的 import 单次就要 300~500ms，
+# 5 步光启动就吃掉 2s，而且每步都把模型重新读一遍（实测 5 步串跑 4.7~6.1s）。这里只换
+# 「动词在哪跑」——sys.argv 临时换成这一步的命令行，动词照样自己读参数、自己过 STOP/闸门/
+# 归属守卫、自己吐回执，一个字没改；判据仍然是它吐出来的那份回执。
+#
+# 一句话口径：state=true 才算过；false 是「查到了，不成立」；unknown 是「查不到，判不了」。
+# unknown 不算过、不重试、不猜（与 交接\脊髓-回执schema-v1.json 的三态同一口径）。
+# ═══════════════════════════════════════════════════════════════════════════════
+
+# failure_class 的**闭集**。与节点 b47770c1（失败替代表 / alternatives 动词）共用这一份常量：
+# 两边各抄一份，改一处忘另一处，替代动作就会挂着一个永远匹配不上的类名。
+PLAN_FAILURE_CLASSES = ("bad_point", "gate", "no_target_window", "no_effect",
+                        "timeout", "ocr_miss", "ambiguous")
+
+# 2026-12-12（P18 fix-3 / 复审 C4）：让位闸拒绝认这几条 guard_step / why。
+# 「她在用键鼠，不抢前台」不是「做了没效果」，是「这一步压根没许我动」——结论是 unknown、
+# 分类是 gate（这个类早就在闭集里，只是一直没人往里放东西）。
+_PLAN_GATE_GUARD_STEPS = frozenset({"idle_ge_4s", "yield_gate", "gate_lock", "gate",
+                                    "usage_refused", "allow_now_no_reason"})
+_PLAN_GATE_WHY_HINTS = ("她在用键鼠", "不抢前台", "让位闸")
+# 让步重试：plan 自己的合成动作不该被算成「她在用键鼠」。豁免写在 我上次动作.json（同 闸门.py
+# 那一份），万一豁免没赶上，就在这一步里做**有上限**的重试——最多 4 次、总共不超过 2s。
+_PLAN_GATE_TRIES = 4
+_PLAN_GATE_BUDGET_MS = 2000
+
+
+def _plan_gate_refusal(data):
+    """这一步是不是被让位闸挡了（她正在用键鼠）？挡了就返回可读的那份，否则 None。"""
+    d = data if isinstance(data, dict) else {}
+    why = str(d.get("why") or "")
+    gs = str(d.get("guard_step") or "")
+    if gs == "idle_ge_4s" or any(h in why for h in _PLAN_GATE_WHY_HINTS):
+        return {"why": why, "guard_step": gs, "idle": d.get("idle")}
+    return None
+
+
+def _plan_gate_wait(ref):
+    """这次重试该睡多久：睡到「她空闲满 4s」那个点（单次钳在 1.2s 内）。
+
+    回执里没有 idle 字段时，从 why 的「（空闲 3.7s）」反读出这个数——不然就退化成瞎睡 0.25s，
+    四次加起来 0.75s，连 1s 都凑不满，重试等于没做。
+    """
+    ref = ref or {}
+    idle = ref.get("idle")
+    if idle is None:
+        import re as _re
+        m = _re.search(r"空闲\s*([0-9.]+)\s*s", str(ref.get("why") or ""))
+        idle = m.group(1) if m else None
+    try:
+        idle = float(idle)
+    except Exception:
+        idle = None
+    need = 0.25 if idle is None else max(0.05, 4.0 - idle + 0.15)
+    return min(need, 1.2)
+
+
+_PLAN_INPUT_VERBS = frozenset({"click", "type", "key", "scroll", "drag", "move", "hover",
+                               "focus", "paste", "hotkey"})
+
+
+def _plan_mark_own_event(verb, data):
+    """plan 自己刚注入了输入 → 记进 我上次动作.json（闸门.py 读的那一份）。
+
+    2026-12-12（P18 fix-3 / 复审 C4）：plan 五步串跑时，第 2 步的置前闸会看到第 1 步 click 留下的
+    「空闲 0.1s」，于是判定「她正在用键鼠，不抢前台」，整条计划在 false/no_effect 上停住。
+    动作_本地._mark() 是在**动作结束**时写的 at，包含 click 的 settle，误差能到 0.3~0.5s，
+    正好踩在 _idle_is_mine 的 0.4s 容差边上。这里用 GetLastInputInfo 的空闲时长把「最后一次输入
+    真正发生的时刻」反算出来（now - idle），比 at=now 准。只在**动词真的注入了输入**（ok:true）
+    且空闲 ≤0.6s（说明最后那次输入就是刚才这次动作）时才写，不乱标。
+    """
+    if str(verb or "") not in _PLAN_INPUT_VERBS:
+        return 0.0
+    d = data if isinstance(data, dict) else {}
+    if not d.get("ok"):
+        return 0.0
+    now = time.time()
+    try:
+        idle = _idle_sec()
+        idle = None if idle is None else float(idle)
+    except Exception:
+        idle = None
+    # 只在这个「归属证明」成立时才写：最后那次输入的间隔（idle）比我这次动作本身还短
+    # （ms >= idle*1000 - 50）→ 那次输入只能发生在我的动作过程里，就是我注入的。
+    # 反过来说：她在我动手**之前**按的键，idle 会大于本步 ms，这里就不写（不去冒领她的输入）。
+    _ms_v = d.get("ms")
+    if idle is None or idle > 1.5:
+        return 0.0
+    try:
+        if isinstance(_ms_v, int) and _ms_v + 50 < idle * 1000.0:
+            return 0.0
+    except Exception:
+        pass
+    at = now - idle
+    try:
+        json.dump({"at": at, "src": "plan", "verb": str(verb), "pid": os.getpid()},
+                  open(os.path.join(HERE, "我上次动作.json"), "w", encoding="utf-8"))
+    except Exception:
+        return 0.0
+    return at
+
+
+# 既有 FAIL_RULES 的 14 个 code → 七类。没登记的落 no_effect（「做了，但没达到」），
+# 不落 ambiguous —— 那一类只留给「多处都像目标」的真歧义。
+_PLAN_CLASS_FROM_FAIL_CODE = {
+    "bad_coords": "bad_point",
+    "usage_refused": "gate", "stopped": "gate", "gate_lock": "gate",
+    "rule_blocked": "gate", "suppressed": "gate",
+    "window_not_found": "no_target_window", "foreground": "no_target_window",
+    "desktop": "no_target_window",
+    "not_found": "ocr_miss", "focus_lost": "ocr_miss",
+    "timeout": "timeout",
+    "no_change": "no_effect", "verify_failed": "no_effect", "no_response": "no_effect",
+}
+
+
+def _plan_failure_class(verb, data, blob, fallback="no_effect"):
+    """一步失败归到七类之一：先看回执自己的 reason/候选，再看 classify_fail 的 code。"""
+    d = data if isinstance(data, dict) else {}
+    # 2026-12-12（P18 fix-3 / 复审 C4）：闸门拒绝最先判——它压根没让动作发生，落到
+    # no_effect（「做了，但没达到」）是错的类。
+    if _plan_gate_refusal(d) or str(d.get("gate_target") or "") == "yield":
+        return "gate"
+    reason = str(d.get("reason") or d.get("code") or "").lower()
+    if "ambiguous" in reason:
+        return "ambiguous"
+    try:
+        if len(d.get("candidates") or []) > 1:
+            return "ambiguous"
+    except Exception:
+        pass
+    if "bad_point" in reason or "坐标" in reason:
+        return "bad_point"
+    if ("window_not_found" in reason or "no_target_window" in reason
+            or "window_gone" in reason
+            or "target_missing" in reason):    # 2026-12-12（P18 fix-1 / m3）：窗口存在过、执行中消失
+        return "no_target_window"
+    # 2026-12-12（P18 fix-1 / m3）：动作在置前闸口就停了（回执里是 guard 那一份，没有 reason 字段），
+    # 「找不到窗口」= 目标根本不在，归 no_target_window；置前失败但不是「找不到」（她在用键鼠、
+    # 有弹窗挡着）不进这一类，走下面的 classify_fail。
+    if str(d.get("guard_step") or "") == "window_foreground" and "找不到窗口" in str(d.get("why") or ""):
+        return "no_target_window"
+    if "timeout" in reason or "超时" in reason:
+        return "timeout"
+    try:
+        code, _name = classify_fail(verb, d, blob)
+    except Exception:
+        code = "other"
+    return _PLAN_CLASS_FROM_FAIL_CODE.get(code) or fallback
+
+
+def _plan_field(data, path):
+    """按 a.b.c 取字段。返回 (取到没有, 值)——「取不到」和「取到 None」是两件事，
+    前者是 unknown（没查到），后者可能是合法值。"""
+    cur = data
+    for part in str(path).split("."):
+        if isinstance(cur, dict) and part in cur:
+            cur = cur[part]
+        elif isinstance(cur, list) and str(part).isdigit() and int(part) < len(cur):
+            cur = cur[int(part)]
+        else:
+            return False, None
+    return True, cur
+
+
+def _plan_text(v):
+    if isinstance(v, str):
+        return v
+    if isinstance(v, (dict, list)):
+        return json.dumps(v, ensure_ascii=False)
+    return str(v)
+
+
+def _plan_cmp(actual, op, want):
+    """一条断言的真假。类型不合（拿 None/字符串去 >= 数字）→ None，表示判不了。"""
+    try:
+        if op == "==":
+            return actual == want
+        if op == "!=":
+            return actual != want
+        if op == "truthy":
+            return bool(actual)
+        if op == "exists":
+            return True
+        if op == "in":
+            return actual in want
+        if op in ("contains", "not_contains"):
+            hit = str(want) in _plan_text(actual)
+            return hit if op == "contains" else not hit
+        a, w = float(actual), float(want)
+        if op == ">=":
+            return a >= w
+        if op == "<=":
+            return a <= w
+        if op == ">":
+            return a > w
+        if op == "<":
+            return a < w
+    except (TypeError, ValueError):
+        return None
+    return None
+
+
+def _plan_expects(st):
+    """一步的断言清单：`expect` 是 spec 的名字，`assert` 是关键字形态，两个都认（列表或单条）。"""
+    out = []
+    for key in ("expect", "expects", "assert"):
+        v = (st or {}).get(key)
+        if v is None:
+            continue
+        out += list(v) if isinstance(v, list) else [v]
+    return out
+
+
+def _plan_assert_one(a, data, st):
+    """一条断言 → {assert, state, actual, why}。三态：成立 true / 不成立 false / 判不了 unknown。
+    文字类断言（`{"text": "...", "window": "..."}` 或直接写一个字符串）走 verify 的同一条判据，
+    不另造第二套——verify 自己就知道「读不到字」要报 text_unreadable 而不是「不成立」。"""
+    if isinstance(a, str):
+        a = {"text": a}
+    if not isinstance(a, dict):
+        return {"assert": a, "state": "unknown", "actual": None,
+                "why": "断言既不是 dict 也不是字符串，判不了"}
+    if "text" in a and "field" not in a:
+        want = str(a.get("text") or "")
+        args = {"text": want}
+        # 2026-12-12（P18 spec ④）：断言里的 --window 没写时，要用**这一步的目标窗口**
+        # （st.args["--window"]），不能退到前台窗口。退到前台就会去读别人正开着的窗口：
+        # 目标窗口已关的场景于是被读成「前台窗口里没有这串字」= false，掩盖了「根本没看到目标」。
+        _sa = (st or {}).get("args") if isinstance((st or {}).get("args"), dict) else {}
+        win = str(a.get("window") or (st or {}).get("window")
+                  or _sa.get("--window") or _sa.get("window") or "")
+        if win:
+            args["window"] = win
+        _sby = a.get("by") or _sa.get("--by") or _sa.get("by")
+        if _sby:
+            args["by"] = str(_sby)
+        if a.get("by"):
+            args["by"] = str(a["by"])
+        if a.get("exact"):
+            args["exact"] = True
+        _rc, _blob, vd = _run_verb_inproc("verify", args, False, (_T or {}).get("parent"))
+        vd = vd if isinstance(vd, dict) else {}
+        if vd.get("found") is True:
+            return {"assert": a, "state": "true", "actual": vd.get("engine"),
+                    "why": None, "engine": vd.get("engine"), "where": vd.get("where")}
+        if str(vd.get("reason") or "") == "text_unreadable":
+            return {"assert": a, "state": "unknown", "actual": None,
+                    "why": "读不到能核对的文字（verify 也是这个判断）——不能证明也没法否认"}
+        return {"assert": a, "state": "false", "actual": vd.get("preview"),
+                "why": str(vd.get("why") or "回读的文字里没有期望串")[:160]}
+    field = str(a.get("field") or "")
+    if not field:
+        return {"assert": a, "state": "unknown", "actual": None,
+                "why": "断言没给 field，也没给 text——判不了"}
+    op = str(a.get("op") or "==")
+    want = a.get("value")
+    got, actual = _plan_field(data, field)
+    if not got:
+        return {"assert": a, "state": "unknown", "actual": None,
+                "why": "回执里没有字段 %r——没查到，判不了（unknown 不算通过）" % field}
+    r = _plan_cmp(actual, op, want)
+    if r is None:
+        return {"assert": a, "state": "unknown", "actual": actual,
+                "why": "类型对不上：%s=%r，断言要求 %s %r" % (field, actual, op, want)}
+    return {"assert": a, "state": "true" if r else "false", "actual": actual,
+            "why": None if r else "回执里 %s=%r，断言要求 %s %r" % (field, actual, op, want)}
+
+
+# 2026-12-12（P18 spec ④）：这些 reason 的意思是「眼睛没打开」而不是「手没动成」——
+# 目标窗口已经关了、文字读不回来。带断言的步遇到它们，结论记 unknown（判不了、不算通过）。
+_PLAN_BLIND_REASONS = frozenset({"text_unreadable", "no_target_window", "window_gone",
+                                 "target_window_gone",
+                                 # 2026-12-12（P18 fix-1 / 复审 m3）：click 一类的「目标窗口已经没了」
+                                 # 回执 reason=target_missing（脊髓统 click 的置前闸口给的），
+                                 # 意思是「眼睛没打开」，不是「手没动成」。
+                                 "target_missing", "window_not_found"})
+
+
+def _plan_step_verdict(st, data, rc):
+    """一步的结论 → ("true"|"false"|"unknown", failure_class|None, 详情)。
+
+    判据顺序：先看动词自己成不成，再看断言成不成。
+      · 动词失败（ok:false / rc!=0）→ false + 七类里的分类；
+      · 动词成功、断言有一条不成立 → false + no_effect（做了，但没达到）；
+      · 动词成功、断言有一条判不了 → unknown（不算通过）；
+      · 回执读不出 JSON → unknown（连「成没成」都不知道）；
+      · 没写断言的老计划 → 只看动词自己，ok 就是 true。
+    测试的变异档直接替换本函数（`mod._plan_step_verdict = ...`），所以结论只许从这里出。
+    """
+    st = st if isinstance(st, dict) else {}
+    d = data if isinstance(data, dict) else {}
+    verb = str(st.get("verb") or st.get("do") or "")
+    if not d:
+        return "unknown", None, {"verb_rc": rc, "expect_results": [],
+                                 "why": "回执读不出 JSON——这一步成没成都判不了"}
+    exps = _plan_expects(st)
+    expect_results = [_plan_assert_one(a, d, st) for a in exps]
+    ok_verb = d.get("ok") if "ok" in d else (rc == 0)
+    # 2026-12-12（P18 fix-1 / 复审 m3）：窗口**存在过**、在这次动作里没了（点关窗按钮、目标程序自己退出）。
+    # 回执里 `window_alive_before=True / window_alive_after=False`（click 一类动作自带），或显式
+    # `window_gone`。这时动词的 ok=false 是「验不上效果」，不是「动作没做成」——结论记 unknown。
+    _wg = (d.get("window_gone") is True
+           or (d.get("window_alive_before") is True and d.get("window_alive_after") is False))
+    if _wg and not ok_verb:
+        return "unknown", "no_target_window", {
+            "verb_rc": rc, "expect_results": expect_results,
+            "why": ("目标窗口在这次动作里消失了（alive_before=True → alive_after=False）："
+                    "动作可能做到了，但效果判不了")[:160]}
+    if not ok_verb:
+        blob = json.dumps(d, ensure_ascii=False)[:2000]
+        # 2026-12-12（P18 spec ④ + fix-1 / 复审 m3）：动词没成，但原因是**根本没观察到**
+        # （目标窗口已关、文字读不回来）时，这一步的结论是「判不了」= unknown，不是
+        # 「做了没成」= false。m3 把条件从「带断言且每条断言都因同一个观察失败」放宽成
+        # 「失败原因落在 _PLAN_BLIND_REASONS 里」：窗口已经没了的时候，断言的「没命中」
+        # 不是动作的结论，而是眼睛没打开——带不带断言都判不了。这条仍然很窄（只认那张表），
+        # 别的失败照旧 false；unknown 也照样不算通过（顶层 ok 恒 false）。
+        # 2026-12-12（P18 fix-3 / 复审 C4）：让位闸拒绝 → unknown/gate（判不了，不是没做到）。
+        # 它和下面那张「眼睛没打开」的表不是一回事：这里是「手压根没许动」，所以分类给 gate。
+        _gd = _plan_gate_refusal(d)
+        if _gd or str(d.get("gate_target") or "") == "yield":
+            return "unknown", "gate", {
+                "verb_rc": rc, "expect_results": expect_results,
+                "why": ("让位闸拒绝（%s）：%s——这一步没许我动，判不了，不算通过"
+                        % (str((_gd or {}).get("guard_step") or d.get("guard_step") or "gate"),
+                           str(d.get("why") or "")[:110]))[:160]}
+        _r = str(d.get("reason") or "")
+        _guard_blind = (str(d.get("guard_step") or "") == "window_foreground"
+                        and "找不到窗口" in str(d.get("why") or ""))
+        if _r in _PLAN_BLIND_REASONS or _guard_blind:
+            return "unknown", _plan_failure_class(verb, d, blob), {
+                "verb_rc": rc, "expect_results": expect_results,
+                "why": ("目标观察不到（%s：%s）——判不了，不算通过"
+                        % ((_r or str(d.get("guard_step") or "")), str(d.get("why") or "")[:120]))[:160]}
+        return "false", _plan_failure_class(verb, d, blob), {
+            "verb_rc": rc, "expect_results": expect_results,
+            "why": str(d.get("why") or d.get("reason") or "")[:160]}
+    if not exps:
+        return "true", None, {"verb_rc": rc, "expect_results": []}
+    states = [r.get("state") for r in expect_results]
+    _first = lambda s: next((str(r.get("why") or "")[:160] for r in expect_results
+                             if r.get("state") == s), "")
+    if "false" in states:
+        return "false", "no_effect", {"verb_rc": rc, "expect_results": expect_results,
+                                      "why": _first("false")}
+    if "unknown" in states:
+        return "unknown", None, {"verb_rc": rc, "expect_results": expect_results,
+                                 "why": _first("unknown")}
+    return "true", None, {"verb_rc": rc, "expect_results": expect_results}
+
+
+def _run_verb_subproc(verb, args, dry, parent, timeout):
+    """老路：每步起一个子进程（`SPINE_PLAN_SUBPROC=1 plan run`）。留它只为一件事——subprocess 的硬超时。
+    进程内的步没法在超时点被 kill（kill 会把整条计划一起带走）。默认路径不用它。
+    2026-12-12（P18 fix-1 / 复审 C4）：开关从 `--subproc` 改成环境变量——测试专用开关不占 CLI 参数位。"""
+    cmd = [PY, os.path.join(HERE, "脊髓统.py"), verb] + _args_to_cli(args)
+    if dry:
+        cmd.append("--dry")
+    if parent:
+        cmd += ["--trace-parent", str(parent)]
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           env=ENV, creationflags=NO_WIN, timeout=timeout)
+        blob = ((p.stdout or "") + (p.stderr or "")).strip()
+        rc = p.returncode
+    except Exception as e:
+        _to = "Timeout" in e.__class__.__name__
+        rc = 1
+        blob = json.dumps({"ok": False, "reason": "timeout" if _to else "subproc_failed",
+                           "why": ("子进程超时 %ss" % timeout) if _to else
+                                  "子进程失败：%s" % str(e)[:200]}, ensure_ascii=False)
+    return rc, blob, _parse_json_blob(blob)
+
+
+def _run_verb_inproc(verb, args, dry=False, parent=None):
+    """在同一个解释器里把一个动词跑一次 → (rc, blob, data)。
+
+    sys.argv 临时换成这一步的命令行（动词读参数的路径一个字没改），跑完一律恢复——外层
+    plan 自己的 trace 还要收尾。事件流不关：每一步在 sys.argv 指向自己的动词之后照旧写
+    start/end 一对，所以流里还是「一步两行」，读的人不用学新形态。
+    """
+    global _T
+    argv = [sys.argv[0] if sys.argv else "脊髓统.py", verb] + _args_to_cli(args or {})
+    if dry:
+        argv.append("--dry")
+    if parent:
+        argv += ["--trace-parent", str(parent)]
+    saved_argv, saved_T = sys.argv[:], _T
+    rec_depth = len(_REC_PENDING)
+    try:
+        sys.argv = argv
+        _T = None
+        # 2026-12-13（fix-3 / lead m01064）：这一步自己的一对 start/end 必须落进生产事件流，
+        # 否则 HUD 只看得见「整条 plan 一个框」（她原话：测试时没出现可视化）。
+        _EV_BYPASS[0] = True
+        try:
+            trace_begin(verb)
+        except Exception:
+            pass
+        try:
+            rc, blob = _main_impl()
+        except Exception as e:
+            rc = 1
+            blob = json.dumps({"ok": False,
+                               "why": "进程内执行抛错：%s: %s" % (e.__class__.__name__, str(e)[:200])},
+                              ensure_ascii=False)
+        try:
+            trace_end(rc, blob)
+        except Exception:
+            pass
+        _EV_BYPASS[0] = False
+        _T = None
+        try:
+            _rec_flush(rec_depth, ok=(rc == 0))
+        except Exception:
+            pass
+    finally:
+        sys.argv = saved_argv
+        _T = saved_T
+    return rc, blob, _parse_json_blob(blob)
 
 
 def plan_cmd():
@@ -726,59 +1247,258 @@ def plan_cmd():
             return 1, json.dumps({"ok": False, "why": "写计划失败：%s" % str(e)[:100]}, ensure_ascii=False)
         return 0, json.dumps({"ok": True, "saved": path, "steps": len(steps)}, ensure_ascii=False)
     if sub in ("run", "step"):
-        # 事件流（ad584ae7）：plan 只做编排，真动作在下面的子进程里跑；子进程各自写 start/end。
-        # 父进程若也写，3 步会变 8 行、同一条动作在流里被记两遍。这里一句话关掉本进程的写入。
+        # 事件流（ad584ae7）与 P18 同一口径：plan 只做编排；每一步在自己的 sys.argv 里写
+        # start/end 一对（见 _run_verb_inproc），本进程这一层不写，免得一条动作记两遍。
         try:
             _NO_EV[0] = True
         except Exception:
             pass
-        if os.path.exists(os.path.join(HERE, "STOP")):
+        _stf = os.path.join(HERE, "STOP")
+        if os.path.exists(_stf):
             return 3, json.dumps({"ok": False, "stopped": True,
-                                  "why": "STOP 文件存在：计划执行已停用（删掉 %s 恢复）" % os.path.join(HERE, "STOP")},
+                                  "why": "STOP 文件存在：计划执行已停用（删掉 %s 恢复）" % _stf},
                                  ensure_ascii=False)
+        t_plan = time.perf_counter()
+        _t_read0 = time.perf_counter()
         try:
             d = json.load(open(path, encoding="utf-8"))
+            plan_mtime = os.path.getmtime(path)
+            plan_size = os.path.getsize(path)
         except Exception as e:
             return 1, json.dumps({"ok": False, "why": "没有这个计划：%s" % str(e)[:80]}, ensure_ascii=False)
+        read_ms = int((time.perf_counter() - _t_read0) * 1000 + 0.999)
         steps = d.get("steps") or []
         only = str(arg("--step", "") or "").strip()
         dry = has("--dry")
         keep = has("--keep-going")
+        # 2026-12-12（P18 fix-1 / 复审 C4）：`--subproc` 撤成环境变量。它是测试专用开关
+        # （量启动税、量「每步起一个子进程」这条老路），占着 CLI 参数位就和参数表对不上：
+        # 能力表.py 里 plan 没有这条 → 测试_动词自描述 判「accepted 与 params 不同」多一个
+        # --subproc。现在只认 SPINE_PLAN_SUBPROC=1，CLI 不再有这个开关，缺口从源头消失
+        # （也不必去 p16 线的能力表里补一条测试专用参数）。
+        subproc = str(os.environ.get("SPINE_PLAN_SUBPROC") or "").strip().lower() in ("1", "true", "yes", "on")
+        # 2026-12-13（fix-3 / lead m01064）：计划的目标窗 = 第一处能解析出窗口的步（--hwnd / --window）。
+        # 只读步靠它兜底出框；解析不出就保持 None（宁可没框，也不编一个）。
+        try:
+            _pt = None
+            for _st in (steps or []):
+                _a = (_st or {}).get("args") or {}
+                _hw = 0
+                for _k in ("--hwnd", "hwnd", "window_hwnd"):
+                    if _k in _a:
+                        try:
+                            _hw = int(str(_a.get(_k)).strip())
+                        except (TypeError, ValueError):
+                            _hw = 0
+                        break
+                if _hw > 0:
+                    try:
+                        _b = _win_rect(_hw)
+                        _pt = (int(_hw), [int(_b[0]), int(_b[1]), int(_b[2]) - int(_b[0]), int(_b[3]) - int(_b[1])])
+                    except Exception:
+                        _pt = (int(_hw), None)
+                    break
+                _w = _a.get("--window") or _a.get("window")
+                if _w:
+                    try:
+                        _hw = int(_hwnd_for_title(str(_w)) or 0)
+                    except Exception:
+                        _hw = 0
+                    if _hw > 0:
+                        try:
+                            _b = _win_rect(_hw)
+                            _pt = (int(_hw), [int(_b[0]), int(_b[1]), int(_b[2]) - int(_b[0]), int(_b[3]) - int(_b[1])])
+                        except Exception:
+                            _pt = (int(_hw), None)
+                        break
+            _PLAN_TARGET[0] = _pt
+        except Exception:
+            _PLAN_TARGET[0] = None
         parent = (_T or {}).get("id")
         idxs = [int(only) - 1] if only.isdigit() else list(range(len(steps)))
-        results = []
+        # 2026-12-12（P18 fix-1 / 复审 C1）：逐步计时改成「每步只算自己」。
+        # 改前每步 ms 记的是「上一步记账点 → 本步记账点」这一段，elapsed_ms 又是 sum_ms 的别名，
+        # 于是 sum(ms) >= elapsed_ms **按构造恒真**——反例写不出来，判据等于没写。
+        # 现在三个数各打各的点：
+        #   results[].ms   = 这一步自己的墙钟（动词跑动 + 本步结论判定），下取整
+        #   elapsed_ms     = 整个步循环的真实墙钟（独立一次 perf_counter，上取整）
+        #   unaccounted_ms = elapsed_ms - sum(ms)：步与步之间的记账/循环开销（mark、append、break）
+        # 下取整 + 上取整保证 sum(ms) <= elapsed_ms 逐毫秒成立，而这个不等式**可以被推翻**：
+        # 子进程档每步背着 ~300ms 进程启动税，税落在 elapsed 里、不在 sum(ms) 里 → unaccounted 爆。
+        _t_loop0 = time.perf_counter()
+        results, plan_states = [], []
+        failed_at = failed_state = failure_class = stopped_at = None
         for i in idxs:
             if i < 0 or i >= len(steps):
                 return 2, json.dumps({"ok": False, "why": "步号越界：%s（共 %d 步）" % (only, len(steps))}, ensure_ascii=False)
-            st = steps[i]
-            verb = str(st.get("verb") or st.get("do"))
+            st = steps[i] if isinstance(steps[i], dict) else {}
+            verb = str(st.get("verb") or st.get("do") or "")
             args = st.get("args") or {}
-            cmd = [PY, os.path.join(HERE, "脊髓统.py"), verb] + _args_to_cli(args)
-            if dry:
-                cmd += ["--dry"]
-            if parent:
-                cmd += ["--trace-parent", parent]
-            t0 = time.time()
+            _t_step0 = time.perf_counter()
+            _t_verb0 = time.perf_counter()
+            # 2026-12-12（P18 fix-3 / 复审 C4）：plan 自己的合成动作被让位闸当成「她在用键鼠」时，
+            # 在这里做**有上限**的重试（≤4 次、累计等待 ≤2s，只等闸门放行，不猜、不削弱判据）。
+            # 重试还是被拒 → 照旧往上走：那一步的结论由 _plan_step_verdict 记 unknown/gate。
+            _gate_tries, _gate_wait_ms = 0, 0.0
+            while True:
+                if subproc:
+                    rc, out, data = _run_verb_subproc(verb, args, dry, parent, int(st.get("timeout") or 180))
+                else:
+                    rc, out, data = _run_verb_inproc(verb, args, dry, parent)
+                _gate_tries += 1
+                _ref = None if subproc else _plan_gate_refusal(data)
+                if not _ref or _gate_tries >= _PLAN_GATE_TRIES or _gate_wait_ms >= _PLAN_GATE_BUDGET_MS:
+                    break
+                _need = _plan_gate_wait(_ref)
+                if (_gate_wait_ms + _need * 1000.0) > _PLAN_GATE_BUDGET_MS:
+                    break
+                time.sleep(_need)
+                _gate_wait_ms += _need * 1000.0
+            _own_at = _plan_mark_own_event(verb, data)
+            # 2026-12-12（P18 fix-1 / 复审 m3）：动作把目标窗口关掉了，这个「关掉」是在**动作处理
+            # 之后**才发生的（SendInput 只是把按键塞进队列，靶窗的 WM_COMMAND 还没跑，IsWindow
+            # 仍然 True）。click 自己那次 alive 复读于是读到 True，window_gone 永远为假——
+            # 「窗口存在过、在执行中消失」这条判据等于没覆盖。这里在 plan 侧补一次有界复核：
+            #   只在「动作没留下画面证据」（pixel_changed/ident_changed 都为假）时才问，
+            #   最多 500ms（15ms 一步），只读 IsWindow，不动键鼠；命中就写回这一步给判据看的
+            #   那份回执（window_alive_after=False / window_gone=True），并记下复核花了多久。
+            # 有界 + 只在弱证据时问，是为了不把 [F] 真动作档的点击步凭空拖慢 500ms。
+            if os.environ.get("SPINE_PLAN_DEBUG"):
+                sys.stderr.write("[plan-debug] step=%s verb=%s keys=%s reason=%r guard=%r pixel=%r ident=%r alive_b=%r alive_a=%r gone=%r hwnd=%r\n" % (
+                    i + 1, verb,
+                    "window_alive_before" in (data or {}), (data or {}).get("reason"),
+                    (data or {}).get("guard_step"), (data or {}).get("pixel_changed"),
+                    (data or {}).get("ident_changed"), (data or {}).get("window_alive_before"),
+                    (data or {}).get("window_alive_after"), (data or {}).get("window_gone"),
+                    (data or {}).get("window_hwnd")))
+            if (isinstance(data, dict) and data.get("window_alive_before") is True
+                    and data.get("window_gone") is not True
+                    and data.get("window_alive_after") is not False
+                    and not data.get("pixel_changed") and not data.get("ident_changed")):
+                _gw_hw = data.get("window_hwnd")
+                if _gw_hw:
+                    _gw_t0 = time.perf_counter()
+                    while (time.perf_counter() - _gw_t0) < 0.5:
+                        if not _win_alive(_gw_hw):
+                            data = dict(data)
+                            data["window_alive_after"] = False
+                            data["window_gone"] = True
+                            data["window_gone_grace_ms"] = int((time.perf_counter() - _gw_t0) * 1000)
+                            break
+                        time.sleep(0.015)
+            _t_verb1 = time.perf_counter()
+            state, fclass, info = _plan_step_verdict(st, data, rc)
+            _t_step1 = time.perf_counter()
+            _child_ms = (data.get("ms") if isinstance(data, dict) else None)
+            if subproc and isinstance(_child_ms, int):
+                # 子进程档：这一步的「自身耗时」= 子进程回执自报的 ms（它自己 main 起手到回执输出，
+                # 不含解释器启动/模块导入）+ 本进程这一侧的结论判定。启动税因此不算进任何一步。
+                _ms_f = float(_child_ms) + (_t_step1 - _t_verb1) * 1000.0
+                _ms_scope = "child_self"
+            else:
+                _ms_f = (_t_step1 - _t_step0) * 1000.0
+                _ms_scope = "step_wall"
+            ms = int(_ms_f)   # 下取整：sum(ms) 不可能超过 elapsed_ms
+            # 2026-12-12（P18 fix-3 / 复审 C1）：这一步的毫秒拆成六段，读报告的人不用猜时间花在哪。
+            #   pre   置前/闸门/找元素等「动手之前」的部分（动词自己做，含 P1 的置前轮询）
+            #   verb  真正调动词那一层墙钟（含上面的让步重试）
+            #   guard 让步重试**等闸门**的时间（不含动词自身耗时）
+            #   mark  给自己留「我刚动过」那一笔的耗时
+            #   judge 判据（_plan_step_verdict）耗时
+            #   tail  记账/append/循环收尾
+            # 六段之和 == ms（tail 用减法配平），因此「哪一段吃掉了余量」可逐段核对。
+            # 前置等待 = 动词自己回执里的 guard_ms（让位闸/置前闸/弹窗闸走完的那一段）；
+            # 动作 = 动词墙钟减掉它与 plan 侧的让步等待；两者相加仍等于动词墙钟。
             try:
-                p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                                   env=ENV, creationflags=NO_WIN, timeout=int(st.get("timeout") or 180))
-                out = ((p.stdout or "") + (p.stderr or "")).strip()
-                rc = p.returncode
-            except Exception as e:
-                out, rc = "子进程失败：%s" % str(e)[:200], 1
-            data = _parse_json_blob(out)
-            ok = bool(data.get("ok")) if isinstance(data, dict) and "ok" in data else (rc == 0)
-            ms = int((time.time() - t0) * 1000)
-            why = str((data or {}).get("why") or "")[:160] if isinstance(data, dict) else ""
-            results.append({"step": i + 1, "verb": verb, "ok": ok, "ms": ms, "why": why,
-                            "out": out[-800:]})
-            mark("步骤%d·%s" % (i + 1, verb), ok, why=why or None)
-            if not ok and not keep:
-                break
-        allok = all(r["ok"] for r in results)
-        return (0 if allok else 1), json.dumps({"ok": allok, "name": name, "steps": len(steps),
-                                               "ran": len(results), "dry": dry,
-                                               "results": results}, ensure_ascii=False)
+                _pre_ms = int((data or {}).get("guard_ms") or 0) if isinstance(data, dict) else 0
+            except Exception:
+                _pre_ms = 0
+            _verb_wall_ms = int((_t_verb1 - _t_verb0) * 1000.0)
+            if _pre_ms < 0 or _pre_ms > _verb_wall_ms:
+                _pre_ms = 0
+            _verb_ms = _verb_wall_ms - _pre_ms
+            _judge_ms = int((_t_step1 - _t_verb1) * 1000.0)
+            _guard_ms = int(_gate_wait_ms)
+            _rest = ms - _pre_ms - _verb_ms - _judge_ms
+            if _rest < 0:
+                _rest = 0
+            _mark_ms = 0
+            _step_ms = {"pre": _pre_ms, "verb": _verb_ms, "guard": _guard_ms,
+                        "mark": _mark_ms, "judge": _judge_ms,
+                        "tail": max(0, _rest - _guard_ms - _mark_ms)}
+            plan_states.append(state)
+            _why = str(info.get("why") or "")[:160]
+            results.append({"step": i + 1, "verb": verb, "ok": state == "true", "state": state,
+                            "ms": ms, "ms_scope": _ms_scope, "why": _why,
+                            "asserts": info.get("expect_results") or [],
+                            # 2026-12-12（P18 spec ②）：spec 里点名的字段名是 expect_results，
+                            # asserts 是同一份东西的旧名。两个键都给，读回执的人不必猜。
+                            "expect_results": info.get("expect_results") or [],
+                            "failure_class": fclass, "out": out[-800:],
+                            # 2026-12-12（P18 fix-3 / 复审 C1）：步内分项 + 让步重试读数
+                            "step_ms": _step_ms, "gate_wait_ms": _guard_ms,
+                            "gate_tries": _gate_tries, "own_mark_at": _own_at})
+            mark(u"步骤%d\u00b7%s" % (i + 1, verb), state == "true", why=_why or None)
+            if state != "true":
+                failed_at, failed_state, failure_class = i + 1, state, fclass
+                if not keep:
+                    stopped_at = i + 1
+                    break
+        # 2026-12-12（P18 spec ③）：失败即停以后，**没跑的步也要有占位结果**。
+        # 改前 break 就完事，回执只剩 ran 条：读的人无法区分「第 4 步跑了没通过」和
+        # 「第 4 步压根没跑」。占位口径：state 记 "skipped"（spec ③ 点名的字面值；
+        # 「没跑」与「跑了但判不了」是两件事，后者才叫 unknown），skipped:true 同义复用，
+        # ms=0 / out="" 是实测值（真的没花时间、真的一句输出都没有）。
+        for _i_s in idxs[len(results):]:
+            _stx = steps[_i_s] if isinstance(steps[_i_s], dict) else {}
+            results.append({"step": _i_s + 1,
+                            "verb": str(_stx.get("verb") or _stx.get("do") or ""),
+                            "ok": False, "state": "skipped", "skipped": True, "ms": 0,
+                            "why": "前一步没通过，本步没跑（skipped）",
+                            "asserts": [], "expect_results": [],
+                            "failure_class": None, "out": ""})
+            plan_states.append("skipped")
+        _t_loop1 = time.perf_counter()
+        # 2026-12-12（P18 fix-1 / 复审 C1）：耗时口径四个数，各打各的点，互不派生。
+        #   sum_ms         = results[].ms 之和（每步只算自己，见循环里的注释）
+        #   elapsed_ms     = 步循环真实墙钟（plan loop 的 perf_counter 前后两点，**不是**别的动词
+        #                    回执里那个从 main 起手算的 elapsed_ms——口径写在 elapsed_scope 里）
+        #   unaccounted_ms = elapsed_ms - sum_ms：步间记账/循环开销；子进程档还会装下每步的启动税
+        #   plan_ms        = 整个 run 分支（读盘 + 循环 + 组装回执）的墙钟
+        # 不等式 sum_ms <= elapsed_ms 由「逐步下取整 + 总计上取整」保证，同时它是可被推翻的：
+        # 只要每步的开销长在步外面（起子进程），unaccounted_ms 立刻 >100ms。
+        sum_ms = sum(int(r.get("ms") or 0) for r in results)
+        elapsed_ms = int((_t_loop1 - _t_loop0) * 1000 + 0.999)
+        unaccounted_ms = elapsed_ms - sum_ms
+        wall_ms = elapsed_ms   # 旧名保留：改前 wall_ms 与 elapsed_ms 同源，现在仍是同一个数
+        plan_ms = int((time.perf_counter() - t_plan) * 1000 + 0.999)
+        total_ms = sum_ms
+        passed = sum(1 for r in results if r["state"] == "true")
+        unknown_n = sum(1 for r in results if r["state"] == "unknown")
+        # skipped_n 现在从占位结果里数：真的跑过的条数 = 全部结果 - 跳过的
+        skipped_n = sum(1 for r in results if r.get("skipped") is True)
+        ran_n = len(results) - skipped_n
+        # unknown 不算通过：只要有一条不是 true，这条计划就不算过
+        allok = all(r["state"] == "true" for r in results) and skipped_n == 0
+        try:
+            plan_untouched = os.path.getmtime(path) == plan_mtime and os.path.getsize(path) == plan_size
+        except Exception:
+            plan_untouched = False
+        out_receipt = {"ok": allok, "name": name, "steps": len(steps), "ran": ran_n,
+                       "passed": passed, "unknown_n": unknown_n, "skipped_n": skipped_n,
+                       "dry": dry, "subproc": subproc, "sum_ms": sum_ms,
+                       "elapsed_ms": elapsed_ms, "elapsed_scope": "plan_loop_wall",
+                       "unaccounted_ms": unaccounted_ms,
+                       "ms_scope": ("child_self" if subproc else "step_wall"),
+                       "wall_ms": wall_ms, "plan_ms": plan_ms, "read_ms": read_ms,
+                       "plan_states": plan_states, "plan_untouched": plan_untouched,
+                       "results": results}
+        if failed_at is not None:
+            out_receipt.update({"failed_at": failed_at, "failed_state": failed_state,
+                                "failure_class": failure_class})
+        if stopped_at is not None:
+            out_receipt["stopped_at"] = stopped_at
+        return (0 if allok else 1), json.dumps(out_receipt, ensure_ascii=False)
     return 2, json.dumps({"ok": False, "why": "未知 plan 子命令：%s（list/show/save/run/step）" % sub}, ensure_ascii=False)
 
 
@@ -893,6 +1613,9 @@ _STOP_VERBS = frozenset(_verbs_where(stop=True))
 _RULE_MAP = {v: s["rule"] for v, s in _VERB_TABLE.items() if s.get("rule")}
 _VERBS_QUICK = [v for v, s in _VERB_TABLE.items() if s.get("quick")]
 _VERB_DISPATCH = frozenset(_verbs_where(dispatch=True))
+# 2026-12-13（fix-3 / review-3 C2）：动词名集合 = 动词表的键。事件流 end 行折 layer 时用
+# 它判「这个层值其实是动词名」，所以这里必须是**同一份表**派生的，不许手抄第二份清单。
+_VERB_NAME_SET = frozenset(_VERB_TABLE)
 
 
 def stop_exists():
@@ -1242,7 +1965,7 @@ def run_motor(*args, timeout=120):
       定位不到目标就**拒绝并报 need_user**，一个键都不发（判不了就不动）。
     """
     _act = _motor_action(args)
-    _gt0 = time.time()
+    _gt0 = time.perf_counter()   # fix-1/C3：闸计时用单调高精度钟，us 才有分辨率
     _g, _g_target = gate_decision(_act, args)
     # 事件流 gate：这是「闸出结论」的唯一处。拒没拒、判的是谁、判了多久，只在这记一笔。
     try:
@@ -1773,6 +2496,15 @@ def fg_is_target(want):
 
 _FOCUS_GATE = {}
 
+# 2026-12-12（节点 613c2fe1）：这条放行/拒绝的判据到底是「钩子」还是「GetLastInputInfo」。
+# 闸门.check() 只回 (rc, why)，来源另外取；回执必须能回答「凭什么说她在用/没在用键鼠」。
+_GATE_SRC = {"source": None}
+
+# 2026-12-12（review-1 C1）：让位闸里「本文件自己量空闲」那一支（guard_common 的 idle_ge_4s）
+# 的判据来源——纯 GetLastInputInfo，**不查钩子**。这一支的秒数取自本文件 _idle_sec()，
+# 不能拿 闸门.last_source() 顶替（那是上一次 check 的来源，会张冠李戴）。
+_GUARD_IDLE_SRC = "GetLastInputInfo(guard_common)"
+
 
 def _yield_gate():
     """让位闸（2026-12-11，节点 c75e1c31 spec 第 3 条）：她动键鼠 / 关了「允许操作」就不抢前台。
@@ -1787,8 +2519,14 @@ def _yield_gate():
             sys.path.insert(0, HERE)
         import 闸门 as _gate_mod
         rc, why = _gate_mod.check()
+        try:
+            _GATE_SRC["source"] = _gate_mod.last_source()
+        except Exception:
+            # 2026-12-12（review-1 m2）：取不到来源就如实说「不可用」，不许留空冒充、更不许写 hook
+            _GATE_SRC["source"] = "unavailable"
         return (rc == 0), (why or "")
     except Exception as e:
+        _GATE_SRC["source"] = "unavailable"
         return False, "让位闸不可用（fail-closed）：%s" % e
 
 
@@ -1831,12 +2569,14 @@ def focus_window(title, gate=None):
     # 没给才自己问（唯一来源仍是 _yield_gate / 闸门.check）。
     if gate is None:
         _gok, _gwhy = _yield_gate()
-        _FOCUS_GATE = {"ok": bool(_gok), "used_gate": "yield", "gate_reason": _gwhy}
+        _FOCUS_GATE = {"ok": bool(_gok), "used_gate": "yield", "gate_reason": _gwhy,
+                       "gate_source": _GATE_SRC.get("source")}
         if not _gok:
             return _focus_refused(_gwhy)
     else:
         # 调用方刚问过闸（同一条命令只问一次）：用它给的结论，不再重复问。
-        _FOCUS_GATE = {"ok": bool(gate[0]), "used_gate": "caller", "gate_reason": gate[1]}
+        _FOCUS_GATE = {"ok": bool(gate[0]), "used_gate": "caller", "gate_reason": gate[1],
+                       "gate_source": _GATE_SRC.get("source")}
         if not gate[0]:
             return _focus_refused(gate[1])
     try:
@@ -2883,8 +3623,14 @@ def key_cmd():
                 _would_focus = want_window
             else:
                 focus_window(want_window)
-                time.sleep(0.2)
-                fg = fg_title() or ""
+                # 2026-12-12（P18 fix-3 / 复审 C1）：固定等 200ms 换成轮询同一个判据（上限不变）。
+                # 置前通常几十毫秒就到位，等一下只是一直白等；判据仍是下面那句 _fg_ok()。
+                _fw0 = time.perf_counter()
+                while True:
+                    fg = fg_title() or ""
+                    if _fg_ok() or (time.perf_counter() - _fw0) >= 0.2:
+                        break
+                    time.sleep(0.01)
         if (not _dry0) and not _fg_ok():
             return 1, json.dumps({"ok": False, "why": "前台不是目标窗口，拒绝发键（键会打进别人窗口）",
                                   "want": want_window, "foreground": fg,
@@ -4103,17 +4849,28 @@ def guard_common(cx, cy, want_win, rel=False, allow_covering=False, verb="click"
                     # 2026-11-26：先分辨这次「输入」是不是我自己注入的（否则连点第二下会被自己拦住）
                     if not _idle_is_mine(_idle0):
                         return _ret(2, {"ok": False, "why": "她正在用键鼠（空闲 %.1fs），不抢前台：去掉 --window 或稍后再点" % _idle0,
+                                        "gate_source": _GUARD_IDLE_SRC,
                                         "next": "等 5 秒再跑同一条；或去掉 --window（点当前前台）",
                                         "next_cmd": "python 脊髓统.py focus --window %r" % want_win}, "idle_ge_4s")
                 _okf, _msgf = focus_window(want_win, gate=_gate_focus)
-                time.sleep(0.12)
+                # 2026-12-12（P18 fix-3 / 复审 C1）：固定等 120ms 换成**轮询可观测判据**。
+                # 原来不管置前成没成都先睡 0.12s；现在每 15ms 看一眼「前台是不是已经是目标」，
+                # 一到就走（上限仍是 120ms，一秒不多等）。判据一个字没放松：轮询只是更早看到
+                # 同一个事实，最后那句 fg_is_target() 照旧把关。
+                _fg_w0 = time.perf_counter()
                 _fg0 = fg_title() or ""
+                while True:
+                    if fg_is_target(want_win) or (time.perf_counter() - _fg_w0) >= 0.12:
+                        break
+                    time.sleep(0.015)
+                    _fg0 = fg_title() or ""
                 # 2026-11-29：focus 走「前台为空」分支时，_FOCUS_EMPTY_OK 为真——
                 # 此时 fg 标题恒为空，等它出现永远等不到。放行，但落点是不是真在目标窗口上，
                 # 下面 window_at(cx,cy) 还会再判一次（那才是真正的把关）。
                 _fg_empty_ok = bool(_okf and globals().get("_FOCUS_EMPTY_OK") and not _fg0.strip())
                 if ((not _okf) or (not fg_is_target(want_win))) and not _fg_empty_ok:
                     return _ret(2, {"ok": False, "why": "目标窗口没置前：want=%r fg=%r focus=%s" % (want_win, _fg0, _msgf),
+                                    "gate_source": (_FOCUS_GATE or {}).get("gate_source"),
                                     "next": "先把窗口置前再动：跑 focus 动词（会过让位闸），或手动点一下它",
                                     "next_cmd": "python 脊髓统.py focus --window %r" % want_win}, "window_foreground")
     if rel:
@@ -7482,8 +8239,9 @@ _RECEIPT_BUDGET_BYTES = 1500
 _RECEIPT_FOLD_DIR = os.path.join(BASE, "temp", "回执折叠")
 # 2026-12-02（t14）：find 的总账（deadline_ms/起点），由 main() 在出口处盖到回执上。
 _FIND_ACCT = {}
-# 进程级起点：报告「整条命令跑了多久」用（含解释器启动，跟复验员手上秒表一个口径）。
-_PROC_T0 = time.time()
+# 进程级起点：报告「整条命令跑了多久」用（含模块顶层执行，跟复验员手上秒表一个口径）。
+# 2026-12-12（P18 fix-2 / 复审 C1-①）：赋值已提到文件顶部（`import time` 之后第一行），
+# 这里只留说明——不要再往下搬，搬下去就是把模块顶层执行重新划进免检区。
 # 2026-12-02（t21 ②）：折叠时永远留在摘要层的「结论字段」。
 # 2026-12-11 fix-core-1（B2）：改成 _RECEIPT_KEEP 的派生（只补它没有的 20 个字段），
 # 不再是与白名单平行的手抄名单——两份名单各改各的，就会一边留、一边折，谁也说不清。见下方定义。
@@ -7499,9 +8257,17 @@ _RECEIPT_KEEP = frozenset({"ok", "state", "contract", "layer", "verb", "api_vers
                  # 折叠吃掉过（fold_error=unregistered_fields_dropped），回执只剩 why 一句人话，
                  # 复核不了「到底哪些参数被拒、这个动词到底收什么」。判据字段不许折。
                  "arg_gate", "unknown", "accepted", "universal", "spec_source",
+                 # 2026-12-12（P18 fix-1 / 复审 m3）：「窗口存在过、在动作里消失」的判据本身。
+                 # 这三个字段被折叠吃掉过，plan 于是把「动作可能做到了、只是效果判不了」读成
+                 # no_effect（false）。判据字段不许折。
+                 "window_alive_before", "window_alive_after", "window_gone",
                  # 2026-12-06 fix-5（C1）：闸拒绝的字段折叠后必须还在——step/need_user/gate_target
                  # 是「这条是不是闸拒的」的判据，被折掉就只能靠人猜 reason 的字面意思。
                  "step", "need_user", "gate_target", "gate_note", "action", "sent",
+                 # 2026-12-12（节点 613c2fe1）：让位闸的判据来源不许被折叠吃掉——
+                 # 回执要么说清「钩子在用」还是「退回 GetLastInputInfo」，要么如实空着。
+                 "gate_source",
+                 "layer_default",  # 2026-12-13 节点 ce405c93 复审 m3（fix-1/C4）：默认补的 layer 是判据，折叠吃掉它就漏
                  "target_hwnd", "moved",
                  "evidence_path", "n", "count", "ok_n", "failed_steps", "state_why",
                  # 2026-12-10 fix-4（m4）：被拦时 n=null，计划几步只能看 planned_n；
@@ -7598,7 +8364,20 @@ _RECEIPT_KEEP = frozenset({"ok", "state", "contract", "layer", "verb", "api_vers
     # 于是只能去开文件自己数，正是任务模型要替人省掉的那一步。这几个字段必须留在摘要层。
     "task_id", "goal", "total", "done_n", "done", "next_step", "next_step_id",
     "task_state", "closed", "closed_info", "parsed_n", "recovered", "locked",
-    "lock_owner", "warning"})
+    "lock_owner", "warning",
+    # 2026-12-12（P18 spec ③）：plan run 的「断在哪、几步跑了几步没跑」就是这条回执的
+    # 答案本身。改前 failed_at/failure_class/ran 不在白名单里，>1500B 一折就只剩 ok:false
+    # + why 一句——读的人分不清「第 3 步断言假」和「计划根本没开始跑」。
+    # plan_states 是列表，走 _CAP_KEEP 按条数截断（见下表），不在这张整段白名单里。
+    "failed_at", "failed_state", "failure_class", "stopped_at",
+    "ran", "passed", "unknown_n", "skipped_n", "sum_ms",
+    # 2026-12-12（P18 spec ①）：耗时三口径不进白名单的话，「<3.0s」这条判定必须开 --full
+    # 才读得到；判定要在折叠后的回执上就能核，所以一起留在摘要层。
+    # 2026-12-12（P18 fix-1 / 复审 C1、C2）：unaccounted_ms / read_ms / cmd_wall_ms 同理——
+    # 判定 ① 的判据（sum<=elapsed 且 unaccounted<=120）与「命令墙钟<3.0s」都要能在折叠后的
+    # 摘要回执上直接核，不许逼读的人加 --full 才看得见。
+    "elapsed_ms", "wall_ms", "plan_ms", "unaccounted_ms", "read_ms",
+    "elapsed_scope", "ms_scope", "cmd_wall_ms", "cmd_overhead_ms"})
 
 
 # 2026-12-11 fix-core-1（B2）：结论字段 = 白名单 + 这 20 个（它们不在 _RECEIPT_KEEP 里，
@@ -7624,7 +8403,11 @@ _EVIDENCE_KEYS = tuple(_EVIDENCE_FROM_KEEP) + _EVIDENCE_ONLY
 
 # 折叠时按条数截断的列表字段：字段名 → 保留条数（其余写 <字段>_omitted 计数）
 _CAP_KEEP = {"rows": 8, "events": 20, "macros": 30, "steps": 20, "steps_brief": 20,
-             "candidates": 12, "danger_hits": 8, "post": 6, "not_indexed": 10, "index_only": 10}
+             "candidates": 12, "danger_hits": 8, "post": 6, "not_indexed": 10, "index_only": 10,
+             # 2026-12-12（P18 spec ②③）：每步三态是「这条计划跑到哪、哪步没通过」的判据，
+             # 折叠掉就只剩 ran/passed 两个数，读不出第几步变红。一条状态 5~7 字节，
+             # 50 步上限约 350B，撑不爆 1500B 预算；更长的计划留前 50 + plan_states_omitted。
+             "plan_states": 50}
 
 _NEXT_HINTS = {
     "empty_text": "补 --text <内容>（不能为空）",
@@ -7918,7 +8701,20 @@ def _receipt_wrap(rc, blob, cmd=None, elapsed_ms=None):
     d.setdefault("api_version", _receipt_api_version())
     if not d.get("verb"):
         d["verb"] = cmd
-    d.setdefault("layer", "verb")
+    if not d.get("layer"):
+        # 25.36 的回执契约要求每条回执都有 layer 键；2026-12-13（fix-2 / review-2 m4）：
+        # 键要在，**值不许再拿 verb 填**。fix-1 的写法（layer="verb" + layer_default=True）
+        # 只解决了「自己人认得出」，对外看回执、看账本的人仍然读到一条凭空多出来的
+        # 「层级 verb」——账本里于是出现填充出来的 verb 层，m4 判据当场不成立。
+        # 现在：对外就是 null（JSON 里明确是「没有」）；「这条是补的」只留成内部标记，
+        # 不写进回执、不进账本。HUD 端读到 null 照实画「层级 无」。
+        d["layer"] = None
+        globals()["_RECEIPT_LAYER_DEFAULTED"] = True
+    if isinstance(d.get("layer"), str) and d["layer"].strip().lower() in ("none", "null", ""):
+        # 2026-12-13（fix-2 / review-2 m4 续）：目标.py:142-143 的契约补全会把「没有层」
+        # 写成字符串 "none"（`d["layer"] = d.get("tier") or str(d.get("source")) or "none"`）。
+        # 对外口径是「缺就 null」——"none" 也是填充值，一样不许过。
+        d["layer"] = None
     # 2026-11-29.61：每个回执都带 ms（这次调用的总耗时）。以前只有给了 --budget-ms 才落 actual_ms，
     # 结果「迅捷」这条只能靠感觉说。有了 ms，bench 和任何调用方都能直接算 p50/p95。
     if isinstance(elapsed_ms, int) and "ms" not in d:
@@ -8843,11 +9639,13 @@ def task_cmd():
     # ── 2026-12-10（节点 18c1995f）：start / step / list / close ──────────────────
     # ── 2026-12-10（节点 069e1114）：--hud 只多起一个独立浮标进程，不碰任务簿与回执 ──
     def _spawn_hud(tid):
-        """拉起 eye-test\\hud_cursor.py（pythonw、DETACHED、不占控制台）。
+        """拉起 eye-test\\hud_frame.py（pythonw、DETACHED、不占控制台）。
 
         只起进程：不写回执、不改任务簿、不和任务共命运 —— HUD 被 taskkill 掉，任务照跑。
         2026-12-10（节点 069e1114，v3+v4+v5）：目标从 hud\\hud.py（已弃用）换成
         eye-test\\hud_cursor.py。hud.py 留在原地不删、也不许被这里拉起。
+        2026-12-13（节点 62c9d1e7）：「只要一套」——hud_cursor.py 不再由这里拉起，
+        生产链路只起 hud_frame.py（理由见下面元组上方那段注释）。
         """
         try:
             import 任务簿 as _B
@@ -8864,14 +9662,22 @@ def task_cmd():
         # 文件不存在，_spawn_hud 每次静默 return None：--hud 拉了等于没拉（验收里 hid=0 全挂在这）。
         # 2026-12-12：两个浮标一起挂（cursor 画光标、frame 画窗口边框）。各自 try/except——
         # 一个起不来不连累另一个，两个都起不来也只是没有浮标，task 照跑。
+        #
+        # 2026-12-13（节点 62c9d1e7）：「只要一套」，只留 frame。
+        # hud_cursor.py 当 HUD 用的那条路已退役：它读 运行\任务\<tid>\progress.jsonl，
+        # 而生产链路（序列.py）写出的行没有 phase / ts，被判 legacy 后 draw_scene 直接
+        # return，出框率是 0 —— 起了也画不出来，只剩一个白占的进程，还多一套可能被误开
+        # 的旧视觉。hud_frame.py 从 运行\事件流.jsonl 画窗口边框 + 贴框下沿胶囊，那才是
+        # 唯一形态基线（交付\脊髓-可视化-边框-ok-20261212.png）。
+        # 注意：hud_cursor.py 文件本身还活着 —— 动作_本地.py / 提示.py 靠它写
+        # hud_on.txt / hud_beat.txt 亮「我在操作」，不许删文件、不许动那两个路径。
         exe = sys.executable
         cand = os.path.join(os.path.dirname(exe), "pythonw.exe")
         if os.path.exists(cand):
             exe = cand                      # python.exe 会闪一下控制台
         pids = {}
         for _key, _fname, _extra in (
-                ("cursor", "hud_cursor.py", ["--root", root, "--task-id", tid]),
-                ("frame", "hud_frame.py", [])):
+                ("frame", "hud_frame.py", []),):
             _pid = None
             try:
                 _f = os.path.abspath(os.path.join(HERE, "..", "..", "eye-test", _fname))
@@ -9847,6 +10653,7 @@ def _main_impl():
             return 2, json.dumps({"ok": False, "contract": "spine-receipt/1",
                                   "state": "refused", "gate_target": "yield", "need_user": True,
                                   "used_gate": "yield", "gate_reason": _g.get("gate_reason"),
+                                  "gate_source": _g.get("gate_source"),
                                   "reason": "yield_gate", "why": _msg_f, "window": _fw,
                                   "moved": False,
                                   "next": "等她停手满 4 秒再跑同一条"}, ensure_ascii=False)
@@ -9857,6 +10664,7 @@ def _main_impl():
         return (0 if (_ok_f and _hit) else 2), json.dumps({
             "ok": bool(_ok_f and _hit), "want": _fw, "fg": _fg_f, "msg": _msg_f,
             "used_gate": "yield", "gate_reason": _g.get("gate_reason"),
+            "gate_source": _g.get("gate_source"),
             "hint": "置前后再跑原来那条 click/type/key（带同一个 --window）",
             "next": None if _hit else "窗口没置前：确认标题片段唯一，或手动点一下它",
         }, ensure_ascii=False)
@@ -11828,10 +12636,20 @@ def _main_impl():
                                      "也可能是坐标偏了。两种都还没有证据分辨，别直接照着这个点重试。"
                                      ) % (_dc, _dd)
         if rc6 == 0 and (not d6["ok"]) and (not _changed_any) and (not ident_changed) and not _settle_ms and not _lite:
-            # 慢响应：再等 0.45s 看一次；动画/加载中的界面在这一步才动
-            time.sleep(0.45)
-            _ph2, _img2 = _hash_region(_box)
-            _slow = bool(_ph1 and _ph2 and _ph1 != _ph2)
+            # 慢响应：这一帧有没有变——上限仍是 0.45s，但改成轮询同一条判据（_ph1 与之后某帧不同）。
+            # 2026-12-12（P18 fix-3 / 复审 C1）：原来是「死等 0.45s 再截一次」，点进编辑区这种
+            # 反应在几十毫秒内就发生的场景白等 400ms；判据一个字没动，只是变化一出现就停。
+            _t_slow0 = time.perf_counter()
+            _ph2, _img2 = _ph1, _img1
+            _slow = False
+            while True:
+                _ph2, _img2 = _hash_region(_box)
+                if _ph1 and _ph2 and _ph1 != _ph2:
+                    _slow = True
+                    break
+                if (time.perf_counter() - _t_slow0) >= 0.45:
+                    break
+                time.sleep(0.04)
             if not _slow:
                 # 2026-11-28（状态差）：慢响应也看窗口整幅/状态，别只盯落点那 160×120
                 _st2 = _snap_state(_tgt_h or _st0.get("fg") or _fg_hwnd())
@@ -11844,7 +12662,9 @@ def _main_impl():
             d6["slow_change"] = _slow
             d6["no_change_kind"] = "slow" if _slow else "nothing"
             if _slow:
-                d6["why"] = "点后 0.2s 画面没变、0.65s 才变（慢响应/动画）：可能点中了，只是回读太早"
+                d6["why"] = ("点后 0.2s 画面没变、随后 ≤0.65s 才变（慢响应/动画）：可能点中了，只是回读太早"
+                             "（轮询到变化即停，读数落点记在 slow_ms）")
+                d6["slow_ms"] = int(round((time.perf_counter() - _t_slow0) * 1000.0))
                 if _img2 is not None:
                     _img1 = _img2
             else:
@@ -12141,8 +12961,18 @@ def _main_impl():
         _id_before_t = _ident_of_hwnd(_thw) if _thw else {}
         rc3, b3 = run_motor(*(("-Action", "type", "-Text", _txt) + tuple(_hw_args)))
         mark("输入", rc3 == 0, n=len(str(arg("--text", ""))))
-        time.sleep(0.2)
+        # 2026-12-12（P18 fix-3 / 复审 C1）：这里原来固定等 0.2s 再读焦点，判据是「焦点类型没变」。
+        # 改成轮询同一条判据（上限仍 0.2s）：焦点本来就停在原控件时不再白等 200ms。
+        _t_f2 = time.perf_counter()
         f2 = focused_info()
+        while True:
+            _k2 = (f2 or "").split(":", 1)[0].strip()
+            if (not f0) or (_k2 == (f0 or "").split(":", 1)[0].strip()):
+                break
+            if (time.perf_counter() - _t_f2) >= 0.2:
+                break
+            time.sleep(0.02)
+            f2 = focused_info()
         _t0 = (f0 or "").split(":", 1)[0].strip()
         _t2 = (f2 or "").split(":", 1)[0].strip()
         kept = (not f0) or (_t0 == _t2)
@@ -13074,6 +13904,22 @@ if __name__ == "__main__":
                 _lf.write("%s %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), str(_e)[:300]))
         except Exception:
             pass
+    # 2026-12-12（P18 fix-1 / 复审 C2）：「命令墙钟」打在这里——main() 已跑完、回执 JSON 已成型，
+    # 到 print 只剩 trace_end/HUD 收尾。口径：进程起手（_PROC_T0，模块开始加载）→ 回执成型，
+    # **不含解释器启动**那 40~60ms（那一段由调用方的整进程秒表体现，测试里单列成「解释器基线」）。
+    # 只给 plan 打：别的动词的 elapsed_ms 是另一套口径（main 起手算），混着读会错。
+    try:
+        if _CMD0 == "plan":
+            _cmd_ms = int((time.time() - globals().get("_PROC_T0", time.time())) * 1000 + 0.999)
+            _dc = json.loads(blob)
+            if isinstance(_dc, dict):
+                _dc["cmd_wall_ms"] = _cmd_ms
+                _pm = _dc.get("plan_ms")
+                if isinstance(_pm, int):
+                    _dc["cmd_overhead_ms"] = _cmd_ms - _pm
+                blob = json.dumps(_dc, ensure_ascii=False)
+    except Exception:
+        pass
     try:
         trace_end(rc, blob)
     except Exception:
