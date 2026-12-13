@@ -118,6 +118,23 @@ class Histogram(object):
         return list(self.counts), self.sum, self.count
 
 
+def _rank(vals, q):
+    """nearest-rank：升序第 ceil(q*n) 个（1 起算）。None = 空窗口。
+
+    债 observability-lock-snapshot-skew（2026-12-14）：分位必须从**同一份快照**算——
+    以前 render 先 snapshot() 拿样本，再各调一次 quantile()（quantile 内部又自己取一遍），
+    两次取之间有窗口推进，count 与 p95 会不同源。现在两边都走这个纯函数。
+    """
+    n = len(vals)
+    if not n:
+        return None
+    q = min(1.0, max(0.0, float(q)))
+    # 0.95*200 在浮点里可能是 190.00000000000003，减 1e-9 防 ceil 多进一位
+    k = int(math.ceil(q * n - 1e-9))
+    k = max(1, min(n, k))
+    return sorted(vals)[k - 1]
+
+
 class QuantileWindow(object):
     """有界滑动窗口：保留最近 cap 次观察，nearest-rank 取分位（升序第 ceil(q*n) 个，1 起算）。"""
 
@@ -148,15 +165,7 @@ class QuantileWindow(object):
 
     def quantile(self, q):
         """None = 窗口为空；否则返回窗口内的样本值（不插值）。"""
-        vals = sorted(self.snapshot())
-        n = len(vals)
-        if not n:
-            return None
-        q = min(1.0, max(0.0, float(q)))
-        # 0.95*200 在浮点里可能是 190.00000000000003，减 1e-9 防 ceil 多进一位
-        k = int(math.ceil(q * n - 1e-9))
-        k = max(1, min(n, k))
-        return vals[k - 1]
+        return _rank(self.snapshot(), q)
 
 
 _req_hist = Histogram(_BUCKETS)
@@ -591,15 +600,17 @@ def render(core, version="", pid=0, vision=None, spine=None, lease=None):
         fails = dict(_fails)
         req_counts, req_sum, req_n = _req_hist.snapshot()
         http_counts, http_sum, http_n = _http_hist.snapshot()
-    req_win = _req_win.snapshot()
-    exec_win = _exec_win.snapshot()
-    http_win = _http_win.snapshot()
-    req_p50 = _req_win.quantile(0.50) or 0.0
-    req_p95 = _req_win.quantile(0.95) or 0.0
-    exec_p50 = _exec_win.quantile(0.50) or 0.0
-    exec_p95 = _exec_win.quantile(0.95) or 0.0
-    http_p50 = _http_win.quantile(0.50) or 0.0
-    http_p95 = _http_win.quantile(0.95) or 0.0
+        # 债 observability-lock-snapshot-skew：三份窗口快照与上面的计数一次取齐；
+        # 分位**只**从这三份快照算（不再各自 quantile() 二次取数），count 与 p95 同源。
+        req_win = _req_win.snapshot()
+        exec_win = _exec_win.snapshot()
+        http_win = _http_win.snapshot()
+    req_p50 = _rank(req_win, 0.50) or 0.0
+    req_p95 = _rank(req_win, 0.95) or 0.0
+    exec_p50 = _rank(exec_win, 0.50) or 0.0
+    exec_p95 = _rank(exec_win, 0.95) or 0.0
+    http_p50 = _rank(http_win, 0.50) or 0.0
+    http_p95 = _rank(http_win, 0.95) or 0.0
 
     L = []
     L.append("# HELP spine_core_rss_bytes 反射服务本进程常驻内存（RSS）字节数；psutil 采样，TTL 0.5s")
