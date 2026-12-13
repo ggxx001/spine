@@ -117,8 +117,39 @@ def _idle_ms():
         return 99999
 
 
+def _yield_mod():
+    """拿到 闸门.py 模块（同目录）。拿不到就抛——让位判据没有第二个来源可退。"""
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    import 闸门
+    return 闸门
+
+
+def _yield_threshold_s():
+    """「她停手多久才允许我动」——唯一来源 闸门.MIN_USER_IDLE，本文件不写第二个数。
+
+    2026-12-13（债 act-local-move-yield-150ms）：这里原来是 `_idle_ms() < 150`，
+    比她停手满 4 秒的红线松 26 倍，而且是与 闸门.py 并存的第三个数。现在只读那一个。
+    """
+    return float(_yield_mod().MIN_USER_IDLE)
+
+
+def _yield_busy():
+    """问她动没动键鼠——判据、阈值、钩子/时间邻近法的取舍全在 闸门.human_busy()。
+
+    返回 (busy, why, idle_sec, source)。
+    """
+    return _yield_mod().human_busy()
+
+
 def _mark():
-    """记一笔「我刚动过」——闸门.py 用它把我注入的输入和她本人的输入分开。"""
+    """记一笔「我刚动过」——闸门.py 用它把我注入的输入和她本人的输入分开。
+
+    2026-12-13：改成**每次真的发出输入就记一次**（_send_mouse / _key_event 里调），不是只在
+    动作结束时记。原因：闸门判「这次输入是不是我的」用的是「最后输入时刻 ≈ 我上次动作时刻
+    （±0.3s）」，而结束时记的 at 还裹着收尾 settle（click 0.09s、type 0.25s）——连点时差的
+    那 0.3~0.5 秒会把我自己的点击判成她的，于是在 4 秒闸上把正常的连点全拒了。
+    """
     try:
         json.dump({"at": _now()}, open(MINEF, "w", encoding="utf-8"))
     except Exception:
@@ -226,8 +257,24 @@ def _move_path(x0, y0, x1, y1):
     return pts, dur, dist
 
 
+def _yield_msg(why, src="?"):
+    """一句能对账的拒绝理由：读数 + 阈值来源（常量名 + 值）+ 读数来源。"""
+    try:
+        _th = "%.1f 秒" % _yield_threshold_s()
+    except Exception:
+        _th = "读不到（闸门.MIN_USER_IDLE 导入失败）"
+    return "她动了键鼠，让开（%s；阈值 %s = 闸门.MIN_USER_IDLE；读数来源 %s）" % (why, _th, src)
+
+
 def human_move(x, y, ms=0, no_idle=False):
     _stop_or_raise("移动开始")
+    # 2026-12-13（债 act-local-move-yield-150ms）：起步前就问闸——她在动就一步都不走。
+    # 以前只在第 3/6/9… 步查，前两步已经挪过光标了，那不算「让开」。
+    if not no_idle:
+        _busy, _why, _idle_s, _src = _yield_busy()
+        if _busy:
+            _log_i("YIELD-ABORT 移动起步被拒：%s" % _why)
+            raise RuntimeError(_yield_msg(_why, _src))
     x0, y0 = _cursor()
     pts, dur, dist = _move_path(x0, y0, x, y)
     n = len(pts)
@@ -235,8 +282,12 @@ def human_move(x, y, ms=0, no_idle=False):
     for i, (px, py) in enumerate(pts, 1):
         if i % 3 == 0:
             _stop_or_raise("移动第 %d/%d 步" % (i, n))
-            if _idle_ms() < 150 and not no_idle:
-                raise RuntimeError("她动了键鼠，让开")
+            # 途中同一判据：阈值仍只来自 闸门.MIN_USER_IDLE（不再是 150ms）
+            if not no_idle:
+                _busy, _why, _idle_s, _src = _yield_busy()
+                if _busy:
+                    _log_i("YIELD-ABORT 移动第 %d/%d 步被拒：%s" % (i, n, _why))
+                    raise RuntimeError(_yield_msg(_why, _src))
         u.SetCursorPos(px, py)
         _ACT["moved"] = True
         time.sleep(0.012)
@@ -269,6 +320,7 @@ def _send_mouse(flags, data=0, force=False):
     inp.u.mi = MOUSEINPUT(dx=0, dy=0, mouseData=data & 0xFFFFFFFF, dwFlags=flags, time=0, dwExtraInfo=0)
     _send_input_checked(inp, "鼠标事件 0x%04x" % flags)
     _ACT["injected"] += 1
+    _mark()      # 2026-12-13：每发一次就记「我的最后动作时刻」，供 闸门 分辨是不是她的输入
 
 
 def _click_btn(x, y, button="left", count=1):
@@ -378,6 +430,7 @@ def _key_event(vk, up=False, scan=0, unicode_char=None, force=False):
     u_what = ("字符 %r" % unicode_char) if unicode_char is not None else ("VK 0x%02x%s" % (int(vk), " 松开" if up else ""))
     _send_input_checked(inp, "键盘事件 " + u_what)
     _ACT["injected"] += 1
+    _mark()      # 同上：连续敲键时不让 4 秒闸把自己的键判成她的
 
 
 def normalize_keys(s):

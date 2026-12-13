@@ -28,10 +28,12 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FAILS = []
+PASSED = []       # 汇总用：真实通过的条数（ok() 里逐条累计，不写常数）
 
 
 def ok(name, cond, detail=""):
     if cond:
+        PASSED.append(name)
         print("PASS  " + name)
     else:
         print("FAIL  " + name + ("  <- " + str(detail) if detail else ""))
@@ -265,8 +267,10 @@ def main():
     print("---")
     if FAILS:
         print("FAILED %d: %s" % (len(FAILS), ", ".join(FAILS)))
+        print("%d/%d PASS（失败 %d 条）" % (len(PASSED), len(PASSED) + len(FAILS), len(FAILS)))
         return 1
     print("ALL PASS")
+    print("%d/%d PASS" % (len(PASSED), len(PASSED) + len(FAILS)))
     return 0
 
 

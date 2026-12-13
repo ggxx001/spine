@@ -2,6 +2,7 @@
 # 用法: python 序列.py steps.json
 # 步骤格式: [{"click":"模板路径"},{"wait":1.0},{"stable":true},{"key":"^v"},{"expect_change":true}]
 import sys, os, json, time, socket, uuid, subprocess, tempfile as _tempfile
+import traceback    # 2026-12-13（flow-step-status-two-sources E3）：真源写失败收口要留 traceback
 import random      # 2026-12-09：成功步证据图抽样
 import threading   # 2026-12-08（节点 4ebc9ba6）：看门线程（signal kill / 配额 / 父任务）
 import os as _os, sys as _sys
@@ -1107,38 +1108,83 @@ def _observe(before, max_s=None, poll_s=None, early=None, need_pt=None, need_px=
     return shot, changed, ms
 
 
-def gate():
-    """返回 (ok, why)。why 取 动作.ps1 probe 打出来的后半句，失败时能说清是谁在拦。
-    2026-12-09：走常驻 pwsh 通道（热调 50ms，短命 pwsh 冷启 800ms）；接不上就回退短命。"""
-    _hit = _pwsh_call(["-Action", "probe"], 25.0)
-    if _hit is not None:
-        blob = _hit[1] or ""
-    else:
-        out = _run([PWSH, "-NoProfile", "-STA", "-File", os.path.join(HERE, "动作.ps1"), "-Action", "probe"])
-        blob = (out.stdout or "") + (out.stderr or "")
-    ok = "gate ok=True" in blob
-    why = ""
-    for ln in blob.splitlines():
-        if "gate ok=" in ln:
-            why = ln.split("gate ok=", 1)[1].strip()
-            break
-    return ok, why
+# 2026-12-13（fix-D / 问题 flow-executor-self-gate-bypass）：让位闸 + 提权闸只在 闸门.py 里判。
+# 本文件以前拿 `动作.ps1 -Action probe` 的输出抠 "gate ok=True" 自己判——那条路径上既没有提权闸，
+# 也不认识闸门的超时（执行器里写死 6.0/0.0）。现在只消费 闸门.guard_common 的 (ok, why, gate_kind)。
+try:
+    import 闸门 as _GATE
+except Exception as _ge:
+    _GATE = None
+    _GATE_ERR = "%s: %s" % (type(_ge).__name__, str(_ge)[:120])
+
+_GATE_HWND_CACHE = {}      # 声明窗口 → hwnd（同一条链里每步重找窗口是白花的钱）
+_KEY_KINDS = ("key", "type")   # 目标是焦点窗口，不是声明的窗口
 
 
-def wait_gate(timeout=6.0):
-    """连续动作里，上一步是我自己注入的输入，会让「她刚动过」在几秒内为真。
-       这里不立刻判失败，而是最多等 timeout 秒（每 0.4s 探一次），超时再报，并把最后一次的 why 带回去。
-       2026-12-09：整段（含等与探）记在 gate 段——时延表里「让位闸」就是这一笔。"""
-    t0 = time.time()
-    why = ""
+def _gate_target(st, kind):
+    """这一刻输入会落到哪（交给 闸门.guard_common 判提权闸）。
+    解析链与 脊髓统.gate_before_motor 一致：声明窗口 → 字面落点 → 前台。
+    key/type 的目标是焦点窗口，所以按键步不看声明窗口，直接按前台判。"""
+    st = st or {}
+    if kind in _KEY_KINDS:
+        return {"hwnd": 0, "point": None, "keyboard": True}
+    if kind == "move":
+        try:
+            _mv = st.get("move") or []
+            if len(_mv) >= 2:
+                return {"hwnd": 0, "point": (int(_mv[0]), int(_mv[1])), "keyboard": False}
+        except Exception:
+            pass
+    _t = str(st.get("window") or st.get("lease_window") or "").strip()
+    if _t:
+        try:
+            _h = int(_resolve_hwnd(_t, _GATE_HWND_CACHE) or 0)
+        except Exception:
+            _h = 0
+        if _h:
+            return {"hwnd": _h, "point": None, "keyboard": False}
+    return {"hwnd": 0, "point": None, "keyboard": False}   # 前台兜底
+
+
+def _g_unpack(r):
+    """统一成 (ok, why, gate_kind)。2 元组是测试桩的旧口径（只给 ok/why），照样认。"""
     try:
-        while True:
-            ok, why = gate()
-            if ok:
-                return True, why
-            if time.time() - t0 >= timeout:
-                return False, why
-            time.sleep(0.4)
+        if isinstance(r, (tuple, list)):
+            if len(r) >= 3:
+                return bool(r[0]), (r[1] or ""), (r[2] or "")
+            if len(r) == 2:
+                return bool(r[0]), (r[1] or ""), ""
+    except Exception:
+        pass
+    return False, "闸门返回了看不懂的东西（fail-closed）", ""
+
+
+def gate(step=0, st=None, kind=None):
+    """返回 (ok, why, gate_kind)。判据全在 闸门.guard_common（让位闸 + 提权闸）。
+    只探一次、不等——连续动作里要等就用 wait_gate。"""
+    if _GATE is None:
+        return False, "闸门.py 不可用（%s）——判不了就不动" % _GATE_ERR, ""
+    try:
+        return _GATE.guard_common(step=step, kind=kind, timeout=0.0, **_gate_target(st, kind))
+    except Exception as e:
+        return False, "闸门判定抛异常（%s: %s），判不了就不动" % (type(e).__name__, str(e)[:120]), ""
+
+
+def wait_gate(timeout=None, step=0, st=None, kind=None):
+    """连续动作里，上一步是我自己注入的输入，会让「她刚动过」在几秒内为真。
+        这里不立刻判失败，而是最多等 闸门.gate_timeout(step) 秒（每 0.4s 探一次），超时再报。
+        **超时值由闸门给**（step<=1 不等，其余 6s，SPINE_GATE_TIMEOUT 可整批覆盖）；
+        timeout 只留给显式覆盖/测试，执行器调用点不写秒数。
+        2026-12-09：整段（含等与探）记在 gate 段——时延表里「让位闸」就是这一笔。"""
+    t0 = time.time()
+    try:
+        if _GATE is None:
+            return False, "闸门.py 不可用（%s）——判不了就不动" % _GATE_ERR, ""
+        try:
+            return _GATE.guard_common(step=step, kind=kind, timeout=timeout,
+                                      **_gate_target(st, kind))
+        except Exception as e:
+            return False, "闸门判定抛异常（%s: %s），判不了就不动" % (type(e).__name__, str(e)[:120]), ""
     finally:
         _prof_add("gate", (time.time() - t0) * 1000.0)
 
@@ -1427,15 +1473,23 @@ def _run_once(steps, base=0, tr=None, _compile_off=False, hooks=None):
                 except Exception:
                     _t_ms = t0
         _ENC["step_hit"] = False
-        # 2026-12-08（review-5 m2）：gate 文案原来硬编码「等了 6 秒」，但步 1 的 timeout 是 0.0
-        # （实测 0.09s 就失败）也照样写 6 秒——回执与事实不符。这里按实际 timeout 与实际耗时写。
-        _gto = 6.0 if i > 1 else 0.0
+        # 2026-12-13（fix-D）：判据与超时都交给 闸门.guard_common——本步不再出现 6.0/0.0。
+        # 回执写明是哪个闸拦的（让位闸 / 提权闸）；提权闸还会点名是哪个进程。
+        # 2026-12-08（review-5 m2）的旧口径「按实际 timeout 与实际耗时写」由闸门自己写进 why。
         _gt0 = time.time()
-        _gok, _gwhy = wait_gate(_gto)
+        try:
+            _gres = wait_gate(None, step=i, st=st, kind=name)
+        except TypeError:
+            # 测试桩的老口径：wait_gate = lambda timeout=6.0: (True, "…")（不吃 step/st/kind）
+            try:
+                _gres = wait_gate(_GATE.gate_timeout(i) if _GATE is not None else 0.0)
+            except TypeError:
+                _gres = (False, "wait_gate 调用不兼容（既不吃 step/st/kind 也不吃 timeout）", "")
+        _gok, _gwhy, _gkind = _g_unpack(_gres)
         if not _gok:
-            r = {"step": i, "kind": name, "ok": False,
-                 "why": "闸门不过（timeout=%.1fs，实等 %.2fs）：%s"
-                        % (_gto, time.time() - _gt0, (_gwhy or "她还在动键鼠，或允许操作关了"))}
+            r = {"step": i, "kind": name, "ok": False, "gate_kind": _gkind,
+                 "why": "闸门不过（%s）：%s"
+                        % (_gkind or "闸门", (_gwhy or "她还在动键鼠，或允许操作关了"))}
             return _fail(results, i, r, name, st, _tr)
         before = cap()          # 2026-12-09（fix-1）：h_before 从来没被读过（changed 走内存比对），
         #                          每步白算一次全屏 8x8 哈希 → 去掉，判据一点没动
@@ -1888,6 +1942,62 @@ def _回执摘要(r, n=160):
 _REFUSED = {"task_id": "", "why": ""}
 
 
+# 2026-12-13（flow-step-status-two-sources E3 / review-batchE2 C1）：真源写盘失败具名化。
+# 上一轮把写序改成「真源（task.json 步状态）先写、失败上抛」之后，异常从 _after /
+# _paused_row 一路裸穿到 _main_task 之外：runner traceback + rc=1、任务停在 running、
+# 步停在 running、progress 一行不留、finally 还写出 running + ended_at；服务侧
+# （反射服务.py:3561）按「rc≠0 且无 failed 步」只能判 INTERRUPTED（可续跑），
+# 续跑就把「已经动过手、只是写不进账」的写步当没执行重跑一遍。这是旧写序在同样故障下
+# 能走到终态 FAILED 的回归。给它一个具名类型，由 run_task 内的收口点捕获。
+class _TrueSourceWriteFault(Exception):
+    def __init__(self, reason, step=None, verb="", executed=False):
+        Exception.__init__(self, str(reason))
+        self.reason = str(reason)
+        self.step = int(step or 0)
+        self.verb = str(verb or "")
+        # 这一步到底动没动手：_after 抛＝动过（executed=True）；_paused_row 抛＝在动手之前
+        # 就被拦下（executed=False）。收口要按这个区分「跑了一半写不进账」和「真没跑」。
+        self.executed = bool(executed)
+
+
+def _step_executed_evidence(task_id, i):
+    """某一步「曾经动过手」的落盘证据：True=有正面证据 / False=明确没动手 / None=不确定。
+
+    2026-12-13（flow-step-status-two-sources E4 / review-batchE3 F1+F3）。
+
+    「动过手」是**单向**事实：只允许 False/None → True，任何收口都不许把 True 写回 False。
+    所以 status 说 pending / human_required / running 时，不能直接当「没跑」，还要回头扫一遍
+    progress：该步只要有过一行 executed=True，就永久按「动过手」记账（续跑交人，不许重跑）。
+
+    status 给出的口径（task.json 的 steps[].status 仍是真源）：
+      done / failed          → True（这两个状态只可能在动手之后落）；
+      pending/human_required → 没有 True 证据时 False（真没跑，重试是安全的）；
+      running / 其他 / 读不到 → 没有 True 证据时 None（死在步中间或账写不进，不敢断言）。
+    """
+    import 任务 as T
+    try:
+        st = str(T.step_status(task_id, int(i)) or "")
+    except Exception:
+        st = ""
+    if st in ("done", "failed"):
+        return True
+    try:
+        _rows = T.read_progress(task_id)
+    except Exception:
+        _rows = []
+    for _row in _rows:
+        try:
+            if int(_row.get("i") or 0) != int(i):
+                continue
+        except Exception:
+            continue
+        if _row.get("executed") is True:
+            return True
+    if st in ("pending", "human_required"):
+        return False
+    return None
+
+
 def run_task(task_id, steps, resume=False):
     """按任务对象跑：剩余步骤整条交给**同一次** _run_once 驱动（与无任务模式同一条动作路径）。
 
@@ -1907,11 +2017,20 @@ def run_task(task_id, steps, resume=False):
         return [], 0
     if not resume and T.read_progress(task_id):
         resume = True          # 已有进度＝这是续跑，按续跑语义（危险步交人）
+    # 2026-12-13 E4（review-batchE3 F4）：入口 T.transition(RUNNING) 原来在 try 之外——
+    # task.json 一写不进就裸穿出 _main_task（rc=None、task 停 pending、无回执）。
+    # 现在把异常记下来，等 _close_true_source_fault 定义好后走与 _after 抛错同一条收口路径。
+    _entry_fault = None
     try:
         T.transition(task, T.RUNNING, "resume" if resume else "run")
     except T.IllegalTransition as e:
         log("状态不可运行：%s" % e)
         return [{"step": 0, "kind": "task", "ok": False, "why": str(e)}], 1
+    except Exception as e:
+        log("任务 %s 入口写 running 失败（真源写盘失败，待收口）：%s" % (task_id, e))
+        _entry_fault = _TrueSourceWriteFault(
+            "任务入口写 running 失败：%s" % e, step=0, verb="", executed=False)
+        _entry_fault.__cause__ = e
     tr = _恢复.Tracker() if _恢复 is not None else None
     run_id = time.strftime("%Y%m%d-%H%M%S")
     norms = T.norm_steps(steps)
@@ -2090,7 +2209,21 @@ def run_task(task_id, steps, resume=False):
     def _paused_row(i, norm, why, note):
         """交人：一行 progress（status=human_required）+ 状态转 paused。
         cls 只填 恢复.py:22-30 七类之一（这里是 permission_or_stop）；交人原因走 gate/why 两个字段。
-        2026-12-07 fix5（M2）：交人＝没动手，行里 executed=False 说清楚。"""
+        2026-12-07 fix5（M2）：交人＝没动手，行里 executed=False 说清楚。
+
+        2026-12-13（flow-step-status-two-sources / review-batchE F2）：写序与 done 路径对齐——
+        真源（task.json 的步状态）先写、progress 审计行后写；状态写盘失败即上抛，不吞。
+        旧序（行先、状态后）在状态写失败时留下「progress=human_required、task.json=running」，
+        续跑会把一个已交人的步当没处理过。"""
+        try:
+            T.set_step_status(task_id, i, "human_required", why)
+        except Exception as e:
+            log("步 %d 记 human_required 状态失败（真源写盘失败，上抛）：%s" % (i, e))
+            # 2026-12-13（E3 / review-batchE2 C1）：具名上抛，交给 run_task 的收口点转终态 FAILED；
+            # from e 保留原始 traceback，stderr 里能一路看到真正失败的那次写盘。
+            raise _TrueSourceWriteFault(
+                "步 %d 记 human_required 状态失败：%s" % (i, e),
+                step=i, verb=norm["verb"], executed=False) from e
         T.append_progress(task_id, {
             "i": i, "verb": norm["verb"], "idem_key": norm["idem_key"],
             "started_at": T.now(), "ended_at": T.now(), "ms": 0,
@@ -2099,10 +2232,6 @@ def run_task(task_id, steps, resume=False):
             "receipt": {"kind": norm["verb"], "ok": False, "note": note,
                         "gate": "human_required", "why": why, "executed": False},
             "run": run_id})
-        try:
-            T.set_step_status(task_id, i, "human_required", why)
-        except Exception:
-            pass
         try:
             T.transition(T.load(task_id), T.PAUSED, "步 %d 交人：%s" % (i, why))
         except Exception as e:
@@ -2268,23 +2397,26 @@ def run_task(task_id, steps, resume=False):
         return None, "该动词不在文本证明范围（记未复核）", detail
 
     def _exec_hint(i):
-        """该步最后一条 progress 行说「动没动手」：True=动过，False=没动手，None=没见过这一步。
+        """该步「动没动手」：True=动过，False=没动手，None=不确定。
 
-        2026-12-07 fix5（M1）：1394 的「上轮 failed 的写步一律交人」原来只看 task.json 的步状态，
-        把「判 failed 却一个字符都没打进去」的步也交了人。progress 行现在带 executed，
-        用它把口径收紧：没有「动过手」的证据就当没执行，放行重试。
+        2026-12-13（flow-step-status-two-sources）：真源是 task.json 的 steps[].status（5 值契约），
+        不再读 progress 行的 executed 字段当状态——否则和 resume_plan 各读一侧，续跑会误判。
+
+        2026-12-13 E4（review-batchE3 F1+F3）：判定收进 _step_executed_evidence——「动过手」是
+        单向事实，只允许 False/None → True：
+          · status 的 done/failed → True（这两个状态只可能在动手之后落）；
+          · status 说 pending/human_required/running 时，仍要扫一遍 progress：该步有过
+            executed=True 的行就永久算「动过手」——旧版这里直接返回 False，把上轮「已点过」
+            覆盖成「没跑」，续跑就重放了一次点击；
+          · 没有正面证据的 running → None（死在步中间 / 账写不进，不敢断言）。
         """
-        try:
-            rows = [x for x in T.read_progress(task_id) if int(x.get("i") or 0) == int(i)]
-        except Exception:
-            return None
-        if not rows:
-            return None
-        e = rows[-1].get("executed")
-        return True if e is None else bool(e)   # 老行没有 executed 字段 → 不敢当未执行
+        return _step_executed_evidence(task_id, i)
 
     def _before(i, st):
         norm = norms[i - 1]
+        # 2026-12-13（E3 / review-batchE2 C1）：记下「当前停在第几步」——真源写失败时异常
+        # 从 _after 抛上来，收口点要靠它把步终态落对（_after 抛时 results 里还没有本步回执）。
+        _state["cur"] = i
         _state["lock_wait_ms"] = 0      # review-2 m6：每步单独记等锁耗时（写进该行 receipt）
         # 2026-12-08（节点 4ebc9ba6）：步骤边界先看信号与配额，再谈动手
         _sg = T.read_signal(task_id)
@@ -2362,7 +2494,7 @@ def run_task(task_id, steps, resume=False):
             # 放行重试——否则闸门/前置检查挡下的步会被永久卡成人工。
             _hint = _exec_hint(i)
             if _hint is False or _hint is None:
-                log("步 %d 上轮 failed 但 progress 无「动过手」记录（executed=%s），按未执行重试" % (i, _hint))
+                log("步 %d 上轮 failed 但真源（task.json）无「动过手」证据（hint=%s），按未执行重试" % (i, _hint))
             else:
                 return _paused_row(i, norm,
                                    "上轮该步已 failed（verb=%s）：续跑路径写步一律交人，不自动重试" % norm["verb"],
@@ -2372,6 +2504,23 @@ def run_task(task_id, steps, resume=False):
                                "危险步（命中 恢复.DANGER_WORDS）：续跑路径不自动执行",
                                "危险步：续跑路径一律交人，未执行")
         if stmap.get(int(i)) == "running":
+            # 2026-12-13（E3 / review-batchE2 C1）：先看落盘证据。上轮「真源写不进账」的收口
+            # 会留一行 executed=True —— 那说明这步已经动过手，哪怕 verb 是 click / move，
+            # 也不许按「没执行」重跑（旧分支只看 verb 白名单，click 类写步会被重跑一次）。
+            _hint = _exec_hint(i)
+            if norm["write"] and _hint is True:
+                return _paused_row(
+                    i, norm,
+                    "上轮该步已执行、只是真源状态写不进账（task.json=running，verb=%s）：交人" % norm["verb"],
+                    "已动手：续跑不重试，交人")
+            # 2026-12-13 E4（review-batchE3 F3）：「动过手 / 没动手」两边都没有证据＝未知。
+            # 未知不能当「没跑」去重放一次点击，也不能吞掉；按交人处理，步停 running。
+            if norm["write"] and _hint is None:
+                return _paused_row(
+                    i, norm,
+                    "上轮该步状态不明（task.json=running，无「动过手/没动手」的落盘证据，verb=%s）：交人"
+                    % norm["verb"],
+                    "状态不明：续跑不重试，交人")
             # 上轮被杀在这步中间：task.json 说 running、progress 一行都没有。
             # 2026-12-07 裁定口径：判据是「重来一遍会不会改变世界」，不是 恢复.WRITE_KINDS 的粗分类——
             # 点/移/滚/等/看 重做一次等价（光标落点重设），type/key/run/gate/drag 可能已写进去半截，重来会重复。
@@ -2480,8 +2629,25 @@ def run_task(task_id, steps, resume=False):
         if r.get("no_effect"):
             rec["no_effect"] = True
             rec["wm_timeout_delta"] = int(r.get("wm_timeout_delta") or 0)
+        if not ok:
+            _state["fail"] = cls or "unknown"
+            # 2026-12-13（flow-step-status-two-sources / review-batchE F2）：failed 与 done 同序——
+            # 真源（task.json 的步状态）先写、progress 审计行后写。旧序是行先写、状态后写，状态写盘
+            # 一失败就留「progress=failed、task.json=running」，续跑把一个动过手的失败步当没执行，
+            # 自动重跑一遍。写失败不许吞：先放锁再上抛（调用方看到的是真值写不进去）。
+            try:
+                T.set_step_status(task_id, i, "failed", cls or "unknown")
+            except Exception as e:
+                log("步 %d 记 failed 状态失败（真源写盘失败，上抛）：%s" % (i, e))
+                _unlock_step()
+                # 2026-12-13（E3 / review-batchE2 C1）：具名上抛，run_task 收口成终态 FAILED；
+                # from e 保留原始 traceback（stderr 里要能看到是哪次写盘失败）。
+                raise _TrueSourceWriteFault(
+                    "步 %d 记 failed 状态失败：%s" % (i, e),
+                    step=i, verb=norm["verb"], executed=True) from e
         try:
-            # 复核门：mark_done 只在 ok 且（没声明 expect 或 expect 成立）时给——done 行＝真的验过
+            # 复核门：mark_done 只在 ok 且（没声明 expect 或 expect 成立）时给——done 行＝真的验过；
+            # mark_done=True 时 append_progress 内部同样先写 task.json 状态、再落审计行。
             T.append_progress(task_id, {
                 "i": i, "verb": norm["verb"], "idem_key": norm["idem_key"],
                 "started_at": st0.get("started_at") or T.now(), "ended_at": T.now(),
@@ -2494,20 +2660,171 @@ def run_task(task_id, steps, resume=False):
                 "receipt": rec, "run": run_id}, mark_done=ok)
         except Exception as e:
             log("进度落盘失败（步 %d）：%s" % (i, e))
-        if not ok:
-            _state["fail"] = cls or "unknown"
-            try:
-                T.set_step_status(task_id, i, "failed", cls or "unknown")
-            except Exception:
-                pass
         _unlock_step()          # 2026-12-08：写步做完就放，别占着不干活
         return good
 
-    res, failed = _run_once([st for _i, st in pending], base, tr,
-                            _compile_off=(base != 0),
-                            hooks={"before": _before, "after": _after,
-                                   # 2026-12-08（review-4 m3）：本步计时起点＝_before 放行时刻
-                                   "t0": lambda _i: (_state.get("t0") or {}).get(_i)})
+    def _close_true_source_fault(i, norm, exc):
+        """真源写盘失败在 run_task 内收口：步 failed/running/pending（带 executed 证据）+ 任务 FAILED。
+
+        2026-12-13（flow-step-status-two-sources E3 / review-batchE2 C1）。
+
+        2026-12-13 E4（review-batchE3 F1/F3/F4）三处修正：
+          · F1 executed 只许单向升级。旧版 `_ex = bool(getattr(exc, "executed", True))` 直接采信
+            「本轮没动手」，于是 _paused_row 抛的 executed=False（它先把步改 human_required 失败
+            就上抛）会把上轮写下的 executed=True 覆盖成 False、步退回 pending，续跑把已经点过的
+            click 重放一次（复审实测 act=1）。现在先问 _step_executed_evidence：该步只要有过
+            executed=True 的落盘证据，就永远按 True 收，任何路径都不许 True→False。
+          · F3 兜底路径拿不到证据时不再默认 True，而是 None（未知）：步停 running + 审计行
+            executed=None，_exec_hint 见 None 走交人，既不重跑也不吞。
+          · F4 入口 T.transition(RUNNING) 写失败也走进这里（run_task 的 _entry_fault），
+            不再裸穿出 _main_task（rc=None、无回执）。
+
+        为什么必须收在这里：_after / _paused_row 的「真源先写、失败上抛」把异常交给了
+        run_task 的调用方，而 _main_task 只有 finally 没有 except —— 结果 runner
+        traceback + rc=1，任务与步都停在 running、progress 一行不留，finally 还写出
+        running + ended_at；服务侧（反射服务.py:3561）按「rc≠0 且无 failed 步」判
+        INTERRUPTED（可续跑），续跑就把已经动过手的写步当「没执行」重跑。
+
+        收口三件，各自独立重试，任一路成功即留下证据，绝不静默：
+          ① 真源：步 → failed（动过手）/ running（未知）/ pending（没动手），why 写明真源写盘失败；
+          ② 审计：progress 一行 cls=true_source_write_failed，executed 如实写 True/False/None ——
+             task.json 写不进时旁路文件通常还写得进，这是「跑了一半写不进账」的落盘证据；
+          ③ 终态：任务 → FAILED（不是 INTERRUPTED：后者可续跑，会让写步二次执行）。
+        区分三种故障：
+          · executed=True  —— 步已经执行过、只是状态写不进账。必须留 executed=True 证据，
+            续跑读到即交人，绝不当「没执行」重跑；三条写不全时落毒标记，续跑见到即拒。
+          · executed=False —— 步在动手之前就被拦下（_paused_row 那条路），真没跑。
+            审计行如实写 executed=False，步退回 pending，毒标记不落 —— 这种情况续跑重试
+            是对的，不该被旧证据误锁。
+          · executed=None  —— 兜底路径拿不到证据（不是 _TrueSourceWriteFault 抛上来的）。
+            不猜「动过手」，步停 running + 审计行 None，续跑按「状态不明」交人。
+        返回 (results, failed) 形状，与 run_task 其它出口一致。
+        """
+        i = int(i or 0)
+        # —— F1/F3：三态判定 + 单向升级。本轮的说法（exc.executed）与历史落盘证据一起看 ——
+        _claim = getattr(exc, "executed", None)
+        if _claim is not None:
+            _claim = bool(_claim)
+        _ev = _step_executed_evidence(task_id, i) if i > 0 else False
+        if _claim is True or _ev is True:
+            _ex = True                      # 动过手：任何路径都不许再写回 False（F1）
+        elif _claim is False:
+            # 本轮明确没动手。但步已经落过 running（步前 set_step_status）时，上轮动没动过手
+            # 仍是未知 —— 按 None 收，步停 running 交人，不许写回 pending 让人重跑。
+            _ex = False if _ev is False else None
+        else:
+            _ex = None                      # F3：拿不到明确证据就是未知，不默认「动过手」
+        if _ex is True:
+            _step_to = "failed"
+        elif _ex is False:
+            _step_to = "pending"
+        else:
+            _step_to = "running"            # 未知：停在步中间，续跑据此交人
+        _ex_txt = "已执行" if _ex is True else ("未执行" if _ex is False else "执行与否未知")
+        why = ("真源写盘失败（%s: %s）：步 %d %s、状态写不进账"
+               % (type(exc).__name__, exc, i, _ex_txt))[:200]
+        _unlock_step()          # 上抛路径不保证放过锁，这里补一次（_unlock_step 幂等）
+        step_ok = task_ok = audit_ok = False
+        if i > 0:
+            for _try in range(3):
+                try:
+                    T.set_step_status(task_id, i, _step_to, why)
+                    step_ok = True
+                    break
+                except Exception as _e:
+                    log("收口：步 %d 写 %s 失败（第 %d 次）：%s" % (i, _step_to, _try + 1, _e))
+                    time.sleep(0.05)
+        else:
+            step_ok = True      # 没有具体步（故障发生在步之前）：没有步账要写
+        if i > 0:
+            try:
+                T.append_progress(task_id, {
+                    "i": i, "verb": (norm or {}).get("verb") or "",
+                    "idem_key": (norm or {}).get("idem_key") or "",
+                    "started_at": T.now(), "ended_at": T.now(), "ms": 0,
+                    "status": _step_to, "ok": False, "cls": "true_source_write_failed",
+                    "gate": "", "why": why, "verified": None,
+                    # executed 如实写：True＝动过手（续跑据此交人，不许当「没执行」重试，
+                    # 见 _exec_hint）；False＝真没跑（续跑重试是安全的）；None＝未知（同样交人）。
+                    "executed": _ex,
+                    "retried": 0, "retry_modes": [],
+                    "receipt": {"kind": (norm or {}).get("verb") or "", "ok": False,
+                                "note": why, "cls": "true_source_write_failed",
+                                "executed": _ex, "true_source_failed": True},
+                    "run": run_id})
+                audit_ok = True
+            except Exception as _e:
+                log("收口：步 %d 的审计行也写不进：%s" % (i, _e))
+        else:
+            audit_ok = True
+        for _try in range(3):
+            try:
+                _cur = T.load(task_id)
+                if str(_cur.get("status") or "") not in (T.FAILED, T.DONE):
+                    T.transition(_cur, T.FAILED, why)
+                task_ok = True
+                break
+            except Exception as _e:
+                log("收口：转 failed 失败（第 %d 次）：%s" % (_try + 1, _e))
+                time.sleep(0.05)
+        # 毒标记只针对「动过手但账写不进」——真没跑 / 状态不明的步不该被它锁死续跑。
+        if _ex is True and not (step_ok and task_ok):
+            try:
+                _p = os.path.join(T.task_dir(task_id), "truth_write_failed.json")
+                with open(_p, "w", encoding="utf-8") as _f:
+                    json.dump({"task_id": task_id, "step": i, "why": why,
+                               "ts": T.now(), "executed": True,
+                               "step_ok": step_ok, "audit_ok": audit_ok,
+                               "task_ok": task_ok,
+                               "hint": "确认现场后删掉本文件才能续跑"},
+                              _f, ensure_ascii=False, indent=1)
+                log("收口：真源/终态写不进，已落毒标记 %s" % _p)
+            except Exception as _e:
+                log("收口：毒标记也写不进：%s" % _e)
+        if not (step_ok and audit_ok and task_ok):
+            # 2026-12-13 E4（review-batchE3 F3）：stderr 把「下一步该怎么办」写明白——
+            # 拿不到正面证据时不再默认「动过手」，也就不能让人照着旧文案去确认现场。
+            _concl = ("该步已动手、状态不可信，禁止盲目续跑（确认现场后删 truth_write_failed.json）"
+                      if _ex is True else
+                      ("该步未动手，可安全重试" if _ex is False else
+                       "该步执行与否未知，禁止盲目续跑（按交人处理）"))
+            sys.stderr.write(
+                "[序列] 真源写盘失败收口未完全成功：executed=%s step_ok=%s audit_ok=%s task_ok=%s｜结论：%s｜%s\n"
+                % (_ex, step_ok, audit_ok, task_ok, _concl, why))
+            traceback.print_exception(type(exc), exc, exc.__traceback__, file=sys.stderr)
+        _state["fail"] = "true_source_write_failed"
+        _state["cur"] = i
+        log("任务 %s 收口：步 %d 真源写盘失败 → 步 %s / 终态 failed（executed=%s step_ok=%s audit_ok=%s task_ok=%s）"
+            % (task_id, i, _step_to, _ex, step_ok, audit_ok, task_ok))
+        return [], i
+
+    # 2026-12-13 E4（review-batchE3 F4）：入口写 running 失败也走同一条收口——
+    # 不再裸穿出 _main_task（那会让 rc=None、进程崩、task 停 pending、无任何回执）。
+    if _entry_fault is not None:
+        _ci = int(pending[0][0]) if pending else 0
+        _cn = norms[_ci - 1] if 0 < _ci <= len(norms) else {}
+        _entry_fault.step = _ci
+        _entry_fault.verb = (_cn or {}).get("verb") or ""
+        return _close_true_source_fault(_ci, _cn, _entry_fault)
+
+    try:
+        res, failed = _run_once([st for _i, st in pending], base, tr,
+                                _compile_off=(base != 0),
+                                hooks={"before": _before, "after": _after,
+                                       # 2026-12-08（review-4 m3）：本步计时起点＝_before 放行时刻
+                                       "t0": lambda _i: (_state.get("t0") or {}).get(_i)})
+    except _TrueSourceWriteFault as _ft:
+        # 2026-12-13（E3 / review-batchE2 C1）：真源写失败的唯一收口点。不许再穿出 _main_task。
+        _ci = int(getattr(_ft, "step", 0) or _state.get("cur") or 0)
+        _cn = norms[_ci - 1] if 0 < _ci <= len(norms) else {}
+        return _close_true_source_fault(_ci, _cn, _ft)
+    except Exception as _e:
+        # 兜底：任何从 _run_once 逃出来的异常都不许把任务留在 running——留在 running
+        # 且没有 failed 步，服务侧会判 INTERRUPTED（可续跑），等于把「跑到一半」当成「没跑」。
+        _ci = int(_state.get("cur") or 0)
+        _cn = norms[_ci - 1] if 0 < _ci <= len(norms) else {}
+        log("任务 %s 在步 %s 处抛出未预期异常：%s: %s" % (task_id, _ci, type(_e).__name__, _e))
+        return _close_true_source_fault(_ci, _cn, _e)
     results = res or []
     # 2026-12-08（节点 4ebc9ba6）：信号 pause / 配额到点 已经在钩子里把状态收好，
     # 这里必须早退——否则下面「failed 但没动过手」的分支会把它改判成 interrupted 并多写一行。
@@ -2525,8 +2842,11 @@ def run_task(task_id, steps, resume=False):
         # 于是「让位闸/前置检查挡在动手之前」也被记成 failed：task.json=failed、progress 一行都没有，
         # 两处说法打架，续跑还被 1394 的「上轮 failed 写步一律交人」白拦成人工。
         # 现在 _fail 统一带 executed=False、正常动作路径带 executed=True，两种情形分别收口。
-        _executed = any(int(x.get("step") or 0) == int(failed) and x.get("executed") is not False
-                        for x in results)
+        # 2026-12-13 E4（review-batchE3 F1）：再加一道单向证据——results 一行都没有时回头问
+        # _step_executed_evidence，该步曾经动过手就不许判 interrupted（会被续跑重放）。
+        _executed = (any(int(x.get("step") or 0) == int(failed) and x.get("executed") is not False
+                         for x in results)
+                     or _step_executed_evidence(task_id, failed) is True)
         _n = norms[failed - 1] if 0 < failed <= len(norms) else {}
         if not _executed:
             # 没动过手（闸门/定位/点前校验/前台校验拦下）→ 步退回 pending + progress 落一行 pending，
@@ -2595,6 +2915,32 @@ def _main_task(task_id=None, task_file=None, resume=False):
     else:
         log("没有步可跑：给 steps.json（可配 --task <id>）或已存在的 --task <id>")
         return 2
+    # 2026-12-13（flow-step-status-two-sources E3 / review-batchE2 C1）：上轮真源写盘失败的
+    # 最后一手证据。task.json 自己写不进时，收口把「该步已执行、状态不可信」落在 task 目录。
+    # 续跑见到它一律拒：不许按「没执行」把动过手的写步重跑一遍。删掉它才能续跑＝交人。
+    if resume and task_id:
+        _poison = ""
+        try:
+            _poison = os.path.join(T.task_dir(task_id), "truth_write_failed.json")
+        except Exception as _e:
+            log("毒标记路径取不到（%s）：%s" % (task_id, _e))
+        if _poison and os.path.exists(_poison):
+            try:
+                with open(_poison, encoding="utf-8") as _pf:
+                    _pv = json.load(_pf)
+            except Exception as _e:
+                _pv = {}
+                log("毒标记读不出（%s）：%s" % (_poison, _e))
+            _msg = ("上轮真源写盘失败（步 %s：%s）：该步已动手、状态不可信，续跑拒跑；"
+                    "确认现场后删掉 %s 再续"
+                    % (_pv.get("step"), str(_pv.get("why") or "")[:120], _poison))
+            log(_msg)
+            sys.stderr.write("[序列] %s\n" % _msg)
+            try:
+                T.transition(T.load(task_id), T.FAILED, _msg[:200])
+            except Exception as _e:
+                log("毒标记存在但转 failed 失败：%s" % _e)
+            return 1
     log("任务 %s：%d 步，%s" % (task_id, len(steps), "续跑" if resume else "首跑"))
     # 2026-12-08（节点 4ebc9ba6）：**整任务运行锁取消**——并发上限 4 之后，键鼠串行
     # 改由「写步」边界拿锁（run_task._before/_after 里的 _lock_step/_unlock_step）。
@@ -2615,7 +2961,17 @@ def _main_task(task_id=None, task_file=None, resume=False):
             T.release_run_lock()
         finally:
             try:
-                T.set_runtime(task_id, ended_at=T.now())
+                # 2026-12-13（E3 / review-batchE2 C1）：ended_at 只许在终态/暂停态写。
+                # 留在 running 却写 ended_at，正是 :2677-2678 点名的矛盾态——任何
+                # 「ended_at 非空 ⇒ 已结束」的判读都会把正在跑的活认成完成。正常路径
+                # （done/failed/paused/interrupted/zombie）读数与以前一致，只有「不该
+                # 结束却还没收口」的异常路径不再写这个字段。
+                _st_end = str((T.load(task_id) or {}).get("status") or "")
+                if _st_end in (T.DONE, T.FAILED, T.INTERRUPTED, T.PAUSED, T.ZOMBIE):
+                    T.set_runtime(task_id, ended_at=T.now())
+                else:
+                    log("任务 %s 收尾时仍是 %s，不写 ended_at（避免 running+ended_at 矛盾态）"
+                        % (task_id, _st_end or "空"))
                 T.upsert_index(task_id)
             except Exception as e:
                 log("任务收尾落盘失败（%s）：%s" % (task_id, e))

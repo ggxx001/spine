@@ -83,11 +83,18 @@ def win_rect(title):
     hits.sort(key=lambda w: w[2][2] * w[2][3], reverse=True)
     return hits[0][2]
 
+# 2026-12-12（execute-2 节点 1a12a1ca）：/icons 的等待必须有界。
+#   现场：服务端 worker 卡死时，这里 urlopen 干等 180s 只等来一个空 body，
+#   上层 120s 用例超时再叠上去，整条视觉链看起来像「跑不完」。
+#   客户端超时 = 服务端硬闸（SPINE_SER_WAIT_S，默认 60s）+ 15s 余量；两边同一个环境变量一起调。
+_SRV_WAIT_S = float(os.environ.get("SPINE_SER_WAIT_S") or 0) or 60.0
+PROBE_TIMEOUT_S = float(os.environ.get("SPINE_PROBE_TIMEOUT_S") or 0) or (_SRV_WAIT_S + 15.0)
+
 def icons(conf=0.3, want=30):
     body = json.dumps({"conf": conf, "want": want}).encode()
     req = urllib.request.Request("http://127.0.0.1:8811/icons", data=body,
                                  headers={"Content-Type": "application/json"})
-    return json.loads(urllib.request.urlopen(req, timeout=180).read().decode("utf-8"))
+    return json.loads(urllib.request.urlopen(req, timeout=PROBE_TIMEOUT_S).read().decode("utf-8"))
 
 def main():
     ap = argparse.ArgumentParser()
@@ -97,9 +104,23 @@ def main():
     ap.add_argument("--window", default="", help="只在这个窗口范围内取候选")
     a = ap.parse_args()
     t0 = time.time()
-    r = icons(a.conf, a.want)
+    try:
+        r = icons(a.conf, a.want)
+    except Exception as e:
+        # 读不到回执（服务端硬闸到点/服务没起）——对外就是「视觉链没应答」。
+        print(json.dumps({"ok": False, "reason": "no_response", "tag": a.tag,
+                          "why": "视觉链 %ds 未应答（POST /icons 没回执：%s）"
+                                 % (int(PROBE_TIMEOUT_S), e)}, ensure_ascii=False))
+        return 1
     if not r.get("ok"):
-        print(json.dumps({"ok": False, "error": r.get("error")}, ensure_ascii=False)); return 1
+        # 服务端带了 reason/why 就原样透出（worker 档拿不到视觉模型时，它给的 why 仍说明是视觉链问题）；
+        # 只回一个 error 字段的话，上层判据分不清「现场没有目标」和「视觉链没应答」，会当成未捕获异常。
+        out = {"ok": False, "tag": a.tag,
+               "reason": r.get("reason") or "no_response",
+               "why": r.get("why") or ("视觉链没给候选：%s" % (r.get("error") or r.get("err") or "无回执"))}
+        if r.get("error"):
+            out["error"] = r["error"]
+        print(json.dumps(out, ensure_ascii=False)); return 1
     shot = os.path.join(OUT, a.tag, "_screen.png")
     os.makedirs(os.path.dirname(shot), exist_ok=True)
     im = ImageGrab.grab(all_screens=True)

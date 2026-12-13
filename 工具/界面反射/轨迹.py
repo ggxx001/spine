@@ -24,29 +24,8 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BASE = r"D:\嘎嘎大鱼"
-# 2026-12-12（review-3 M6）：缓存目录可注入。以前测试直接 轨迹.clear() 再按快照还原，
-# 她的真实 元素缓存.json 被测试数据反复清写（还留了 6 条 _把握线单测_* 垃圾当基线）。
-# 现在：环境变量 SPINE_TRACE_STORE 或 轨迹.use_store(dir) 把整目录指到临时处，
-# 读写的都是临时文件，真实缓存一个字节都不动。默认不变（还是她那份）。
-STORE = (os.environ.get("SPINE_TRACE_STORE", "") or "").strip() or \
-        os.path.join(BASE, "工具", "界面反射", "轨迹")
+STORE = os.path.join(BASE, "工具", "界面反射", "轨迹")
 CACHE = os.path.join(STORE, "元素缓存.json")
-
-
-def use_store(dirpath):
-    """把缓存目录整体指到 dirpath（测试/隔离跑用），返回旧的 (STORE, CACHE, ELEM)。
-
-    2026-12-12（review-3 M6）：测试要么先设 SPINE_TRACE_STORE、要么 import 后立刻调它，
-    之后的 clear()/remember()/recall() 全落在临时目录——真实缓存不被清、也不被写。
-    改的是模块级路径，调用方都读 轨迹.CACHE 这个属性，所以同进程立刻生效。"""
-    global STORE, CACHE, ELEM
-    old = (STORE, CACHE, ELEM)
-    STORE = os.path.abspath(str(dirpath))
-    CACHE = os.path.join(STORE, "元素缓存.json")
-    ELEM = os.path.join(STORE, "元素身份.json")
-    return old
-
-
 MAX_AGE_DAYS = 14
 SIZE_TOL = 0.06
 # 落点算法版本：凡是改了「怎么从识别结果算落点」，就换一个值，旧缓存自动作废。
@@ -103,17 +82,8 @@ def _anchor(win, box):
         return None
 
 
-def remember(win, name, at, box, source="ocr", score=None, n_hits=None):
-    """记一条 (窗口, 名字) 的落点。box:[l,t,w,h] 是该文字在屏幕上的框（也是指纹范围）。
-
-    score（2026-12-12，review-1 C1）：把这次识别给的分数一起记下来。缓存命中时上层没法
-    重新算把握，只能照这个分数判；没有分数就按「未知」处理，不许当高置信通过——否则
-    低分命中先进缓存、下次点的是缓存坐标，0.90 的闸就被绕开了。
-
-    n_hits（2026-12-12，review-2 C1）：这次「同一串字认到几处」也要记下来。判把握有两个
-    独立条件（分数低 / 多处同名），只存分数等于把「多命中」这条歧义丢在缓存外面——下次
-    走缓存回来就没法还原「当初是不是歧义」，同一份歧义会从拦变成点。没记（None）就是
-    未知，读回来的回执缺这个字段，判把握按没把握处理。"""
+def remember(win, name, at, box, source="ocr"):
+    """记一条 (窗口, 名字) 的落点。box:[l,t,w,h] 是该文字在屏幕上的框（也是指纹范围）。"""
     try:
         if not win or not name or not at or not box:
             return None
@@ -127,9 +97,6 @@ def remember(win, name, at, box, source="ocr", score=None, n_hits=None):
             "at": [int(at[0]), int(at[1])], "box": [int(v) for v in box],
             "win_rect": [int(v) for v in wr], "anchor": anchor,
             "source": source, "algo": ALGO, "hits": 1, "made": _now(), "used": _now(),
-            "score": (None if score is None else round(float(score), 3)),
-            # review-2 C1：命中数一起入缓存（不写 None 以外的猜测值；None ＝ 当初没给）
-            "n_hits": (None if n_hits is None else int(n_hits)),
         }
         _save(d)
         return anchor
@@ -138,8 +105,7 @@ def remember(win, name, at, box, source="ocr", score=None, n_hits=None):
 
 
 def recall(win, name):
-    """能不能直接用缓存：返回 {at, box, anchor, hits, score, n_hits} 或 None。
-    score / n_hits 可能是 None（本轮之前写下的老缓存）——调用方必须按「未知把握」处理。"""
+    """能不能直接用缓存：返回 {at, box, anchor, hits} 或 None。"""
     try:
         if not win or not name:
             return None
@@ -174,22 +140,9 @@ def recall(win, name):
         d["items"][k] = it
         _save(d)
         return {"at": it["at"], "box": it["box"], "anchor": it["anchor"], "hits": it["hits"],
-                "made": it.get("made"), "score": it.get("score"),
-                # review-2 C1：命中数一起带回来；缺字段返回 None（上层按没把握处理）
-                "n_hits": it.get("n_hits"),
-                # 2026-12-12：写入时的来源也带回来（上游造回执时要标 source="trace"，
-                # 判把握的入口只看 source；缺这个键会让缓存回执掉进「非认字层」被放行）
-                "source": it.get("source")}
+                "made": it.get("made")}
     except Exception:
         return None
-
-
-def clear():
-    """清空缓存（同进程版）。测试/脚本直接调它，省掉一次 `python 轨迹.py clear` 的进程启动
-    （2026-12-12，review-1 m5：20 次采样每次多 0.3–0.5s 进程启动，会把 p95 的方差抬起来）。
-    写盘失败会抛出来，调用方自己判——不吞异常。"""
-    _save({"version": 1, "items": {}})
-    return True
 
 
 def forget(name=None, window=None):
@@ -298,7 +251,6 @@ def main():
         for k, it in (d.get("items") or {}).items():
             rows.append({"window": it.get("window"), "name": it.get("name"),
                          "at": it.get("at"), "hits": it.get("hits"), "source": it.get("source"),
-                         "score": it.get("score"),
                          "made": it.get("made"), "used": it.get("used")})
         print(json.dumps({"ok": True, "n": len(rows), "items": rows}, ensure_ascii=False))
         return 0
@@ -314,7 +266,7 @@ def main():
         print(json.dumps({"ok": True, "removed": n}, ensure_ascii=False))
         return 0
     if cmd == "clear":
-        clear()
+        _save({"version": 1, "items": {}})
         print(json.dumps({"ok": True, "cleared": True}, ensure_ascii=False))
         return 0
     print(json.dumps({"ok": False, "why": "用法：轨迹.py list|forget --name X [--window Y]|clear"},

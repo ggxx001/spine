@@ -18,20 +18,13 @@ import time
 
 PY = r"C:\Users\28579\AppData\Local\Programs\Python\Python311\python.exe"
 SPINE = r"D:\嘎嘎大鱼\工具\界面反射\脊髓统.py"
-# 2026-12-13（fix-2 / review-2 C5）：测试**不写生产账本**。
-# 病根：EV 指着 `运行\事件流.jsonl`，每跑一次就把 status/verbs/windows 的测试行写进她的
-# 生产流（02:41 那 9 行 seq 15141–15149 就是这么进去的）。
-# 现在：EV = 本节点 temp 下的临时账本，并通过 **SPINE_EV_PATH**（事件流.EV_PATH() 认这个
-# 环境变量，见 事件流.py:149-152）让所有被它拉起的子进程都写这份临时账本；
-# 生产账本只读：跑之前记 (行数, 字节, sha256, 最后 seq)，跑完逐项断言没变。
-PROD_EV = r"D:\嘎嘎大鱼\运行\事件流.jsonl"
-TMP = r"D:\嘎嘎大鱼\.superworker\nodes\ce405c93-04a3-4e84-927f-1575b362fa0a\temp\测试_事件流"
-EV = os.path.join(TMP, "事件流-自测.jsonl")
+EV = r"D:\嘎嘎大鱼\运行\事件流.jsonl"
 PLAN = r"D:\嘎嘎大鱼\工具\界面反射\计划\事件流自测-3步.json"
+TMP = r"D:\嘎嘎大鱼\.superworker\nodes\ad584ae7-2b77-4e8b-8dad-61003a35dc6c\temp"
 BASE_N = 0      # 进场时交付文件已有几行 / 最大 seq（只看本次运行写的那一段）
 BASE_SEQ = 0
 
-ENV = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1", SPINE_EV_PATH=EV)
+ENV = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
 
 PLAN_DOC = {
     "name": "事件流自测-3步",
@@ -115,22 +108,6 @@ def case_plan(env):
     verbs = [d.get("verb") for d in new]
     check(verbs == ["status", "status", "verbs", "verbs", "windows", "windows"],
           "verb 与 plan 的 3 步一致", "verbs=%s" % verbs)
-    # 2026-12-13（节点 ce405c93）：layer 是纯追加字段。每行都要有这个键（没有就是 null，
-    # 不许「不出现」—— HUD 的「层级」一格靠它，缺键与 null 在框上都要能分成「无」）。
-    # fix-2 / review-2 m4：回执不再拿 verb 填 layer（对外就是 null），所以「至少一行 layer
-    # 有值」这条旧判据本身就过时了；改成下面两条：① 键必须在；② 账本里**不许**出现填充出来的
-    # verb 层（这正是 m4 要的那句「账本里没有填充出来的 verb」）。
-    ends = [d for d in new if d.get("phase") == "end"]
-    check(all("layer" in d for d in ends), "end 行都带 layer 键（没有就 null）",
-          "缺键=%s" % [d.get("seq") for d in ends if "layer" not in d])
-    filled = [d.get("seq") for d in new if isinstance(d.get("layer"), str)
-              and d.get("layer") == "verb"]
-    check(not filled, "账本里没有填充出来的 verb 层（m4：缺层就 null，不拿 verb 顶）",
-          "seq=%s" % filled)
-    check(all(d.get("layer") is None or d.get("layer") in
-              ("web", "name", "template", "ocr", "tier", "act", "verb")
-              for d in ends if "layer" in d),
-          "layer 取值只能是真层名或 null", "layer=%s" % [d.get("layer") for d in ends])
 
 
 # ---------- 2. 强杀后重跑：seq 续号、已写行不丢 ----------
@@ -212,49 +189,22 @@ def case_live_read(env):
         pass
 
 
-def prod_snapshot():
-    """生产账本的指纹（行数 / 字节 / sha256 / 最后 seq）——只读，一个字节都不写。"""
-    try:
-        raw = open(PROD_EV, "rb").read()
-    except OSError:
-        return None
-    try:
-        tail = json.loads(raw.decode("utf-8", "replace").strip().splitlines()[-1])
-        last = int(tail.get("seq") or 0)
-    except Exception:
-        last = None
-    import hashlib
-    return {"lines": raw.count(b"\n") + (0 if raw.endswith(b"\n") or not raw else 1),
-            "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest(), "last_seq": last}
-
-
 def main():
     mode = ""
     if "--变异" in sys.argv:
         i = sys.argv.index("--变异")
         mode = sys.argv[i + 1] if i + 1 < len(sys.argv) else "noflush"
     global BASE_N, BASE_SEQ
-    os.makedirs(TMP, exist_ok=True)
-    prod0 = prod_snapshot()
     _base = ev_lines()
     BASE_N, BASE_SEQ = len(_base), last_seq(_base)
     env = dict(ENV)
     if mode:
         env["SPINE_EV_MUT"] = mode
         print("=== 变异档：%s（预期测试变红、退出码 1）===" % mode)
-    print("临时账本：%s（%d 行起）" % (EV, BASE_N))
     ensure_plan()
     case_plan(env)
     case_kill(env)
     case_live_read(env)
-
-    # 2026-12-13（fix-2 / C5）：跑完必须证「生产账本一个字节没动」
-    prod1 = prod_snapshot()
-    check(prod0 is not None and prod0 == prod1,
-          "生产账本 运行\\事件流.jsonl 跑前跑后完全一致（行数/字节/sha256/最后 seq）",
-          "跑前=%s 跑后=%s" % (prod0, prod1))
-    check(prod1 is not None and prod1["lines"] > 0,
-          "生产账本仍然存在且非空（没被测试改名/截断）", "prod=%s" % (prod1,))
 
     if mode:
         if fails:

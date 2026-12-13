@@ -5,20 +5,12 @@
   1) 每次动作后记下「我最后一次动作的时间」(我上次动作.json)
   2) 判闸时：系统空闲很小，但最后一次输入时间≈我的动作时间 → 判为「是我」，放行
   3) 否则判为她 → 拒绝；API 失败/数据读不到 → fail-closed（拒绝）
-
-2026-12-12（节点 613c2fe1）：钩子自检坏了不再永久降级。
-  以前 `if not st.get("ok"): return None` 是硬判定——自检一旦坏掉（2026-12-07 起就没再跑过），
-  判据永久退回 GetLastInputInfo，钩子进程却一直活着在写 user_idle.json。
-  现在：文件还新鲜、只是自检 ok=false / 过期时，由闸门**自己拉起一次复检**（钩子在吗.py），
-  同一 300 秒窗口内只试一次（退避），复检成功就自动回到钩子路径。
-  阈值一个都没动：4 秒 / 0.3 容差 / 3 秒新鲜度 / 600 秒陈旧上限。source 如实标判据来自哪，
-  不知道就说不知道——绝不把 hook_idle=null 包装成「她空闲」。
 用法:
   python 闸门.py check          # rc 0=放行 3=拒绝
   python 闸门.py mark           # 记一次「我刚动过」（动作之后调用）
   python 闸门.py status
 """
-import sys, os, json, time, ctypes, threading
+import sys, os, json, time, ctypes
 
 try:
     sys.stdout.reconfigure(encoding="utf-8")
@@ -85,229 +77,265 @@ def perm_allows():
 IDLE_FILE = r"D:\嘎嘎大鱼\eye-test\user_idle.json"
 SELFTEST_FILE = r"D:\嘎嘎大鱼\eye-test\hook_selftest.json"
 
-# ── 自检自愈（2026-12-12 节点 613c2fe1） ────────────────────────────────────────
-SELFTEST_MAX_AGE_MS = 600000.0   # 老规矩不动：自检 10 分钟内做过才采信
-RECHECK_BACKOFF = 300.0          # 复检退避：同一窗口内只试一次，别把自检当轮询打
-RECHECK_STATE = r"D:\嘎嘎大鱼\eye-test\钩子复检状态.json"   # 上次复检的时刻（mtime 即时间戳；运行时状态放 eye-test，不污染工具目录）
-RECHECK_COUNT = 0                # 本进程内真正触发过几次复检（测试按它断言，不靠看日志）
-_LAST_RECHECK_NOW = 0.0          # 状态文件写不进去时的进程内退避时刻（m1：只兜底，落盘成功就归零）
-# review-2 m4：来源标注与「值是不是本文件读出来的」都按线程存。
-# 反射服务.py 是多线程的；原来放在模块级 dict 里，B 线程会把 A 线程的 LAST_CHECK 覆盖掉，
-# 回执的「判据来源」会张冠李戴（只影响标注，不影响放行/拒绝）。threading.local 不加锁、不阻塞。
-_TLS = threading.local()
-
-
-def _tls(name, factory):
-    d = getattr(_TLS, name, None)
-    if d is None:
-        d = factory()
-        setattr(_TLS, name, d)
-    return d
-
-
-def _last_check():
-    """本线程最近一次 check() 的判据来源 {source, why, at}。"""
-    return _tls("check", lambda: {"source": None, "why": "", "at": 0.0})
-
-
-def _last_read():
-    """本线程最近一次 hook_idle() 真读到的结果（连同序号）：check() 用它判「这次的值是读出来的还是被打桩的」"""
-    return _tls("read", lambda: {"info": None, "seq": 0})
-
-
-def _selftest_verdict():
-    """自检能不能采信。返回 (ok, why)。ok=True 只代表「文件说钩子在收事件且没过期」。"""
-    try:
-        if not os.path.exists(SELFTEST_FILE):
-            return False, "自检文件不存在（钩子自检从没跑过）"
-        st = json.load(open(SELFTEST_FILE, encoding="utf-8"))
-    except Exception as e:
-        return False, "自检文件读不出来：%s: %s" % (type(e).__name__, str(e)[:80])
-    if not st.get("ok"):
-        return False, "自检失败：%s" % (st.get("why") or "自检 ok=false")
-    try:
-        age_ms = time.time() * 1000.0 - float(st.get("at", 0) or 0)
-    except Exception:
-        return False, "自检时间戳读不出来"
-    if age_ms > SELFTEST_MAX_AGE_MS:
-        return False, "自检已过期 %.0f 秒（采信上限 %.0f 秒）" % (age_ms / 1000.0,
-                                                                SELFTEST_MAX_AGE_MS / 1000.0)
-    return True, ""
-
-
-def _last_recheck_at():
-    """上次复检的时刻。用状态文件的 mtime，比解析 JSON 便宜，坏文件也不影响时钟。
-
-    2026-12-12（review-1 m1）：状态落盘失败时（eye-test 权限变化 / 路径被占成目录 / 磁盘满），
-    进度记在进程内 _LAST_RECHECK_NOW——否则这里恒 0，每次 hook_read 都再拉一个子进程。"""
-    try:
-        file_at = os.path.getmtime(RECHECK_STATE)
-    except Exception:
-        file_at = 0.0
-    return max(file_at, _LAST_RECHECK_NOW)
-
-
-def _note_recheck(now):
-    """落一次复检时刻。review-2 m2 起调用点在 spawn 成功之后（起不来的复检不消耗退避）。
-    返回是否落盘成功；失败时把时刻记进进程内（见 _last_recheck_at），退避照样成立。"""
-    global _LAST_RECHECK_NOW
-    try:
-        os.makedirs(os.path.dirname(RECHECK_STATE), exist_ok=True)
-        with open(RECHECK_STATE, "w", encoding="utf-8") as f:
-            json.dump({"at": now}, f)
-        os.utime(RECHECK_STATE, (now, now))
-    except Exception:
-        _LAST_RECHECK_NOW = now
-        return False
-    # 落盘成功就以文件为准：文件 mtime 可被测试回拨（rewind_backoff），内存值只做兜底
-    _LAST_RECHECK_NOW = 0.0
-    return True
-
-
-def spawn_recheck_default():
-    """拉起一次真正的自检（钩子在吗.py 独立进程：注入 ±1px、看 any 涨没涨、写自检文件）。
-    独立进程而不是线程：`闸门.py status` 这种短命进程退出时不能把复检掐死。"""
-    import subprocess
-    script = os.path.join(HERE, "钩子在吗.py")
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
-    subprocess.Popen([sys.executable, script], cwd=HERE, creationflags=flags,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-
-
-# 可替换（测试打桩用；生产走上面这个真身）
-SPAWN_RECHECK = spawn_recheck_default
-
-
-def maybe_recheck(why, now=None):
-    """自检坏了就自己修：触发一次复检；300 秒内不重复触发。返回回执 dict（写进 status）。
-
-    review-2 m2：先起复检、起得来才计数与写退避。原来计数在前、spawn 在后，spawn 抛异常时
-    既虚增 RECHECK_COUNT，又已经把 300 秒退避吃掉（期间没人再试），回执却还有 spawned=True 的影子。
-    现在起不来就 spawned=False、计数不动、退避不写——下一次读还能立刻重试（起不来本来就不该等 5 分钟）。
-    """
-    global RECHECK_COUNT
-    now = time.time() if now is None else now
-    last = _last_recheck_at()
-    gap = (now - last) if last else None
-    if last and gap < RECHECK_BACKOFF:
-        return {"spawned": False, "why": why, "last_ago": round(gap, 1),
-                "next_in": round(RECHECK_BACKOFF - gap, 1)}
-    try:
-        SPAWN_RECHECK()
-    except Exception as e:
-        return {"spawned": False, "why": "复检起不来：%s: %s" % (type(e).__name__, str(e)[:120]),
-                "last_ago": round(gap, 1) if last else None, "n": RECHECK_COUNT}
-    RECHECK_COUNT += 1
-    _stored = "file" if _note_recheck(now) else "memory"
-    return {"spawned": True, "why": why, "n": RECHECK_COUNT,
-            "state_stored": _stored,
-            "last_ago": round(gap, 1) if last else None}
-
-
-def hook_read(max_age=3.0, allow_recheck=True):
-    """读钩子状态，连同「这条判据是哪来的」一起回。
-
-    返回 {source, hook_idle, hook_why, idle_file_age, recheck}：
-      · source="hook"：钩子在用，hook_idle 是它统计的真人空闲秒；
-      · source="GetLastInputInfo"：钩子**没在用**，hook_idle 一律 None（不知道就说不知道），
-        hook_why 写清为什么不用它；自检坏了但钩子文件还在写时，recheck 记录这次自修尝试。
-    采信条件与老版一字不变：文件存在、mtime ≤ max_age、自检 ok 且 10 分钟内做过。
-    """
-    info = {"source": "GetLastInputInfo", "hook_idle": None, "hook_why": "",
-            "idle_file_age": None, "recheck": None}
-    try:
-        if not os.path.exists(IDLE_FILE):
-            info["hook_why"] = "user_idle.json 不存在（钩子没起过）"
-            return info
-        age = time.time() - os.path.getmtime(IDLE_FILE)
-        info["idle_file_age"] = round(age, 2)
-        if age > max_age:
-            info["hook_why"] = "user_idle.json 已 %.1f 秒没刷新（采信上限 %.0f 秒）" % (age, max_age)
-            return info
-        ok, why = _selftest_verdict()
-        if not ok:
-            info["hook_why"] = why
-            # 钩子进程活着（文件每秒都在写）只是自检坏了 → 这是唯一能自修的情形：
-            # 拉起一次复检。钩子压根没在写文件时（上一分支）复检也修不回来，不白放 ±1px 注入。
-            if allow_recheck:
-                info["recheck"] = maybe_recheck(why)
-            return info
-        j = json.load(open(IDLE_FILE, encoding="utf-8"))
-        info["hook_idle"] = float(j.get("idleSec", 99))
-        info["source"] = "hook"
-        return info
-    except Exception as e:
-        info["hook_why"] = "读钩子状态出错：%s: %s" % (type(e).__name__, str(e)[:80])
-        return info
-
 
 def hook_idle(max_age=3.0):
     """优先读低级钩子写的 user_idle.json（input_watch.py，已按 INJECTED 标志过滤掉我自己注入的输入）。
-    只有文件够新鲜、自检也通过才采信；否则返回 None，退回时间邻近法。
-    2026-11-20：她问「还不会抢操作吗」——时间邻近法有一档弱（mark 后 0.3s 内她的真实输入会被认成我），
-    钩子法是按 INJECTED 标志从源头区分的，才是正解。
-    2026-12-12：自检坏了会在这里顺手触发一次复检（300s 退避），见 hook_read()。
-    仍然是 check() 取钩子值的**唯一入口**——验收.py:205-212 / 验收清单.py:312 靠替换本函数注入判定分支，
-    改成直接调 hook_read() 会让那两条验收夹具静默失效。"""
-    info = hook_read(max_age)
-    lr = _last_read()
-    lr["info"] = info
-    lr["seq"] += 1
-    return info["hook_idle"]
+       只有文件够新鲜才采信；否则返回 None，退回时间邻近法。
+       2026-11-20：她问「还不会抢操作吗」——时间邻近法有一档弱（mark 后 0.3s 内她的真实输入会被认成我），
+       钩子法是按 INJECTED 标志从源头区分的，才是正解。"""
+    try:
+        if not os.path.exists(IDLE_FILE):
+            return None
+        if time.time() - os.path.getmtime(IDLE_FILE) > max_age:
+            return None
+        # 2026-11-29：文件新鲜不等于钩子在收事件（实测进程活着、每秒写文件，any 却一直不涨）。
+        # 只有自检（注入 1px 看 any 有没有涨）通过且 10 分钟内做过，才采信钩子。
+        try:
+            st = json.load(open(SELFTEST_FILE, encoding="utf-8"))
+            if not st.get("ok"):
+                return None
+            if time.time() * 1000 - float(st.get("at", 0)) > 600000:
+                return None
+        except Exception:
+            return None
+        j = json.load(open(IDLE_FILE, encoding="utf-8"))
+        return float(j.get("idleSec", 99))
+    except Exception:
+        return None
 
 
-def last_source():
-    """最近一次 check() 采信的判据来源（脊髓统回执用它写 gate_source）。没问过就是 None。
-    review-2 m4：按线程取——别的线程那次 check 的来源不算这条请求的，取不到就说没问过。"""
-    return _last_check().get("source")
+def human_busy():
+    """她是否还在动键鼠 —— 让位判据的**唯一**实现，阈值唯一来源 MIN_USER_IDLE。
 
+    红线 6：她停手满 MIN_USER_IDLE 秒才算「空」，才允许本层动一下。
+    返回 (busy, why, idle_sec, source)：
+      busy=True  → 现在不许动；why 是给回执的一句话（带读数与判据）
+      busy=False → 可以动；why 说明凭什么放（钩子读数 / 最近这次输入是我自己的）
+      idle_sec   → 量到的「她上一次真动键鼠」秒数；判不了是 None
+      source     → "hook"（低级钩子，按 INJECTED 标志滤掉我注入的输入）/"GetLastInputInfo"
+    判不了（API 失败、读不到）→ busy=True，fail-closed，宁可不做。
 
-def check():
-    lc = _last_check()
-    lr = _last_read()
-    if not perm_allows():
-        lc.update({"source": "perm-closed", "why": "允许操作已关闭", "at": time.time()})
-        return 3, "允许操作已关闭"
-    _seq0 = lr["seq"]
-    hidle = hook_idle()          # 走唯一入口，保持可被打桩（验收夹具）
-    info = lr["info"] if lr["seq"] != _seq0 else None
-    if info is not None:
-        lc.update({"source": info["source"], "why": info["hook_why"], "at": time.time()})
-    else:
-        # hook_idle 被外部替换：这次的值不是本文件读出来的，来源就是「不知道」，不许假装是钩子
-        lc.update({"source": None, "why": "hook_idle 被外部替换（打桩），判据来源未知",
-                   "at": time.time()})
+    2026-12-13（债 act-local-move-yield-150ms）：动作_本地 原来在移动途中自己判
+    `_idle_ms() < 150`、输入序列.ps1 也是 150ms、脊髓统 里另写一个 4.0——同一件事三套阈值。
+    现在「她停手多久才允许我动」只有这一个数：MIN_USER_IDLE。调用方只许问本函数，
+    不许再写秒数或毫秒数（动作_本地._yield_busy / 输入序列.ps1 的 $script:YieldMs 都取这里）。
+    """
+    hidle = hook_idle()
     if hidle is not None:
         # 钩子在线：它只统计真人输入，我注入的点击不会污染它
         if hidle < MIN_USER_IDLE:
-            return 3, "她 %.1f 秒前还在动键鼠（低级钩子判定）" % hidle
-        return 0, ""
+            return True, "她 %.1f 秒前还在动键鼠（低级钩子判定）" % hidle, hidle, "hook"
+        return False, "", hidle, "hook"
     if not api_ok():
-        return 3, "拿不到 GetLastInputInfo（fail-closed，宁可不做）"
+        return True, "拿不到 GetLastInputInfo（fail-closed，宁可不做）", None, "GetLastInputInfo"
     last_wall, idle = last_input()
     if idle is None:
-        return 3, "读不到空闲时间（fail-closed）"
-    mine = mine_ts()
+        return True, "读不到空闲时间（fail-closed）", None, "GetLastInputInfo"
     if idle < MIN_USER_IDLE:
-        # 最近这次输入是不是我自己发的？
+        mine = mine_ts()
         if mine and last_wall is not None and abs(last_wall - mine) <= MINE_TOLERANCE:
-            return 0, "最近一次输入是我自己的动作（%.1f 秒前），放行" % (time.time() - mine)
-        return 3, "她 %.1f 秒前还在动键鼠" % idle
-    return 0, ""
+            return (False, "最近一次输入是我自己的动作（%.1f 秒前），放行" % (time.time() - mine),
+                    idle, "GetLastInputInfo")
+        return True, "她 %.1f 秒前还在动键鼠" % idle, idle, "GetLastInputInfo"
+    return False, "", idle, "GetLastInputInfo"
 
 
-def status_dict():
-    """status 的回执。钩子状态只读一次（老版 137/139 各读一次，两次判定可能不一致）。
-    source 不是 "hook" 时 hook_idle 必为 null——不拿「不知道」冒充「她空闲」。"""
-    info = hook_read()
-    last_wall, idle = last_input()
-    return {"idle_sec": idle,
-            "hook_idle": info["hook_idle"],
-            "source": info["source"],
-            "hook_why": info["hook_why"],
-            "recheck": info["recheck"],
-            "mine_ago": (time.time() - mine_ts()) if mine_ts() else None,
-            "perm": perm_allows()}
+def check():
+    """让位闸的唯一判定入口：rc 0=放行 3=拒绝；why 说清凭什么（读数 + 判据来源）。"""
+    if not perm_allows():
+        return 3, "允许操作已关闭"
+    busy, why, _idle, _src = human_busy()
+    return (3, why) if busy else (0, why)
+
+
+# ================================================================ 统一闸：让位闸 + 提权闸
+# 2026-12-13（fix-D / 问题 flow-executor-self-gate-bypass）：
+# 序列.py / 批处理这类「自己跑闸」的执行器原来只跑 `动作.ps1 -Action probe` 再抠字符串
+# （`"gate ok=True" in blob`），既没有提权闸，也不认识让位闸的超时值（执行器里硬编码
+# 6.0/0.0）。于是这里给出**唯一**入口 guard_common：目标怎么定、超时等多久、被谁拦，
+# 全在这一处；执行器只许消费 (ok, why, gate_kind)，不许自己判、不许自己写秒数。
+# 「比权限」仍然只有一份实现（坐标.elevation_gate_hwnd），本文件只做目标定位 + 补进程名。
+
+GATE_KIND_YIELD = "让位闸"
+GATE_KIND_ELEV = "提权闸"
+# 让位闸的等待预算：只在闸门里有数，执行器不许再写 6.0/0.0。
+STEP_GATE_TIMEOUT = 6.0          # 非首步：她可能正在动键鼠，最多等这么久
+FIRST_STEP_GATE_TIMEOUT = 0.0    # 首步：她还没被打扰过，不等（与旧口径 i>1 才等一致）
+GATE_POLL_S = 0.4                # 等待时每这么久探一次（沿用旧节奏）
+# 完全不发键鼠的步：没有目标窗口，不该被提权闸拦（让位闸照旧）
+NO_INPUT_KINDS = frozenset({"wait", "stable", "expect", "gate", "run"})
+
+LAST = {}                        # 最近一次判定的完整读数（自证/排查用，不是回执）
+
+
+def gate_timeout(step=0, kind=None):
+    """这一步让位闸最多等多久——**唯一来源**。执行器传步号，不传秒数。
+
+    step <= 1（首步）不等；其余等 STEP_GATE_TIMEOUT。整批可用环境变量
+    SPINE_GATE_TIMEOUT 覆盖（自证时用它证明执行器跟着闸门走，而不是写死 6.0）。
+    """
+    env = os.environ.get("SPINE_GATE_TIMEOUT")
+    if env not in (None, ""):
+        try:
+            v = float(env)
+            if v >= 0 and v == v:      # 负数/NaN 不认
+                return v
+        except Exception:
+            pass
+    try:
+        step = int(step or 0)
+    except Exception:
+        step = 0
+    return FIRST_STEP_GATE_TIMEOUT if step <= 1 else STEP_GATE_TIMEOUT
+
+
+def _proc_name(pid):
+    """pid → 进程名（只用于把 why 写清是哪个进程；取不到返回空串，不影响判定）。"""
+    try:
+        pid = int(pid or 0)
+        if pid <= 0:
+            return ""
+        ctypes2 = ctypes
+        h = ctypes2.windll.kernel32.OpenProcess(0x1000, False, pid)   # QUERY_LIMITED_INFORMATION
+        if not h:
+            return ""
+        try:
+            buf = ctypes2.create_unicode_buffer(1024)
+            n = ctypes2.c_ulong(1024)
+            if ctypes2.windll.kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes2.byref(n)):
+                return os.path.basename(buf.value or "")
+        finally:
+            ctypes2.windll.kernel32.CloseHandle(h)
+    except Exception:
+        return ""
+    return ""
+
+
+def _fg_hwnd():
+    try:
+        return int(u.GetForegroundWindow() or 0)
+    except Exception:
+        return 0
+
+
+def _elev(hwnd=0, point=None, keyboard=False):
+    """提权闸：返回 (拒绝回执或 None, 用到的 hwnd, 目标来源)。判不了 → 回执（fail-closed）。
+
+    目标解析沿用 脊髓统.gate_before_motor 的同一链，不另造一套：
+      声明窗口 hwnd → 字面落点 point → 前台（键盘的目标就是焦点窗口）。
+    """
+    try:
+        import 提权闸 as EG
+    except Exception as e:          # 提权闸.py 坏了也必须 fail-closed
+        return ({"ok": False, "need_user": True, "reason": "unknown_elevation",
+                 "why": "提权闸不可用（提权闸.py 导入失败：%s: %s），判不了就不动"
+                        % (type(e).__name__, str(e)[:120])}, int(hwnd or 0), "none")
+    h = int(hwnd or 0)
+    src = "hwnd"
+    if not h and point:
+        src = "point"
+        try:
+            h = int(EG.XY._hwnd_at_point(int(point[0]), int(point[1])) or 0) if EG.XY else 0
+        except Exception:
+            h = 0
+    if not h:
+        src = "fg" if not point else "point-empty"
+        h = _fg_hwnd()
+    if h:
+        return EG.for_hwnd(h), h, src
+    # 落点下没有窗口、也读不到前台：for_point 的既有口径是「没有进程会吃这份输入」→ 放行。
+    return EG.for_point(int(point[0]), int(point[1])) if point else EG.for_fg(), 0, src
+
+
+def _elev_why(d, hwnd=0):
+    """把拒绝回执写成一句人话：拦的是哪个进程、为什么。"""
+    why = (d.get("why") or d.get("reason") or "目标进程权限高于本进程")
+    tgt = d.get("target") or {}
+    pid = 0
+    for _v in (tgt.get("pid"), d.get("pid")):
+        try:
+            pid = int(_v or 0)
+            if pid:
+                break
+        except Exception:
+            pid = 0
+    name = _proc_name(pid)
+    bits = []
+    if name:
+        bits.append("进程 %s" % name)
+    if pid:
+        bits.append("pid=%d" % pid)
+    il = tgt.get("level") if isinstance(tgt, dict) else None
+    if il:
+        bits.append("完整性 %s" % il)
+    if hwnd:
+        bits.append("hwnd=%s" % int(hwnd))
+    return "%s（%s）" % (why, "，".join(bits)) if bits else why
+
+
+def guard_common(step=0, hwnd=0, point=None, keyboard=False, kind=None,
+                 timeout=None, want_win=None):
+    """让位闸 + 提权闸的**唯一**入口。返回 (ok, why, gate_kind)。
+
+    放行 → (True, "", "")；被拒 → (False, "<说清谁在拦、拦的是什么>", "让位闸"|"提权闸")。
+    - 先提权闸：确定性判据，等也没用 → 立刻拒，一个字节都不发。
+    - 再让位闸：她动键鼠就等她停手满 MIN_USER_IDLE，最多 gate_timeout(step) 秒。
+    - 放行前**复核**一次提权闸：等待期间前台/落点可能换人（只加严，不放水）。
+    timeout 不给就用 gate_timeout(step) —— 执行器不许自己写秒数。
+    完整读数留在 LAST（含 timeout/waited/probes/hwnd/source），自证时直接打印。
+    """
+    global LAST
+    t_all = time.time()
+    tmo = gate_timeout(step, kind) if timeout is None else max(0.0, float(timeout))
+    kd = str(kind or "")
+    rec = {"step": step, "kind": kd or None, "timeout": round(tmo, 3),
+           "hwnd": int(hwnd or 0), "point": (list(point) if point else None),
+           "keyboard": bool(keyboard), "source": None, "probes": 0,
+           "waited": 0.0, "ok": False, "why": "", "gate_kind": "",
+           "elev_checked": False, "at": time.time()}
+    _needs_elev = kd not in NO_INPUT_KINDS
+
+    def _close(ok, why, gk):
+        global LAST
+        rec["ok"] = bool(ok)
+        rec["why"] = why or ""
+        rec["gate_kind"] = gk or ""
+        rec["waited"] = round(time.time() - t_all, 3)
+        LAST = dict(rec)
+        return bool(ok), rec["why"], rec["gate_kind"]
+
+    # ---- 1) 提权闸
+    if _needs_elev:
+        d, h, src = _elev(hwnd=hwnd, point=point, keyboard=keyboard)
+        rec["hwnd"] = int(h or 0)
+        rec["source"] = src
+        rec["elev_checked"] = True
+        if d:
+            return _close(False, "提权闸：%s" % _elev_why(d, h), GATE_KIND_ELEV)
+
+    # ---- 2) 让位闸（等她停手；等多久由闸门给）
+    t0 = time.time()
+    why = ""
+    while True:
+        rec["probes"] += 1
+        rc, why = check()
+        if rc == 0:
+            break
+        _el = time.time() - t0
+        if _el >= tmo:
+            return _close(False, "让位闸：%s（预算 %.1fs，已等 %.2fs）"
+                                 % (why or "她还在动键鼠，或允许操作关了", tmo, _el),
+                          GATE_KIND_YIELD)
+        time.sleep(max(0.0, min(GATE_POLL_S, tmo - _el)))
+
+    # ---- 3) 复核提权闸（等的过程里前台可能换人）
+    if _needs_elev:
+        d2, h2, src2 = _elev(hwnd=hwnd, point=point, keyboard=keyboard)
+        if d2:
+            rec["hwnd"] = int(h2 or 0)
+            rec["source"] = src2
+            return _close(False, "提权闸：%s（放行前复核）" % _elev_why(d2, h2), GATE_KIND_ELEV)
+    return _close(True, "", "")
 
 
 def main():
@@ -316,10 +344,48 @@ def main():
         mark()
         print(json.dumps({"ok": True, "marked": True}, ensure_ascii=False)); return 0
     if cmd == "status":
-        print(json.dumps(status_dict(), ensure_ascii=False)); return 0
+        last_wall, idle = last_input()
+        print(json.dumps({"idle_sec": idle, "hook_idle": hook_idle(),
+                          "mine_ago": (time.time() - mine_ts()) if mine_ts() else None,
+                          "perm": perm_allows(), "source": ("hook" if hook_idle() is not None else "GetLastInputInfo")},
+                         ensure_ascii=False)); return 0
+    if cmd == "guard":
+        # 统一闸的最小命令行探针：python 闸门.py guard [--step N] [--hwnd N] [--point X Y]
+        #                                         [--keyboard] [--kind K] [--timeout S]
+        a = sys.argv[2:]
+        kw = {"step": 0, "hwnd": 0, "point": None, "keyboard": False,
+              "kind": None, "timeout": None}
+        i = 0
+        while i < len(a):
+            if a[i] == "--step" and i + 1 < len(a):
+                kw["step"] = int(a[i + 1]); i += 2
+            elif a[i] == "--hwnd" and i + 1 < len(a):
+                kw["hwnd"] = int(a[i + 1], 0); i += 2
+            elif a[i] == "--point" and i + 2 < len(a):
+                kw["point"] = (int(a[i + 1]), int(a[i + 2])); i += 3
+            elif a[i] == "--keyboard":
+                kw["keyboard"] = True; i += 1
+            elif a[i] == "--kind" and i + 1 < len(a):
+                kw["kind"] = a[i + 1]; i += 2
+            elif a[i] == "--timeout" and i + 1 < len(a):
+                kw["timeout"] = float(a[i + 1]); i += 2
+            else:
+                i += 1
+        ok, why, gk = guard_common(**kw)
+        print(json.dumps({"ok": ok, "why": why, "gate_kind": gk, "last": LAST},
+                         ensure_ascii=False))
+        return 0 if ok else 3
+    if cmd == "threshold":
+        # 唯一的「她停手多久才允许我动」——给 PowerShell 侧取数用（输入序列.ps1 / 动作.ps1），
+        # 免得它在自己的文件里再写一个 150 或 4000。
+        print(json.dumps({"ok": True, "const": "闸门.MIN_USER_IDLE",
+                          "s": MIN_USER_IDLE, "ms": int(round(MIN_USER_IDLE * 1000))},
+                         ensure_ascii=False)); return 0
     rc, why = check()
     print(json.dumps({"ok": rc == 0, "gate": rc, "why": why,
-                      "source": last_source()}, ensure_ascii=False))
+                      "min_user_idle_s": MIN_USER_IDLE,
+                      "min_user_idle_ms": int(round(MIN_USER_IDLE * 1000)),
+                      "threshold_source": "闸门.MIN_USER_IDLE"}, ensure_ascii=False))
     return rc
 
 

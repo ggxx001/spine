@@ -4939,16 +4939,27 @@ def guard_common(cx, cy, want_win, rel=False, allow_covering=False, verb="click"
                 # 2026-11-30：无线鼠标/触控板会持续发微小移动，空闲时间永远到不了 4 秒——
                 # 这不是「她在用」，却会让所有带 --window 的动作全被拒。给两个出口：
                 # env SPINE_IDLE_MIN 调阈值；--allow-now 本次放行（回执里记 gate_override）。
-                _idle_need = 4.0
+                # 2026-12-13（债 act-local-move-yield-150ms）：这里原来写死 4.0、又读 SPINE_IDLE_MIN，
+                # 与 闸门.MIN_USER_IDLE、动作_本地 的 150ms 是同一件事的三套数。现在默认值只取
+                # 闸门.MIN_USER_IDLE（动作_本地 / 输入序列.ps1 问的是同一个数）；SPINE_IDLE_MIN
+                # 仍是给人调试的出口，但不设它时本文件不持有独立常数。
                 try:
-                    _idle_need = float(os.environ.get("SPINE_IDLE_MIN", "4") or 4)
-                except Exception:
-                    pass
-                if _idle_need != 4.0:
+                    import 闸门 as _gate_dflt
+                    _idle_need = float(_gate_dflt.MIN_USER_IDLE)
+                except Exception as _e_th:
+                    return _ret(3, {"ok": False, "state": "refused", "need_user": True,
+                                    "gate_target": "yield", "idle": _idle0,
+                                    "why": "拿不到让位阈值（闸门.MIN_USER_IDLE 导入失败：%s）——fail-closed，不抢前台" % _e_th},
+                                "yield_threshold_unknown")
+                if os.environ.get("SPINE_IDLE_MIN"):
+                    try:
+                        _idle_need = float(os.environ["SPINE_IDLE_MIN"])
+                    except Exception:
+                        pass
                     # 2026-12-11 fix-4：环境变量调阈值是给人调试用的，不许静默——
                     # 把改动落日志，并把下限钳在 1s（写 0 等于绕过红线）。
                     _idle_need = max(1.0, _idle_need)
-                    _log_gate_line("GATE-THRESH SPINE_IDLE_MIN=%.1fs（focus_window，已钳到 ≥1s）" % _idle_need)
+                    _log_gate_line("GATE-THRESH SPINE_IDLE_MIN=%.1fs（focus_window，已钳到 ≥1s；默认取 闸门.MIN_USER_IDLE）" % _idle_need)
                 _gate_focus = None
                 if has("--allow-now"):
                     _ovr = _allow_now_reason()

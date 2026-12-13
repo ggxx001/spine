@@ -17,8 +17,10 @@
 import hashlib
 import json
 import os
+import re
 import threading
 import time
+import zlib
 
 TASK_CONTRACT = "spine-task/1"
 BASE = r"D:\嘎嘎大鱼"
@@ -63,6 +65,9 @@ __all__ = [
     "create", "load", "save", "exists", "transition", "append_progress", "read_progress",
     "done_steps", "summary", "resume_plan", "recent", "now",
     "STEP_STATES", "step_status_map", "step_status", "set_step_status",
+    "SCRATCH_CONTRACT", "SCRATCH_FILE", "SCRATCH_MAX_LINES", "SCRATCH_MAX_BYTES",
+    "SCRATCH_PAGE_N", "SCRATCH_CAP_BYTES", "ScratchRefused",
+    "scratch_path", "scratch_archive_path", "mem_write", "mem_read", "mem_stats",
 ]
 
 
@@ -175,9 +180,25 @@ def _write_json_atomic(path, obj):
     """
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = "%s.%d.%d.tmp" % (path, os.getpid(), threading.get_ident() % 100000)
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(obj, f, ensure_ascii=False, indent=1)
+    # 2026-12-13（flow-step-status-two-sources E3 / review-batchE2 C1）：open 也进退避。
+    # 原来只包了 os.replace，open(tmp,"w") 被 AV/同步盘短暂占用时直接抛——那是「瞬时」写盘
+    # 失败最容易发生的一步，而它恰好会把一次瞬时故障升级成「真源写不进账」。同样 40 次约 0.8s。
     last = None
+    for _i in range(40):
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(obj, f, ensure_ascii=False, indent=1)
+            last = None
+            break
+        except OSError as e:
+            last = e
+            time.sleep(0.02)
+    if last is not None:
+        try:
+            os.remove(tmp)
+        except Exception:
+            pass
+        raise last
     for _i in range(40):
         try:
             os.replace(tmp, path)
@@ -266,8 +287,12 @@ def transition(task, to, why=""):
 
 # ==== 逐行进度 ====
 def append_progress(tid, row, mark_done=False):
-    """追加一行进度。mark_done=True 时先查重：该步已有一条 done 行就抛 ValueError（已 done 的步永不重跑），
-    并把 task.json 里该步的 status 同步成 done（2026-12-07 m4：docstring 一直这么说，实现漏了这一步）。"""
+    """追加一行进度（审计）。mark_done=True 时先查重：该步已在 task.json 里 done 就抛 ValueError
+    （已 done 的步永不重跑），并把该步 status 同步成 done（2026-12-07 m4：docstring 一直这么说，实现漏了这一步）。
+
+    2026-12-13（flow-step-status-two-sources）：真源次序固定——task.json 的 done（5 值契约）先写、
+    progress 行（审计）后写；同步失败上抛（调用方 _after 已 try/except+log），不留
+    「progress=done、task.json=running」的孤儿行。"""
     if mark_done:
         got = done_steps(tid)
         if int(row.get("i") or 0) in got:
@@ -284,15 +309,15 @@ def append_progress(tid, row, mark_done=False):
            "retried": int(row.get("retried") or 0),
            "retry_modes": row.get("retry_modes") or [],
            "receipt": row.get("receipt") or {}, "run": str(row.get("run") or "")}
+    if mark_done:
+        # 真源先写：task.json 的 done 是「这步做完没」的唯一真源，必须在 progress 行之前落盘；
+        # 失败即上抛（调用方 _after 已 try/except+log），不许静默吞——否则留「progress=done、
+        # task.json=running」的孤儿行，续跑按 task.json 又重跑一遍。
+        set_step_status(tid, rec["i"], "done")
     os.makedirs(task_dir(tid), exist_ok=True)
     with open(progress_path(tid), "a", encoding="utf-8") as f:
         f.write(json.dumps(rec, ensure_ascii=False) + "\n")
         f.flush()
-    if mark_done:
-        try:
-            set_step_status(tid, rec["i"], "done")
-        except Exception:
-            pass
     return rec
 
 
@@ -314,7 +339,11 @@ def read_progress(tid):
 
 
 def done_steps(tid):
-    return {int(r.get("i") or 0) for r in read_progress(tid) if r.get("status") == "done"}
+    """已 done 的步号集合。真源是 task.json 的 steps[].status（5 值契约），
+    progress 行的 status 只做审计、不再当「哪步做完」的底账——否则与 resume_plan/_exec_hint 各读一侧会打架。"""
+    task = load(tid)
+    return {int(s.get("i") or 0) for s in (task.get("steps") or [])
+            if str(s.get("status") or "") == "done"}
 
 
 # ==== 步状态（2026-12-07 任务对象：中途被杀的步靠 task.json 的 running 表达）====
@@ -362,22 +391,31 @@ def set_step_status(tid, i, status, why=""):
 
 # ==== 查询 ====
 def summary(task_or_tid):
-    """状态 + 步摘要 + 断点位置（服务 GET /job/<id> 直接用这个）。"""
+    """状态 + 步摘要 + 断点位置（服务 GET /job/<id> 直接用这个）。
+
+    2026-12-13（flow-step-status-two-sources / review-batchE F1）：步状态、done_n、next_step、
+    running_steps、human_required 一律从 task.json 的 steps[].status 派生，与 done_steps /
+    resume_plan / _exec_hint 同源。progress 行只提供审计字段（ms/cls/gate/verified/executed/
+    receipt），不再决定「哪步做完了」——否则一行孤儿 done 行就能让 GET /job 说 next_step=2，
+    而续跑从第 1 步开始，同一个双源问题换一处读的人。
+    """
     task = load(task_or_tid) if not isinstance(task_or_tid, dict) else task_or_tid
     tid = task["task_id"]
     rows = read_progress(tid)
-    done = {int(r.get("i") or 0) for r in rows if r.get("status") == "done"}
     steps = task.get("steps") or []
     last = {}
     for r in rows:
         last[int(r.get("i") or 0)] = r
+    smap = step_status_map(task)          # 真源：task.json 的 steps[].status
+    step_ids = {int(s["i"]) for s in steps}
+    done = {i for i, v in smap.items() if v == "done" and i in step_ids}
     st_sum = []
     for s in steps:
         i = int(s["i"])
         r = last.get(i) or {}
         st_sum.append({"i": i, "verb": s.get("verb"), "idem_key": s.get("idem_key"),
                        "danger": bool(s.get("danger")), "write": bool(s.get("write")),
-                       "status": r.get("status") or s.get("status") or "pending",
+                       "status": smap.get(i) or "pending",
                        "ms": r.get("ms") or 0,
                        "cls": r.get("cls") or "", "ok": bool(r.get("ok")) if r else None,
                        "gate": r.get("gate") or "", "verified": r.get("verified", None),
@@ -805,4 +843,551 @@ def drop_progress_status(tid, status="paused"):
     os.replace(tmp, p)
     return dropped
 
+# ==== 2026-12-08（节点 50989bb3）：任务工作记忆 scratch.jsonl（只追加，可换页）====
+# 与 task.json 是**两套写函数**，刻意不共用（spec 已知坑第 1 条）：
+#   task.json 是整份状态，必须原子重写（_write_json_atomic：tmp + os.replace，读的人永远看到完整一份）；
+#   scratch 是只追加的观测流，一次只加一行（_scratch_append：'a' 模式），并发写者互不覆盖。
+# 把追加写套进原子重写会丢别人的行；把整份重写套到追加流上会把并发写者的行整段覆盖掉。别合并。
+SCRATCH_CONTRACT = "spine-scratch/1"
+SCRATCH_FILE = "scratch.jsonl"
+SCRATCH_MAX_LINES = 200            # 超 200 行就换页（换页后 scratch.jsonl ≤ 201 行）
+SCRATCH_MAX_BYTES = 64 * 1024      # 或超 64KB 就换页
+SCRATCH_PAGE_N = 150               # 换页时把最老的 150 行压成一行 kind:rollup
+SCRATCH_CAP_BYTES = 1024 * 1024    # 单任务观测总量上限（含已归档页的原始字节）：再超 → 拒写 scratch_full
+SCRATCH_KINDS = ("obs", "instr", "rollup")
+SCRATCH_SRCS = ("verb", "human")   # spec 行格式只给这两个来源；服务端不许自造 service（review m1）
+SCRATCH_VALUE_MAX = 64 * 1024
+SCRATCH_KEY_MAX = 200
+SCRATCH_REPLACE_TRIES = 40         # os.replace 重试次数（WinError 5：被杀软/索引器短暂占着目标）
 
+# 禁止存判断（spec 边界 + 她 12-01 定的那条线）：key 或 value 命中这些词就拒写。
+# ASCII 按**词段**匹配（next_step 会命中 next，explain 不会命中 plan）——整词边界用 \b 会漏
+# 下划线连接（\w 含 _），所以切成 [a-z0-9]+ 的词段再比；驼峰先拆（nextStep → next + step，
+# review C2：整串匹配会把 nextStep 当「不是 next」放过去）。
+_JUDGE_ASCII = ("next", "plan", "plans", "decide", "decides", "decided", "decision",
+                "should", "verdict", "recommend", "recommendation")
+# key 侧按**词根**拦（key 是标签，出现策略/计划/判断的字样就说明这条在装判断）；
+# value 侧只拦**判词形态**（review C2 + 指挥者裁定 2）：裸「成功」「失败」放行——
+# 动作回执 `{"ok":true,"effect":"点击成功"}`、窗口文本「保存失败」都是观测事实，必须能存。
+_JUDGE_CJK_KEY = ("策略", "计划", "判断", "判定", "结论", "下一步", "成功", "失败", "应该",
+                  "建议", "要不要", "该走", "哪条路", "走哪条", "选哪")
+_JUDGE_CJK_VALUE = ("策略", "判断", "判定", "结论", "下一步", "成功判定", "失败判定", "是否成功",
+                    "算不算成功", "成功吗", "失败吗", "成功还是失败", "要不要", "该走", "哪条路",
+                    "走哪条", "选哪", "接着")
+# value 侧**整串**判词（fix-3 m2，按 spec.md:11 字面口径）：去空白后整串恰好等于这些词 → 拒。
+# 只按整串相等拦：`点击成功`、`保存失败`、`{"effect":"点击成功"}` 这类动作回执/窗口文本是观测事实，
+# 必须放行（review-2 C2 的取舍）；一个格子里只写「成功」「失败」才是判断，不是观测。
+_JUDGE_CJK_VALUE_BARE = ("成功", "失败", "成功判定", "失败判定")
+
+
+class ScratchRefused(Exception):
+    """scratch 拒写。reason 是给回执读的稳定标识（judgement_not_allowed / scratch_full / …）。"""
+
+    def __init__(self, reason, why=""):
+        self.reason = str(reason or "")
+        self.why = str(why or "")
+        Exception.__init__(self, "%s: %s" % (self.reason, self.why))
+
+
+def scratch_path(tid):
+    return os.path.join(task_dir(tid), SCRATCH_FILE)
+
+
+def scratch_archive_path(tid, n):
+    return os.path.join(task_dir(tid), "scratch-%d.jsonl.z" % int(n))
+
+
+def _judge_segs(text):
+    """把一段文本切成 ASCII 词段：驼峰/下划线/连写都拆（nextStep → next+step，plan_id → plan+id）。"""
+    s = str(text or "")
+    s = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", s)
+    s = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", "_", s)
+    return re.findall(r"[a-z0-9]+", s.lower())
+
+
+_ASCII_SUFFIXES = ("ation", "ings", "ing", "edly", "ed", "es", "s")
+
+
+def _stem_ascii(w):
+    """去词尾（recommended/decides/plans → recommend/decid/plan）：整串比对会漏掉词形变化。"""
+    s = str(w or "")
+    changed = True
+    while changed:
+        changed = False
+        for suf in _ASCII_SUFFIXES:
+            if len(s) - len(suf) >= 3 and s.endswith(suf):
+                s = s[: -len(suf)]
+                changed = True
+    if len(s) > 3 and s.endswith("e"):
+        s = s[:-1]
+    return s
+
+
+def _ascii_hit(segs):
+    """在一组词段里找判断词：**整词相等**，词形只按 -ing/-ed/-s 这类词尾归一后相等。
+
+    review-2 C2：不许双向 startswith、不许 len>=4 前缀匹配——那会把 planet 判成 plan、
+    shoulder 判成 should，URL 里带 planet、控件类名带 shoulder-button 的正常观测全被拒。
+    只有两条命中规则：`st == w`，或 `_stem_ascii(st) == _stem_ascii(w)`。
+    代价：`planning`（→ plann）不再命中 plan，这是裁定 2 明确接受的取舍。
+    """
+    for w in _JUDGE_ASCII:
+        ws = _stem_ascii(w)
+        for st in segs:
+            if st == w or _stem_ascii(st) == ws:
+                return w
+    return ""
+
+
+def _judge_hit(key, value):
+    """返回命中的判断词（空串＝没命中）。
+
+    key 侧按**词根**拦（标签里出现策略/计划/判断的字样，或驼峰拆出 next/plan），
+    value 侧两条：① 判词形态的子串（`成功判定`/`是否成功`/`next` 词段…）；
+    ② **整串相等**的裸判词（去空白后恰好是「成功」「失败」「成功判定」「失败判定」）——
+    按 spec.md:11 字面口径拒写（fix-3 m2）；子串式观测（`点击成功`/`保存失败`）照样放行。
+    """
+    k = str(key or "")
+    hit = _ascii_hit(_judge_segs(k))
+    if hit:
+        return hit
+    for w in _JUDGE_CJK_KEY:
+        if w in k:
+            return w
+    if isinstance(value, str):
+        vtxt = value
+    else:
+        try:
+            vtxt = json.dumps(value, ensure_ascii=False)
+        except Exception:
+            vtxt = str(value)
+    hit = _ascii_hit(_judge_segs(vtxt))
+    if hit:
+        return hit
+    bare = vtxt.strip()
+    if bare in _JUDGE_CJK_VALUE_BARE:
+        return bare
+    for w in _JUDGE_CJK_VALUE:
+        if w in vtxt:
+            return w
+    return ""
+
+
+class _ScratchLock(object):
+    """scratch 的写锁（一行一个文件的追加也不能裸奔：两个写者同时判换页会各写一份归档）。
+
+    用 O_CREAT|O_EXCL 建锁文件，带 pid；超过 stale_s 的锁视为死锁（写者被杀在那 0.0x 秒里）直接清掉。
+    与 _write_json_atomic 的退避是两件事：那边抗的是 Windows 拒 replace，这边抗的是并发读改写。
+    """
+
+    def __init__(self, tid, timeout_s=8.0, stale_s=15.0):
+        self.path = os.path.join(task_dir(tid), ".scratch.lock")
+        self.timeout_s = timeout_s
+        self.stale_s = stale_s
+        self.fd = None
+
+    def __enter__(self):
+        if not os.path.isdir(os.path.dirname(self.path)):
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        t0 = time.time()
+        while True:
+            try:
+                self.fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                os.write(self.fd, ("%d" % os.getpid()).encode())
+                return self
+            except (FileExistsError, PermissionError):
+                # Windows：O_EXCL 撞上「另一进程正在建/删这把锁」时抛的是 EACCES(PermissionError)
+                # 而不是 EEXIST，4 进程并发写能把这条路径打出来（review-2 m2 的并发场景）。
+                # 两种都按「锁被占」处理：等、判陈旧、超时才报 lock_timeout。
+                try:
+                    age = time.time() - os.path.getmtime(self.path)
+                except OSError:
+                    age = 0.0
+                if age > self.stale_s:
+                    try:
+                        os.remove(self.path)
+                    except OSError:
+                        pass
+                    continue
+                if time.time() - t0 > self.timeout_s:
+                    raise ScratchRefused("lock_timeout", "scratch 锁等不到：%s" % self.path)
+                time.sleep(0.01)
+
+    def __exit__(self, *_a):
+        try:
+            if self.fd is not None:
+                os.close(self.fd)
+        except OSError:
+            pass
+        try:
+            os.remove(self.path)
+        except OSError:
+            pass
+        return False
+
+
+def _scratch_append(path, line):
+    """只追加一行。这一条永远不重写文件——重写是 _scratch_page 的事。"""
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(line)
+
+
+def _scratch_lines(tid):
+    """原样读回每一行（非空），坏行不丢：调用方要能看见它坏了。"""
+    try:
+        with open(scratch_path(tid), "r", encoding="utf-8") as f:
+            return [x for x in f.read().split("\n") if x.strip()]
+    except FileNotFoundError:
+        return []
+
+
+def _scratch_rows(tid):
+    out = []
+    for line in _scratch_lines(tid):
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(r, dict):
+            out.append(r)
+    return out
+
+
+def _scratch_seq(row):
+    try:
+        return int(row.get("seq") or 0)
+    except Exception:
+        return 0
+
+
+def _next_archive_no(tid):
+    n = 1
+    while os.path.exists(scratch_archive_path(tid, n)):
+        n += 1
+    return n
+
+
+def _size_of(path):
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return 0
+
+
+def _scratch_replace(tmp, dst, tries=SCRATCH_REPLACE_TRIES):
+    """os.replace 带有限重试（review m5）：Windows 上杀软/索引器短暂占着目标会 WinError 5。"""
+    last = None
+    for i in range(max(1, int(tries))):
+        try:
+            os.replace(tmp, dst)
+            return i
+        except OSError as e:
+            last = e
+            time.sleep(0.02 + 0.01 * i)
+    try:
+        os.remove(tmp)
+    except OSError:
+        pass
+    raise ScratchRefused("replace_failed", "替换 %s 失败（已重试 %d 次）：%r" % (dst, tries, last))
+
+
+_ARCHIVE_CACHE = {}
+
+
+def _scratch_archives(tid):
+    """按页号排好的归档文件名（scratch-1.jsonl.z, scratch-2.jsonl.z, …）。"""
+    d = task_dir(tid)
+    if not os.path.isdir(d):
+        return []
+    out = []
+    for x in os.listdir(d):
+        m = re.match(r"^scratch-(\d+)\.jsonl\.z$", x)
+        if m:
+            out.append((int(m.group(1)), x))
+    out.sort()
+    return [x for _n, x in out]
+
+
+def _archive_rows(tid, name):
+    """读一页归档。归档落盘后不再改（页号递增、不覆盖），按 size+mtime 缓存，每页只解压一次。"""
+    path = os.path.join(task_dir(tid), name)
+    try:
+        st = os.stat(path)
+        ck = (int(st.st_size), int(st.st_mtime))
+    except OSError:
+        return []
+    hit = _ARCHIVE_CACHE.get(path)
+    if hit and hit[0] == ck:
+        return hit[1]
+    try:
+        with open(path, "rb") as f:
+            blob = zlib.decompress(f.read())
+    except Exception:
+        return []
+    rows = []
+    for line in blob.decode("utf-8", "replace").split("\n"):
+        if not line.strip():
+            continue
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(r, dict):
+            rows.append(r)
+    _ARCHIVE_CACHE[path] = (ck, rows)
+    if len(_ARCHIVE_CACHE) > 128:
+        for k in list(_ARCHIVE_CACHE)[:64]:
+            _ARCHIVE_CACHE.pop(k, None)
+    return rows
+
+
+def _split_scratch(rows):
+    """把 live 行拆成 (最新 rollup 行, 观测/指令行)。"""
+    roll, fresh = None, []
+    for r in rows:
+        if str(r.get("kind") or "") == "rollup":
+            roll = r
+        else:
+            fresh.append(r)
+    return roll, fresh
+
+
+def _rows_bytes(rows):
+    return sum(len(json.dumps(r, ensure_ascii=False).encode("utf-8")) + 1 for r in rows)
+
+
+def _rollup_of(head, arch_name, page_no, prev=None):
+    """把**一整页**观测压成一行 rollup。
+
+    value 带：n=本页行数、page=页号、archive=归档文件名、keys=本页 key 最新值、
+    from_ts/to_ts/seq_from/seq_to，以及**累计**的 archived_rows / archived_bytes / pages。
+    旧页的 keys 不再并进来（旧写法每次把全部 key 抄一遍 = O(n²) 的根因，review m7/C1）；
+    跨页的 key 视图由「归档页扫描」回答。
+    """
+    keys = {}
+    for r in head:
+        k = str(r.get("key") or "")
+        if k:
+            keys[k] = r.get("value")
+    seqs = [_scratch_seq(r) for r in head] or [0]
+    ts = [int(r.get("t") or 0) for r in head] or [0]
+    pv = (prev or {}).get("value") or {}
+    return {"t": max(ts), "seq": max(seqs), "kind": "rollup", "key": "",
+            "value": {"n": len(head), "page": int(page_no), "archive": arch_name,
+                      "keys": keys, "from_ts": min(ts), "to_ts": max(ts),
+                      "seq_from": min(seqs), "seq_to": max(seqs),
+                      "archived_rows": int(pv.get("archived_rows") or 0) + len(head),
+                      "archived_bytes": int(pv.get("archived_bytes") or 0) + _rows_bytes(head),
+                      "pages": int(pv.get("pages") or 0) + 1}}
+
+
+def _scratch_page(tid, fresh, prev=None, allow_partial=False):
+    """换页：一页观测 → 独立的 scratch-<n>.jsonl.z；scratch.jsonl 重写成 新 rollup + 剩余行。
+
+    - 归档一页一个文件、页号递增、不覆盖、不累积（review m7/C1：旧写法把全量历史每次都写一遍 = O(n²)）。
+    - 行数触发（默认 allow_partial=False）：只压整页 150 行，fresh 不够 150 就不换（spec 判 3 的整页口径）。
+    - 字节触发（allow_partial=True）：允许碎页——实际行数 <150 也整段归档，rollup.n 记**真实行数**
+      （review-2 C3：单条 30KB 的大 value 攒不到 150 行就撞 64KB，不许把余量永久卡在 live 里）。
+    - 两处落盘都走 _scratch_replace（WinError 5 重试，review m5）。
+    返回 {"page": 页号, "n": 本页行数}。
+    """
+    if not fresh:
+        return {"page": 0, "n": 0}
+    if len(fresh) <= SCRATCH_PAGE_N and not allow_partial:
+        return {"page": 0, "n": 0}
+    take = min(len(fresh), SCRATCH_PAGE_N)
+    head, rest = fresh[:take], fresh[take:]
+    no = _next_archive_no(tid)
+    arch = scratch_archive_path(tid, no)
+    blob = ("\n".join(json.dumps(r, ensure_ascii=False) for r in head) + "\n").encode("utf-8")
+    tmpz = arch + ".%d.tmp" % os.getpid()
+    with open(tmpz, "wb") as f:
+        f.write(zlib.compress(blob, 9))
+    _scratch_replace(tmpz, arch)
+    roll = _rollup_of(head, os.path.basename(arch), no, prev)
+    p = scratch_path(tid)
+    tmp = p + ".%d.tmp" % os.getpid()
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(json.dumps(roll, ensure_ascii=False) + "\n")
+        for r in rest:
+            f.write(json.dumps(r, ensure_ascii=False) + "\n")
+    _scratch_replace(tmp, p)
+    return {"page": no, "n": len(head)}
+
+
+def mem_write(tid, key, value, kind="obs", src="verb"):
+    """写一条工作记忆（追加一行）。**步骤执行侧就调这个函数**（序列.py 的步边界）。
+
+    返回 {"ok":True, "scratch_contract":"spine-scratch/1", "seq":N, "t":毫秒, "lines":累计观测条数,
+          "bytes":live 文件字节, "page":换页号, "paged_n":本页行数, "cursor":N}。
+    这里**不给** "contract" 字段：回执契约标识（spine-receipt/1）由脊髓统 _receipt_wrap 的 setdefault
+    补，任务层塞自己的值会把回执说成 spine-scratch/1（review C4）。
+    拒写抛 ScratchRefused（judgement_not_allowed / scratch_full / value_too_large / key_invalid /
+    kind_invalid / src_invalid）。
+    只写 scratch.jsonl：**绝不碰 task.json**（判据 7）——状态机归 transition()，这里连读都不改。
+    """
+    tid = _safe_id(tid)
+    kind = str(kind or "obs")
+    if kind not in SCRATCH_KINDS or kind == "rollup":
+        raise ScratchRefused("kind_invalid", "kind 只能是 obs/instr：%r" % (kind,))
+    src = str(src or "").strip().lower()
+    if src not in SCRATCH_SRCS:
+        raise ScratchRefused("src_invalid", "src 只能是 verb/human：%r" % (src,))
+    k = str(key if key is not None else "").strip()
+    if not k:
+        raise ScratchRefused("key_invalid", "key 不能是空的")
+    if len(k) > SCRATCH_KEY_MAX:
+        raise ScratchRefused("key_invalid", "key 超过 %d 字" % SCRATCH_KEY_MAX)
+    hit = _judge_hit(k, value)
+    if hit:
+        raise ScratchRefused("judgement_not_allowed",
+                             "key/value 命中判断词 %r：scratch 只存观测与指令，不存判断" % hit)
+    try:
+        vbytes = len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
+    except Exception as e:
+        raise ScratchRefused("value_invalid", "value 不能序列化：%r" % (e,))
+    if vbytes > SCRATCH_VALUE_MAX:
+        raise ScratchRefused("value_too_large", "单条 value %d 字节，超过 %d" % (vbytes, SCRATCH_VALUE_MAX))
+
+    os.makedirs(task_dir(tid), exist_ok=True)
+    p = scratch_path(tid)
+    paged = {"page": 0, "n": 0}
+    with _ScratchLock(tid):
+        rows = _scratch_rows(tid)
+        roll, fresh = _split_scratch(rows)
+        fresh_bytes = _rows_bytes(fresh)
+        # 换页判据只看**观测行**（rollup 那一行不占额度，review C1）：
+        #   行数：超过 200 条 → 换页，仍要求凑出整页 150（spec 判 3 的整页口径）；
+        #   字节：超过 64KB → 换页，**允许碎页**（review-2 C3：单条 30KB 的大 value 攒不满 150 行，
+        #         不许把余量永久卡在 live 里，否则第 34 条就 scratch_full 且一次都没换页）。
+        if fresh and fresh_bytes >= SCRATCH_MAX_BYTES:
+            paged = _scratch_page(tid, fresh, roll, allow_partial=True)
+        elif len(fresh) + 1 > SCRATCH_MAX_LINES and len(fresh) > SCRATCH_PAGE_N:
+            paged = _scratch_page(tid, fresh, roll, allow_partial=False)
+        if paged.get("page"):
+            rows = _scratch_rows(tid)
+            roll, fresh = _split_scratch(rows)
+            fresh_bytes = _rows_bytes(fresh)
+        last_t = max([int(r.get("t") or 0) for r in rows] or [0])
+        last_seq = max([_scratch_seq(r) for r in rows] or [0])
+        rec = {"t": max(int(time.time() * 1000), last_t + 1), "seq": last_seq + 1,
+               "kind": kind, "key": k, "value": value, "src": src}
+        line = json.dumps(rec, ensure_ascii=False) + "\n"
+        # 上限按**磁盘字节**算（live 文件 + 已归档页 zlib 文件）：归档是压缩过的，
+        # 拿未压缩 JSON 字节算账会让 1334 条 700B 观测提前撞顶（review 判3 抖动就是这么来的）。
+        disk = _size_of(p) + sum(_size_of(os.path.join(task_dir(tid), n)) for n in _scratch_archives(tid))
+        if disk + len(line.encode("utf-8")) > SCRATCH_CAP_BYTES:
+            # why 按**真实分支**写（review-2 C3）：本次确实换过页才说「换页后仍超」，
+            # 没换页（字节没到触发点 / 无可归档行）就说「未换页即达上限」——回执不许说假话。
+            if paged.get("page"):
+                why = "换页后仍超 %d 字节上限（单任务），拒写不丢旧数据" % SCRATCH_CAP_BYTES
+            else:
+                why = ("未换页即达 %d 字节上限（单任务，本次未触发换页），拒写不丢旧数据"
+                       % SCRATCH_CAP_BYTES)
+            raise ScratchRefused("scratch_full", why)
+        _scratch_append(p, line)
+        pv = (roll or {}).get("value") or {}
+        total = int(pv.get("archived_rows") or 0) + len(fresh) + 1
+        nbytes = _size_of(p)
+    return {"ok": True, "scratch_contract": SCRATCH_CONTRACT, "task_id": tid, "seq": rec["seq"],
+            "t": rec["t"], "kind": kind, "key": k, "src": src, "lines": total, "bytes": nbytes,
+            "page": paged["page"], "paged_n": paged["n"], "cursor": rec["seq"]}
+
+
+def _rollup_brief(pv):
+    """rollup 的摘要形状：不带 keys（一页 150 个 key × 几百字节 → 默认响应会到 100KB+）。"""
+    if not pv:
+        return None
+    d = dict(pv)
+    ks = d.pop("keys", None) or {}
+    d["keys_n"] = len(ks)
+    return d
+
+
+def mem_read(tid, since=None, limit=0, full=False, keys=False):
+    """读工作记忆。since 是**序号游标**（只回 seq > since），返回里的 cursor 可直接当下次的 since。
+
+    **默认只给摘要 + 新游标**（review m2）：items 空，带 total / bytes / keys_n / cursor / archives。
+    全量必须显式 full=1（= 归档页 + live 观测，按页号再按写入顺序）；keys=1 只多给合并后的 key 视图。
+    keys 的合并顺序：先铺归档页（页号小→大），再按 live 顺序覆盖 —— 旧 key 换页后仍查得到。
+    """
+    tid = _safe_id(tid)
+    rows = _scratch_rows(tid)
+    roll, live = _split_scratch(rows)
+    arch_names = _scratch_archives(tid)
+    arch_rows = []
+    for name in arch_names:
+        arch_rows.extend(_archive_rows(tid, name))
+    pv = (roll or {}).get("value") or {}
+    cur = max([_scratch_seq(r) for r in rows] or [0])
+    total = (int(pv.get("archived_rows") or 0) + len(live)) if roll else len(live)
+    kv = {}
+    for r in arch_rows + live:
+        k = str(r.get("key") or "")
+        if k:
+            kv[k] = r.get("value")
+    items = arch_rows + live
+    if since is not None:
+        try:
+            lo = int(since)
+        except (TypeError, ValueError):
+            lo = 0
+        items = [r for r in items if _scratch_seq(r) > lo]
+    if limit and int(limit) > 0:
+        items = items[:int(limit)]
+    out = {"ok": True, "scratch_contract": SCRATCH_CONTRACT, "task_id": tid, "cursor": cur,
+           "total": total, "matched": len(items), "count": 0, "items": [],
+           "keys_n": len(kv), "lines": len(live), "lines_file": len(rows),
+           "archives": len(arch_names), "pages": arch_names, "rollup": _rollup_brief(pv),
+           "bytes": _size_of(scratch_path(tid)),
+           "arch_bytes": sum(_size_of(os.path.join(task_dir(tid), n)) for n in arch_names),
+           "cap_bytes": SCRATCH_CAP_BYTES,
+           "items_omitted": max(0, total),
+           "full_hint": "默认只给摘要与游标；要行加 full=1/--full（全量=归档页+live 观测）"}
+    if keys or full:
+        out["keys"] = kv
+    if full:
+        out["items"] = items
+        out["count"] = len(items)
+        out["items_omitted"] = 0
+    return out
+
+
+def mem_stats(tid):
+    """统计。**一条命令直接回答「多少条」「多少键」**（review m4）：
+    records=累计观测条数（含已归档页）、keys_n=累计键数、lines=live 观测行数、archives=归档页数。
+    """
+    tid = _safe_id(tid)
+    rows = _scratch_rows(tid)
+    roll, live = _split_scratch(rows)
+    d = task_dir(tid)
+    names = _scratch_archives(tid)
+    pages = [{"file": n, "bytes": _size_of(os.path.join(d, n))} for n in names]
+    kv = {}
+    for n in names:
+        for r in _archive_rows(tid, n):
+            k = str(r.get("key") or "")
+            if k:
+                kv[k] = r.get("value")
+    for r in live:
+        k = str(r.get("key") or "")
+        if k:
+            kv[k] = r.get("value")
+    pv = (roll or {}).get("value") or {}
+    archived_rows = int(pv.get("archived_rows") or 0) if roll else 0
+    records = archived_rows + len(live)
+    return {"ok": True, "scratch_contract": SCRATCH_CONTRACT, "task_id": tid,
+            "records": records,
+            "keys_n": len(kv),
+            "lines": len(live),
+            "lines_file": len(rows),
+            "cursor": max([_scratch_seq(r) for r in rows] or [0]),
+            "rollups": 1 if roll else 0,
+            "archived_rows": archived_rows,
+            "archived_bytes": int(pv.get("archived_bytes") or 0),
+            "archives": len(pages),
+            "bytes": _size_of(scratch_path(tid)),
+            "arch_bytes": sum(p["bytes"] for p in pages),
+            "cap_bytes": SCRATCH_CAP_BYTES,
+            "pages": pages,
+            "rollup": _rollup_brief(pv)}

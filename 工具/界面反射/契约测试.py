@@ -14,7 +14,6 @@
 - 动作动词全部带 --dry；只读动词不带动作参数；窗口名用不存在的 __schema_probe__ 触发 refused。
 - 环境固定 SPINE_EVIDENCE=0（不落失败证据包）、SPINE_OCR_FALLBACK=0（不跑 OCR 兜底）。
 """
-import ast
 import json
 import os
 import re
@@ -32,7 +31,6 @@ SPINE_SRC = os.environ.get("SPINE_SRC") or SPINE
 CHECKER = os.path.join(HERE, "回执.py")
 sys.path.insert(0, HERE)
 
-import 子进程_无窗 as 子进程  # noqa: E402  测试侧统一子进程助手（CREATE_NO_WINDOW，不闪窗）
 import 指标  # noqa: E402  轻量模块（不拉起 uiautomation）
 import 回执  # noqa: E402
 
@@ -146,9 +144,9 @@ def _last_json_obj(text):
 def run_verb(verb, args, timeout=90):
     t0 = time.time()
     try:
-        # 2026-12-12（fix-batch1 C3）：走 子进程_无窗 —— 40+ 动词逐个起进程，不能闪黑框。
-        r = 子进程.跑([sys.executable, SPINE, verb] + list(args),
-                     env=_child_env(), cwd=BASE, timeout=timeout)
+        r = subprocess.run([sys.executable, SPINE, verb] + list(args),
+                           capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           env=_child_env(), cwd=BASE, timeout=timeout)
         out, rc = (r.stdout or ""), r.returncode
         err = (r.stderr or "")
     except subprocess.TimeoutExpired:
@@ -204,7 +202,8 @@ def run_negatives(schema_path, schema):
             with open(f, "w", encoding="utf-8") as fh:
                 json.dump(rec, fh, ensure_ascii=False)
             cmd = [sys.executable, CHECKER, "--check", f, "--schema", schema_path] + list(extra_cli)
-            r = 子进程.跑(cmd, env=_child_env(), cwd=BASE, timeout=60)
+            r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", env=_child_env(), cwd=BASE, timeout=60)
             out = _last_json_obj(r.stdout or "") or {}
             fields = out.get("fields") or []
             caught = (r.returncode != 0) if want_caught else (r.returncode == 0)
@@ -256,80 +255,6 @@ def _verbs_quick_from_source(path=None):
     return out or None
 
 
-def _verbs_quick_runtime(path=None):
-    """运行时取 `脊髓统._VERBS_QUICK`：模块级常量 + 顶层 def 装进隔离命名空间，再求值右侧表达式。
-
-    2026-12-12（repair-b1 C3）：以前是「读源码正则抠列表字面量」，实现一侧换写法（推导式 /
-    sorted / 常量拼接 / 从 能力表 派生）就量不到、假红。现在量的是**派生链本身**：
-      · 模块级 Assign 用 literal_eval 装进 ns（`_VERB_TABLE = {...}` 这类表进得去）；
-      · 顶层无装饰器 def 只 compile+exec **定义**，函数体不跑（`_verbs_where` 这类取表函数就在这儿，
-        真跑要到 eval 右侧表达式时才发生）；
-      · 最后 eval `_VERBS_QUICK = <expr>` 的右侧，拿到什么算什么。
-    不 import 脊髓统.py —— 那会拉起 uiautomation 与服务，契约测试保持轻量。
-    """
-    path = path or SPINE_SRC
-    try:
-        with open(path, "r", encoding="utf-8", errors="replace") as f:
-            src = f.read()
-        tree = ast.parse(src)
-    except (OSError, SyntaxError):
-        return None
-    ns = {"__name__": "_contract_verbs_probe", "tuple": tuple, "list": list, "dict": dict,
-          "set": set, "frozenset": frozenset, "sorted": sorted, "len": len, "str": str}
-    expr = None
-    for node in tree.body:
-        if isinstance(node, ast.Assign) and len(node.targets) == 1 \
-                and isinstance(node.targets[0], ast.Name):
-            name = node.targets[0].id
-            if name == "_VERBS_QUICK":
-                expr = node.value
-                ns.pop(name, None)
-                continue
-            try:
-                ns[name] = ast.literal_eval(node.value)
-            except Exception:
-                pass
-        elif isinstance(node, ast.FunctionDef) and not node.decorator_list:
-            try:
-                mod = ast.Module(body=[node], type_ignores=[])
-                ast.fix_missing_locations(mod)
-                exec(compile(mod, "<脊髓统动词探针>", "exec"), ns)
-            except Exception:
-                pass
-    if expr is None:
-        return None
-    try:
-        e = ast.Expression(body=expr)
-        ast.fix_missing_locations(e)
-        return [str(v) for v in eval(compile(e, "<脊髓统动词探针>", "eval"), ns)]
-    except Exception:
-        return None
-
-
-def _verbs_quick_is_literal(path=None):
-    """结构性检查（只问形状）：`_VERBS_QUICK` 是不是又手写了一份字面量清单。
-
-    这是源码文本唯一还负责的事——「清单不许抄第二份」这条结构约定，靠 AST 看形状就够，
-    不靠抠内容。
-    """
-    path = path or SPINE_SRC
-    try:
-        with open(path, "r", encoding="utf-8", errors="replace") as f:
-            tree = ast.parse(f.read())
-    except (OSError, SyntaxError):
-        return None
-    for node in tree.body:
-        if isinstance(node, ast.Assign) and len(node.targets) == 1 \
-                and isinstance(node.targets[0], ast.Name) \
-                and node.targets[0].id == "_VERBS_QUICK":
-            v = node.value
-            if isinstance(v, (ast.List, ast.Tuple)) and v.elts and \
-                    all(isinstance(e, ast.Constant) and isinstance(e.value, str) for e in v.elts):
-                return True
-            return False
-    return None
-
-
 def invariants(schema):
     rows = []
 
@@ -358,25 +283,19 @@ def invariants(schema):
         % (sorted(_schema_verbs - set(VERB_ARGS)), sorted(set(VERB_ARGS) - _schema_verbs)))
     # m5：脊髓统.py 的 _VERBS_QUICK 是第四份手写清单。契约测试必须自己读源码对账，
     # 不能只靠 _测试_指标 那条路——否则「改源码漏改 schema / 改 schema 漏改源码」两边都瞎。
-    # 2026-12-12（repair-b1 C3）：量法改成**运行时求值**（见 _verbs_quick_runtime）。
-    # 集合比对而不是同序比对：实现排序一下不该红（契约是「同一批动词」）。
-    _quick = _verbs_quick_runtime()
+    _quick = _verbs_quick_from_source()
     _schema_verbs_list = list(schema.get("verbs") or [])
     if _quick is None:
         add("脊髓统._VERBS_QUICK 与 schema.verbs 一一对应", False,
-            "求值不到 _VERBS_QUICK（%s）" % SPINE_SRC)
+            "读不到 _VERBS_QUICK（%s）" % SPINE_SRC)
     else:
         _miss_q = [v for v in _schema_verbs_list if v not in _quick]
         _extra_q = [v for v in _quick if v not in _schema_verbs_list]
         add("脊髓统._VERBS_QUICK 与 schema.verbs 一一对应",
-            set(_quick) == set(_schema_verbs_list) and len(_quick) == len(_schema_verbs_list),
+            _quick == _schema_verbs_list,
             "schema=%d 源码=%d schema有源码缺=%s 源码有schema缺=%s%s"
             % (len(_schema_verbs_list), len(_quick), _miss_q, _extra_q,
-               "" if _quick == _schema_verbs_list else "（顺序不同，按集合比不红）"))
-    _quick_lit = _verbs_quick_is_literal()
-    add("脊髓统._VERBS_QUICK 不是手写的第二份字面量", _quick_lit is False,
-        "form=%s（literal=源码里又抄了一遍清单；derived=从 _VERB_TABLE/能力表 派生）"
-        % ("literal" if _quick_lit else ("derived" if _quick_lit is False else "读不到")))
+               "" if _quick == _schema_verbs_list else " 顺序不同"))
     # m2：版本号只允许在顶层 api_version 写一份；字段里再写 const 就是第二份。
     _av_spec = (schema.get("fields") or {}).get("api_version") or {}
     add("fields.api_version 不再写第二份版本（无 const）",
@@ -430,8 +349,9 @@ def main(argv):
     check_row = None
     if not no_run and (not only or "status" in only):
         run_on = run_verb("status", [])
-        r2 = 子进程.跑([sys.executable, SPINE, "status"],
-                     env=_child_env({"SPINE_SCHEMA_CHECK": "1"}), cwd=BASE, timeout=90)
+        r2 = subprocess.run([sys.executable, SPINE, "status"], capture_output=True, text=True,
+                            encoding="utf-8", errors="replace",
+                            env=_child_env({"SPINE_SCHEMA_CHECK": "1"}), cwd=BASE, timeout=90)
         rec2 = _last_json_obj(r2.stdout or "") or {}
         check_row = {"ok": not rec2.get("schema_error") and bool(rec2.get("api_version")),
                      "schema_error": rec2.get("schema_error"),

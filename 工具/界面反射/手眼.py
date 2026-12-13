@@ -431,96 +431,13 @@ def best_near(shot, tpl):
 
 LEARNED = os.path.join(HERE, "学习到的元素.json")
 
-# ==== 元素库唯一读写入口（2026-12-12 节点 c19ae916 批 B / issue act-learned-json-read-modify-write）====
-# 原来六处各写一套 open→json.load→改→json.dump，没有任何互斥，三件事都会坏：
-#   ① 丢更新：两个进程同时改，各自读到旧整表、各自写回整表，后写的那份把先写的更新整条抹掉；
-#   ② 读到半截：就地覆写被读的那一瞬，读到的人是半截 JSON → 上层按「空库/没这个元素」处理；
-#   ③ 静默失败：写得进没写进只有 except: pass 知道，调用方无从判断「这次没记住」。
-# 现在：读改写只走 _learned_tx(mutator)（持锁读整表 → 原地改 → 临时文件 + os.replace），
-# 只读也走 _learned_read()（拿到的永远是某个完整版本，不会是半截）。
-# 锁复用 租约.py 的现成原语（进程内 RLock + O_CREAT|O_EXCL 跨进程锁文件，含陈旧锁接管），
-# 不新造第二套锁；拿不到锁就**不写**并抛 _LearnedLockTimeout —— 无锁盲写等于静默覆盖别人的
-# 更新，那正是本 issue 的病根。失败经 stderr 报一行（不改调用方看到的返回结构）。
-class _LearnedLockTimeout(RuntimeError):
-    """没拿到元素库跨进程锁：本次事务一个字节都没写。"""
-
-
-def _learned_read():
-    """读出整表。读不到/坏文件 → {"items": []}（与旧行为一致：旧代码六处都按空表兜底）。"""
+def learn_element(tpl_path, box, cx, cy):
+    """点成功后自动记一条「元素」：模板 + 中心点 + 时间。下次不用再裁模板。"""
     try:
         with open(LEARNED, encoding="utf-8") as f:
             data = json.load(f)
     except Exception:
-        return {"items": []}
-    if not isinstance(data, dict):
-        return {"items": []}
-    return data
-
-
-def _learned_write_atomic(data):
-    """临时文件 + fsync + os.replace（同 任务.py:_write_json_atomic 的写法）。
-    Windows 上目标正被别的进程读时会拒 replace（WinError 5），退避重试 40 次 ≈0.8s。"""
-    try:
-        os.makedirs(os.path.dirname(LEARNED), exist_ok=True)
-    except Exception:
-        pass
-    tmp = "%s.%d.tmp" % (LEARNED, os.getpid())
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=1)
-        try:
-            f.flush(); os.fsync(f.fileno())
-        except Exception:
-            pass
-    last = None
-    for _i in range(40):
-        try:
-            os.replace(tmp, LEARNED)
-            return
-        except OSError as e:
-            last = e
-            time.sleep(0.02)
-    try:
-        os.remove(tmp)
-    except Exception:
-        pass
-    raise last
-
-
-def _learned_tx(mutator):
-    """元素库唯一的「读-改-写」入口。
-
-    mutator(data) -> (结果, dirty)：直接在 data 上改；dirty=True 才落盘
-    （保住旧代码「没命中就不重写文件」的行为，不然每次点击都白刷一次 mtime）。
-    拿不到锁抛 _LearnedLockTimeout（调用方报出来，不写）；写盘异常原样往上抛。
-    """
-    try:
-        import 租约 as _lease
-    except Exception as e:
-        raise _LearnedLockTimeout("元素库锁不可用：租约.py 导入失败 %r" % (e,))
-    with _lease._guard() as holder:
-        if holder.get("degraded"):
-            raise _LearnedLockTimeout("元素库跨进程锁 %.1fs 未拿到，本次不写"
-                                      % float(getattr(_lease, "LOCK_TIMEOUT_S", 0.0)))
-        data = _learned_read()
-        out, dirty = mutator(data)
-        if dirty:
-            _learned_write_atomic(data)
-        return out
-
-
-def _learned_warn(what, tpl_path, err):
-    """写失败报一行到 stderr：跑在 CLI 里不污染 stdout 的最后一行 JSON 回执。"""
-    try:
-        sys.stderr.write(json.dumps({"learned_write_failed": what,
-                                     "template": os.path.basename(str(tpl_path or "")),
-                                     "why": str(err)}, ensure_ascii=False) + "\n")
-        sys.stderr.flush()
-    except Exception:
-        pass
-
-
-def learn_element(tpl_path, box, cx, cy):
-    """点成功后自动记一条「元素」：模板 + 中心点 + 时间。下次不用再裁模板。"""
+        data = {"items": []}
     name = os.path.splitext(os.path.basename(tpl_path))[0]
     tpl_copy = os.path.join(SHOTS, name + ".png")
     try:
@@ -529,59 +446,56 @@ def learn_element(tpl_path, box, cx, cy):
                 b.write(a.read())
     except Exception:
         tpl_copy = tpl_path
-    stamp = time.strftime("%Y-%m-%dT%H:%M:%S+08:00")
-    base = os.path.basename(tpl_copy)
-
-    def mut(data):
-        items = data.setdefault("items", [])
-        existed = False
-        for it in items:
-            if os.path.basename(it.get("template", "")) == base:
-                it["used_count"] = int(it.get("used_count", 0)) + 1
-                it["last_used"] = stamp
-                existed = True
-        if existed:
-            return False, True
-        if not any(i.get("template") == tpl_copy for i in items):
-            items.append({"template": tpl_copy, "box": box, "center": [cx, cy],
-                          "learned_at": stamp, "used_count": 1, "last_used": stamp})
-            return True, True
-        return False, False
-
-    try:
-        return _learned_tx(mut)
-    except Exception as e:
-        # 旧行为：命中分支写失败是吞掉的；新增条目分支会抛。这里统一成「报一声 + 返回 False」，
-        # 理由：调用点在点完之后的闭环里，一次写盘失败不许把「已经点成功」的流程打断。
-        _learned_warn("learn_element", tpl_path, e)
+    data.setdefault("items", [])
+    existed = False
+    for it in data["items"]:
+        if os.path.basename(it.get("template", "")) == os.path.basename(tpl_copy):
+            it["used_count"] = int(it.get("used_count", 0)) + 1
+            it["last_used"] = time.strftime("%Y-%m-%dT%H:%M:%S+08:00")
+            existed = True
+    if existed:
+        try:
+            with open(LEARNED, "w", encoding="utf-8") as f: json.dump(data, f, ensure_ascii=False, indent=1)
+        except Exception: pass
         return False
+    if not any(i.get("template") == tpl_copy for i in data["items"]):
+        data["items"].append({"template": tpl_copy, "box": box, "center": [cx, cy],
+                              "learned_at": time.strftime("%Y-%m-%dT%H:%M:%S+08:00"),
+                              "used_count": 1, "last_used": time.strftime("%Y-%m-%dT%H:%M:%S+08:00")})
+        os.makedirs(os.path.dirname(LEARNED), exist_ok=True)
+        with open(LEARNED, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=1)
+        return True
+    return False
 
 def bump_score(tpl_path, ok):
     """脊髓自评：成功 +1、失败 -1；score<=-3 自动停用（不需要我判断）"""
-    name = os.path.basename(tpl_path)
-    stamp = time.strftime("%Y-%m-%dT%H:%M:%S+08:00")
-
-    def mut(data):
-        hit = None
-        for it in data.get("items", []):
-            if os.path.basename(it.get("template", "")) == name:
-                it["attempts"] = int(it.get("attempts", 0)) + 1
-                it["success"] = int(it.get("success", 0)) + (1 if ok else 0)
-                it["score"] = int(it.get("score", 0)) + (1 if ok else -1)
-                it["last_try"] = stamp
-                if it["score"] <= -3:
-                    it["disabled"] = True
-                hit = it
-        return hit, hit is not None
-
     try:
-        return _learned_tx(mut)
-    except Exception as e:
-        _learned_warn("bump_score", tpl_path, e)
+        with open(LEARNED, encoding="utf-8") as f: data = json.load(f)
+    except Exception:
         return None
+    name = os.path.basename(tpl_path)
+    hit = None
+    for it in data.get("items", []):
+        if os.path.basename(it.get("template", "")) == name:
+            it["attempts"] = int(it.get("attempts", 0)) + 1
+            it["success"] = int(it.get("success", 0)) + (1 if ok else 0)
+            it["score"] = int(it.get("score", 0)) + (1 if ok else -1)
+            it["last_try"] = time.strftime("%Y-%m-%dT%H:%M:%S+08:00")
+            if it["score"] <= -3:
+                it["disabled"] = True
+            hit = it
+    if hit is not None:
+        try:
+            with open(LEARNED, "w", encoding="utf-8") as f: json.dump(data, f, ensure_ascii=False, indent=1)
+        except Exception: pass
+    return hit
 
 def is_disabled(tpl_path):
-    data = _learned_read()
+    try:
+        with open(LEARNED, encoding="utf-8") as f: data = json.load(f)
+    except Exception:
+        return False
     name = os.path.basename(tpl_path)
     for it in data.get("items", []):
         if os.path.basename(it.get("template", "")) == name and it.get("disabled"):
@@ -589,28 +503,28 @@ def is_disabled(tpl_path):
     return False
 
 def touch_learned(tpl_path):
-    """用过一次就记账：used_count+1、刷新 last_used；顺带把 30 天没用的沉底。
-    记账与沉底放进同一个事务（旧代码是「写一次 → prune_learned() 再读一次改一次」，
-    两步之间别人插进来的更新会被第二份整表写回抹掉）。"""
-    name = os.path.basename(tpl_path)
-    stamp = time.strftime("%Y-%m-%dT%H:%M:%S+08:00")
-
-    def mut(data):
-        for it in data.get("items", []):
-            if os.path.basename(it.get("template", "")) == name:
-                it["used_count"] = int(it.get("used_count", 0)) + 1
-                it["last_used"] = stamp
-        _prune_into(data, 30, 200)
-        return None, True
-
+    """用过一次就记账：used_count+1、刷新 last_used；顺带把 30 天没用的沉底。"""
     try:
-        return _learned_tx(mut)
-    except Exception as e:
-        _learned_warn("touch_learned", tpl_path, e)
-        return None
+        with open(LEARNED, encoding="utf-8") as f: data = json.load(f)
+    except Exception:
+        return
+    now = time.time()
+    name = os.path.basename(tpl_path)
+    for it in data.get("items", []):
+        if os.path.basename(it.get("template", "")) == name:
+            it["used_count"] = int(it.get("used_count", 0)) + 1
+            it["last_used"] = time.strftime("%Y-%m-%dT%H:%M:%S+08:00")
+    try:
+        with open(LEARNED, "w", encoding="utf-8") as f: json.dump(data, f, ensure_ascii=False, indent=1)
+    except Exception: pass
+    prune_learned()
 
-def _prune_into(data, stale_days, hard_cap):
-    """prune 的内存部分：把冷的挪进 stale、超上限的按 last_used 最旧沉底。返回 moved。"""
+def prune_learned(stale_days=30, hard_cap=200):
+    """长期没命中的沉底（不删，移到 stale），条目超上限也按 last_used 最旧的沉。"""
+    try:
+        with open(LEARNED, encoding="utf-8") as f: data = json.load(f)
+    except Exception:
+        return 0
     items = data.get("items", [])
     stale = data.setdefault("stale", [])
     now = time.time(); moved = 0
@@ -628,19 +542,11 @@ def _prune_into(data, stale_days, hard_cap):
         keep.sort(key=lambda i: i.get("last_used", ""), reverse=True)
         stale.extend(keep[hard_cap:]); moved += len(keep) - hard_cap; keep = keep[:hard_cap]
     data["items"] = keep
+    if moved:
+        try:
+            with open(LEARNED, "w", encoding="utf-8") as f: json.dump(data, f, ensure_ascii=False, indent=1)
+        except Exception: pass
     return moved
-
-def prune_learned(stale_days=30, hard_cap=200):
-    """长期没命中的沉底（不删，移到 stale），条目超上限也按 last_used 最旧的沉。"""
-    def mut(data):
-        moved = _prune_into(data, stale_days, hard_cap)
-        return moved, moved > 0
-
-    try:
-        return _learned_tx(mut)
-    except Exception as e:
-        _learned_warn("prune_learned", "", e)
-        return 0
 
 def remember_point(x, y):
     try:
@@ -1374,4 +1280,7 @@ def main():
             log("屏幕变化(roi): " + json.dumps(_ci, ensure_ascii=False))
             log("屏幕变化: " + str(changed))
         accept("点击-闭环", bool(ok and changed), "click=%s changed=%s" % (ok, changed))
-        return 0
+        return 0 if (ok and changed) else 1
+    print("未知命令"); return 2
+
+if __name__ == "__main__": sys.exit(main())

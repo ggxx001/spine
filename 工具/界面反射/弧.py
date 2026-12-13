@@ -508,13 +508,16 @@ def _arc_body_pass(name, dry=False, start=1):
         if i < START:
             continue
         st = _tmp_resolve(st)   # t28：{TMP} → 本次弧的唯一文件名
+        # 2026-12-13 fix（问题 arc-stop-path-crashes ①）：kind0 原来写在下面的急停判断之后，
+        # 于是「第一个被执行到的步骤就见到 STOP」时，急停分支拿 kind0 就是 UnboundLocalError；
+        # 后续步骤拿到的也是上一步的 kind，回执归因全错。现在紧贴本步解析就赋值。
+        kind0 = st.get("do")
         # 2026-11-22：每步先看急停标志，再过让位闸——控制自如的前提是「随时能停、不抢她的键鼠」
         if stop_requested():
             log("  见到 STOP 文件，整条弧停下（删掉 %s 才能继续）" % STOP_PATH)
             _recover_log({"stopped": True, "why": "STOP 文件存在：弧停下"}, kind0, json.dumps(st, ensure_ascii=False),
                          "STOP 文件存在：弧停下", target=None, step=i)
             return {"rc": 3, "step": i, "kind": kind0, "st": st, "note": "STOP 文件存在：弧停下", "effect": "none"}
-        kind0 = st.get("do")
         if kind0 not in ("wait", "verify", "wait_window", "wait_process", "launch") and not dry:
             if not gate_allows():
                 log("  让位闸一直不放行，整条弧停下（她还在用键鼠）")
@@ -560,7 +563,12 @@ def _arc_body_pass(name, dry=False, start=1):
                                     None, False, "blocker:%s %s" % (blocker_phase, det[:160]), 0.0)
                 except Exception:
                     pass
-                return 1
+                # 2026-12-13 fix（问题 arc-stop-path-crashes ②）：这里原来是 `return 1`，
+                # 而本函数其余出口一律返回 {"rc":…}，上层 _run_arc_body 走 r.get("rc",1)
+                # 当场 AttributeError（int 没有 get）——安全刹车变成未捕获异常、弧表停在半途。
+                # 现在与其它停车出口同形状，rc=3 表示「外部阻挡，交给人看，不许自动重试」。
+                return {"rc": 3, "step": i, "kind": kind, "st": st,
+                        "note": "突发阻挡（%s）：%s" % (blocker_phase, det), "effect": "none"}
             if blocker_phase and blocker_phase != "bg_dialog":
                 log("  突发阻挡已处置：%s ｜ %s" % (blocker_phase, det))
         if kind == "launch":

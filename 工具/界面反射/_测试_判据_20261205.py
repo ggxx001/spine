@@ -1320,13 +1320,15 @@ def 关卡_click_侧车冲突_红():
 
 @case
 def 关卡_三态字段_未验证说得清():
-    """三态本体：未验证 → pass/gate_pass=True、级别=未验证、未验证 列出缺哪条、拒因写明不判红。
+    """三态本体：未验证 → pass=True（动作结果保持）、gate_pass=False（不放行）、级别=未验证、
+    未验证 列出缺哪条、拒因写明不判红也不放行。
+    2026-12-13（复审 m1）：此前断言钉的是 gate_pass=True，等于把「没查到底」写成「可以放行」。
     用「身份需声明」造未验证（fix-5 起只有这类还允许停在未验证）。"""
     _缺 = dict(_身份, hwnd=None)
     r = Y.关卡("click", _点击(effect="state", state_fields={"a": 1}, pixel_changed=False,
                              window_hwnd=None,
                              identity_expected=dict(_缺), identity_actual=dict(_缺)))
-    assert r["pass"] is True and r["gate_pass"] is True and r["级别"] == "未验证", r
+    assert r["pass"] is True and r["gate_pass"] is False and r["级别"] == "未验证", r
     assert r["未验证"] and "未验证" in r["拒因"], r
 
 

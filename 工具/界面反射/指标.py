@@ -230,46 +230,31 @@ def _proc():
     return _PROC["p"]
 
 
-_SAMPLE_ERR = {"n": 0, "last": ""}     # 字段采样失败人次（只增）；只在 _PS_LOCK 内被调，不另加锁
-
-
 def _sample_process():
-    """采样本进程资源。**采不到的字段报 -1（未知），不再报 0。**
-
-    2026-12-12 batch2 C2①：旧实现四个字段各自 `except: pass`、初值 0，psutil 半坏时
-    rss/private/handles 一起掉到 0，而告警盯的正是内存与句柄曲线——「探不到」被显示成
-    「真没占用」。现在失败字段一律 -1，失败人次进 spine_core_sample_error_total；
-    psutil 整体不可用时 ok=0 且 rss/private/handles 全 -1（不是 0）。
-    threads 例外：psutil 采不到时退回 threading.active_count()，那是真实可见线程数，不算未知。
-    """
     p = _proc()
-    fails = 0
-    v = {"rss_bytes": -1, "private_bytes": -1, "threads": threading.active_count(),
-         "handles": -1, "ok": 0}
+    v = {"rss_bytes": 0, "private_bytes": 0, "threads": threading.active_count(),
+         "handles": 0, "ok": 0}
     if p is None:
         return v
     v["ok"] = 1
     try:
         v["rss_bytes"] = int(p.memory_info().rss)
     except Exception:
-        fails += 1
+        pass
     try:
         # 2026-12-05 C1：私有提交量才是「内存占了多少」的实数。Windows 会把空闲 pythonw 的
         # 工作集裁到几 MB，RSS 读数因此不可靠（照 35096：private 657MB / WS 8.5MB）。
         v["private_bytes"] = int(p.memory_info().private)
     except Exception:
-        fails += 1
+        pass
     try:
         v["threads"] = int(p.num_threads())
     except Exception:
-        fails += 1          # 保留 threading.active_count() 兜底（真值，不是 0 也不是 -1）
+        pass
     try:
         v["handles"] = int(p.num_handles())
     except Exception:
-        fails += 1
-    if fails:
-        _SAMPLE_ERR["n"] = int(_SAMPLE_ERR.get("n") or 0) + fails
-        _SAMPLE_ERR["last"] = "field_fail=%d" % fails
+        pass
     return v
 
 
@@ -299,11 +284,7 @@ _VISION_CACHE = {"t": -1e9, "pid": None, "v": None}
 def vision_state():
     """inproc = 视觉模型就在服务进程里；worker = 独立视觉进程（SPINE_VISION_WORKER_PID）。
 
-    2026-12-12 batch2 C2②：探不到就报 mode="unknown"、up=-1、rss=-1，不再默认 inproc。
-    旧实现把「不知道 worker 在哪」（env 缺失）和「psutil 不可用」都写成 inproc/up=0，
-    等于把「探不到」显示成「进程内档」，档位看板与内存曲线一起失真。
-    三种确定结论：worker 活着(up=1) / worker 明确不在了(NoSuchProcess → worker, up=0) /
-    inproc（模型在服务进程内）。其余一律 unknown。
+    worker 的存活与 RSS 每次最多查一次（0.5s TTL），当前没有 worker 时如实回 0/0。
     """
     try:
         pid_s = str(os.environ.get("SPINE_VISION_WORKER_PID") or "").strip()
@@ -313,25 +294,16 @@ def vision_state():
     with _PS_LOCK:
         if _VISION_CACHE["v"] is not None and _VISION_CACHE["pid"] == pid_s and (now - _VISION_CACHE["t"]) < PSUTIL_TTL_S:
             return dict(_VISION_CACHE["v"])
-        v = {"mode": "unknown", "up": -1, "rss_bytes": -1}
+        v = {"mode": "inproc", "up": 0, "rss_bytes": 0}
         if pid_s:
             try:
-                import psutil as _ps
+                import psutil
+                pid = int(pid_s)
+                p = psutil.Process(pid)
+                if p.is_running() and p.status() != "zombie":
+                    v = {"mode": "worker", "up": 1, "rss_bytes": int(p.memory_info().rss)}
             except Exception:
-                _ps = None
-            if _ps is None:                           # 有 pid 但没法验 → 仍是未知
-                v = {"mode": "unknown", "up": -1, "rss_bytes": -1}
-            else:
-                try:
-                    p = _ps.Process(int(pid_s))
-                    if p.is_running() and p.status() != "zombie":
-                        v = {"mode": "worker", "up": 1, "rss_bytes": int(p.memory_info().rss)}
-                    else:
-                        v = {"mode": "worker", "up": 0, "rss_bytes": 0}
-                except _ps.NoSuchProcess:             # 进程确实没了 = worker 档、worker 不在
-                    v = {"mode": "worker", "up": 0, "rss_bytes": 0}
-                except Exception:                     # 无权/参数坏 → 不知道，不是 inproc
-                    v = {"mode": "unknown", "up": -1, "rss_bytes": -1}
+                v = {"mode": "inproc", "up": 0, "rss_bytes": 0}
         _VISION_CACHE.update({"t": time.monotonic(), "pid": pid_s, "v": v})
         return dict(v)
 
@@ -371,22 +343,12 @@ def _hist_lines(L, name, help_text, buckets, counts, total_sum, count):
 STEP_SEGS = ("resolve", "gate", "foreground", "act", "observe", "cap",
              "hash", "effect", "text", "verify", "retry", "evidence", "persist", "other", "total")
 _STEP_JSONL = os.path.join(BASE, "运行", "时延", "steps.jsonl")
-_STEP_STATE = {"off": 0, "hists": {}, "lines": 0, "err": "", "path": _STEP_JSONL,
-               # 2026-12-12 batch2 C1：解析/读取失败各记一本只增的账（旧实现只在文本末尾留一行注释）。
-               "parse_error": 0, "read_error": 0}
+_STEP_STATE = {"off": 0, "hists": {}, "lines": 0, "err": "", "path": _STEP_JSONL}
 _STEP_LOCK = threading.Lock()
 
 
 def step_histograms():
-    """增量读 steps.jsonl → {seg: Histogram}。文件被轮转/截断时从头再来，不重复计。
-
-    2026-12-12 batch2 C1：改成**二进制**读。旧实现用文本模式 open() 却按
-    len(ln.encode("utf-8")) 累加偏移——文本层已把 \\r\\n 折成 \\n，每读一行少记 1 字节，
-    偏移永远落后「已读行数」个字节；第二轮 f.seek() 就落进行中间，JSONDecodeError 被
-    except: continue 吞掉（只在末尾留一行注释），第三轮从同一错位点重复读同一段尾巴，
-    15 段直方图静默少计/重计而 /metrics 照样 200。现在偏移一律取 f.tell() 的真实字节位置，
-    解析失败按条计数进 spine_steps_parse_error_total（counter，可告警）。
-    """
+    """增量读 steps.jsonl → {seg: Histogram}。文件被轮转/截断时从头再来，不重复计。"""
     with _STEP_LOCK:
         st = _STEP_STATE
         for seg in STEP_SEGS:
@@ -402,30 +364,18 @@ def step_histograms():
                 st["lines"] = 0
             if size == st["off"]:
                 return st["hists"]
-            with open(st["path"], "rb") as f:         # 字节流：偏移就是文件真实偏移
+            with open(st["path"], "r", encoding="utf-8", errors="replace") as f:
                 f.seek(st["off"])
-                while True:
-                    pos = f.tell()
-                    ln = f.readline()                 # 按 b"\n" 切，不折 \r\n
-                    if not ln:
+                for ln in f:
+                    if not ln.endswith("\n"):         # 半行留给下一轮
                         break
-                    if not ln.endswith(b"\n"):        # 半行（正在写）留给下一轮，不动偏移
-                        st["off"] = pos
-                        break
-                    st["off"] = f.tell()              # 读满一行后才推进，且是真实字节数
+                    st["off"] += len(ln.encode("utf-8"))
                     st["lines"] += 1
                     try:
-                        rec = json.loads(ln.decode("utf-8"))
+                        rec = json.loads(ln)
                     except Exception:
-                        st["parse_error"] = int(st.get("parse_error") or 0) + 1
-                        continue
-                    if not isinstance(rec, dict):
-                        st["parse_error"] = int(st.get("parse_error") or 0) + 1
                         continue
                     seg = rec.get("seg") or {}
-                    if not isinstance(seg, dict):
-                        st["parse_error"] = int(st.get("parse_error") or 0) + 1
-                        continue
                     for k, v in seg.items():
                         if k in st["hists"]:
                             try:
@@ -434,7 +384,6 @@ def step_histograms():
                                 pass
         except Exception as e:
             st["err"] = repr(e)[:200]
-            st["read_error"] = int(st.get("read_error") or 0) + 1
         return st["hists"]
 
 
@@ -453,64 +402,9 @@ def _step_lines(L):
         L.append('spine_step_duration_seconds_bucket{seg="%s",le="+Inf"} %d' % (seg, n))
         L.append('spine_step_duration_seconds_sum{seg="%s"} %.6f' % (seg, total))
         L.append('spine_step_duration_seconds_count{seg="%s"} %d' % (seg, n))
-    # 2026-12-12 batch2 C1：「读不懂/读不到」从注释升级成 counter——注释行在告警里看不见。
-    _st = _STEP_STATE
-    L.append("# HELP spine_steps_parse_error_total steps.jsonl 里 json 解析失败的累计行数"
-             "（只增；失败行被跳过、每条只计一次；>0 说明采样源写坏了或偏移错位）")
-    L.append("# TYPE spine_steps_parse_error_total counter")
-    L.append("spine_steps_parse_error_total %d" % int(_st.get("parse_error") or 0))
-    L.append("# HELP spine_steps_read_error_total 读 steps.jsonl 本身失败的累计次数"
-             "（只增；文件被删/被独占/IO 错，此时直方图停在旧值）")
-    L.append("# TYPE spine_steps_read_error_total counter")
-    L.append("spine_steps_read_error_total %d" % int(_st.get("read_error") or 0))
-    if _st.get("err"):
-        L.append("# step_metrics_error %s" % _st["err"])
+    if _STEP_STATE.get("err"):
+        L.append("# step_metrics_error %s" % _STEP_STATE["err"])
 
-
-
-_SENSE_ERR_STATE = {"n": 0, "last": ""}    # 感官指标渲染失败次数（只增）
-
-
-def _sense_lines(L):
-    """spine_sense_events_total{kind=...} + spine_sense_cache_bytes + spine_sense_metrics_up。
-
-    2026-12-12 batch2 C2③：旧实现里「感官模块没加载 / metrics_lines() 抛异常」只补一条
-    `# sense_metrics_error` 注释 + 六条 0 值序列，指标面上永远等于「没有事件」，告警抓不到
-    「读不到」。现在降级时照样输出 0 值占位（名与标签不变，看板不断线），但另出
-    spine_sense_metrics_up=0 与 spine_sense_metrics_error_total，注释只作细节。
-    """
-    up, why, txt = 0, "", None
-    if _SENSE is not None:
-        try:
-            txt = list(_SENSE.metrics_lines())
-            up = 1
-        except Exception as e:                     # pragma: no cover
-            why = "render 失败：%s" % repr(e)[:200]
-            _SENSE_ERR_STATE["n"] = int(_SENSE_ERR_STATE.get("n") or 0) + 1
-            _SENSE_ERR_STATE["last"] = why
-    else:
-        why = "感官模块未加载：%s" % _SENSE_ERR
-    if up:
-        L.extend(txt or [])
-    else:
-        L.append("# sense_metrics_error %s" % why)
-        L.append("# HELP spine_sense_events_total 感官总线累计事件数（按 kind：win/uia/screen/clip/file/error；"
-                 "与 运行/感官/ring.jsonl 的行数同源，只增）")
-        L.append("# TYPE spine_sense_events_total counter")
-        for _k in ("win", "uia", "screen", "clip", "file", "error"):
-            L.append('spine_sense_events_total{kind="%s"} 0' % _k)
-        L.append("# HELP spine_sense_cache_bytes 感官模块当前缓存字节数（事件历史＋当前快照的序列化字节估算；"
-                 "上限由 SPINE_SENSE_RING_MAX 与各源节点封顶共同决定）")
-        L.append("# TYPE spine_sense_cache_bytes gauge")
-        L.append("spine_sense_cache_bytes 0")
-    L.append("# HELP spine_sense_metrics_up 感官指标是否可用（1=metrics_lines 读成功；0=模块没加载或渲染失败，"
-             "此时上面序列是 0 值占位，**不代表「没有事件」**）")
-    L.append("# TYPE spine_sense_metrics_up gauge")
-    L.append("spine_sense_metrics_up %d" % up)
-    L.append("# HELP spine_sense_metrics_error_total 感官指标渲染失败的累计次数（只增；模块整体未加载不计入，"
-             "那种情况看 spine_sense_metrics_up=0 与 sense_metrics_error 注释）")
-    L.append("# TYPE spine_sense_metrics_error_total counter")
-    L.append("spine_sense_metrics_error_total %d" % int(_SENSE_ERR_STATE.get("n") or 0))
 
 
 def render(core, version="", pid=0, vision=None, spine=None, lease=None):
@@ -557,15 +451,9 @@ def render(core, version="", pid=0, vision=None, spine=None, lease=None):
     L.append("# TYPE spine_core_handles gauge")
     L.append("spine_core_handles %d" % int(ps.get("handles") or 0))
 
-    L.append("# HELP spine_core_psutil_ok psutil 是否可用（1=可用；0=不可用，此时 rss/private/handles 记 -1=未知）")
+    L.append("# HELP spine_core_psutil_ok psutil 是否可用（1=可用；0=缺失，rss/handles 记 0）")
     L.append("# TYPE spine_core_psutil_ok gauge")
     L.append("spine_core_psutil_ok %d" % int(ps.get("ok") or 0))
-
-    # 2026-12-12 batch2 C2①：「字段采到了但采失败」也要有账——-1 只是当下值，累计失败看这里。
-    L.append("# HELP spine_core_sample_error_total 本进程资源采样里失败的字段人次（只增；"
-             "对应字段那一刻报 -1；psutil 半坏时 >0 而 ok 仍为 1）")
-    L.append("# TYPE spine_core_sample_error_total counter")
-    L.append("spine_core_sample_error_total %d" % int(_SAMPLE_ERR.get("n") or 0))
 
     L.append("# HELP spine_uptime_seconds 服务自本次启动以来的秒数（与 /health.uptime_s 同源）")
     L.append("# TYPE spine_uptime_seconds gauge")
@@ -630,16 +518,10 @@ def render(core, version="", pid=0, vision=None, spine=None, lease=None):
     for v in order:
         L.append('spine_verb_failures_total{verb="%s"} %d' % (_esc(v), int(fails.get(v, 0))))
 
-    L.append("# HELP spine_vision_mode 视觉栈形态：inproc=模型在服务进程内（回滚档），worker=独立视觉进程，unknown=探不到（缺 SPINE_VISION_WORKER_PID 或无法验证）")
+    L.append("# HELP spine_vision_mode 视觉栈形态：inproc=模型在服务进程内（回滚档），worker=独立视觉进程")
     L.append("# TYPE spine_vision_mode gauge")
     L.append('spine_vision_mode{mode="inproc"} %d' % (1 if vs.get("mode") == "inproc" else 0))
     L.append('spine_vision_mode{mode="worker"} %d' % (1 if vs.get("mode") == "worker" else 0))
-    # 2026-12-12 batch2 C2②：第三条标签把「不知道」单独表达出来，不再借 inproc 冒充。
-    L.append('spine_vision_mode{mode="unknown"} %d' % (0 if vs.get("mode") in ("inproc", "worker") else 1))
-
-    L.append("# HELP spine_vision_probe_ok 视觉栈探测是否拿到确定结论（1=mode 已确定；0=探不到，此时 mode=unknown、worker_up/rss 报 -1）")
-    L.append("# TYPE spine_vision_probe_ok gauge")
-    L.append("spine_vision_probe_ok %d" % (1 if vs.get("mode") in ("inproc", "worker") else 0))
 
     L.append("# HELP spine_vision_worker_up 独立视觉 worker 是否存活（1/0；当前无 worker 时为 0）")
     L.append("# TYPE spine_vision_worker_up gauge")
@@ -707,8 +589,22 @@ def render(core, version="", pid=0, vision=None, spine=None, lease=None):
     _step_lines(L)
 
     # 2026-12-08（节点 e4bdc0d8）：感官总线两条（事件计数 / 缓存字节），状态在 感官.py。
-    # 2026-12-12 batch2 C2③：降级不再是「注释」，见 _sense_lines()。
-    _sense_lines(L)
+    if _SENSE is not None:
+        try:
+            L.extend(_SENSE.metrics_lines())
+        except Exception as e:                     # pragma: no cover
+            L.append("# sense_metrics_error render 失败：%s" % repr(e)[:200])
+    else:
+        L.append("# sense_metrics_error 感官模块未加载：%s" % _SENSE_ERR)
+        L.append("# HELP spine_sense_events_total 感官总线累计事件数（按 kind：win/uia/screen/clip/file/error；"
+                 "与 运行/感官/ring.jsonl 的行数同源，只增）")
+        L.append("# TYPE spine_sense_events_total counter")
+        for _k in ("win", "uia", "screen", "clip", "file", "error"):
+            L.append('spine_sense_events_total{kind="%s"} 0' % _k)
+        L.append("# HELP spine_sense_cache_bytes 感官模块当前缓存字节数（事件历史＋当前快照的序列化字节估算；"
+                 "上限由 SPINE_SENSE_RING_MAX 与各源节点封顶共同决定）")
+        L.append("# TYPE spine_sense_cache_bytes gauge")
+        L.append("spine_sense_cache_bytes 0")
 
     # 2026-12-09（节点 1b13efe7）：会话租约两条。真值在 运行/租约.json，反射服务读好后经 lease= 传进来；
     # 不传（或读失败）就报 -1 + 注释说明，不拿 0 冒充「当前没人占窗」。

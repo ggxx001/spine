@@ -218,16 +218,23 @@ def t_quantile(m):
 
 # ---------------- ② 动词标签 ----------------
 def _src_verbs():
-    """源清单的唯一来源：动词来源.verbs_quick()（ast 读 _VERB_TABLE，不看 _VERBS_QUICK 写法）。
-
-    以前按文本找第一个 "_VERBS_QUICK" 再括起方括号内容——脊髓统 把赋值改成推导式后，那次 find
-    命中的是第 558 行的注释，于是解析出 1 项、② 误报「缺 44 个」
-    （issue core-verb-literal-extract-broken）。抠文本这件事归 动词来源.py，本文件不再自己抠。
-    """
-    if HERE not in sys.path:
-        sys.path.insert(0, HERE)
-    import 动词来源 as VS
-    return list(VS.verbs_quick(VERB_SRC))
+    with open(VERB_SRC, "r", encoding="utf-8", errors="replace") as f:
+        src = f.read()
+    i = src.find("_VERBS_QUICK")
+    if i < 0:
+        raise RuntimeError("脊髓统.py 找不到 _VERBS_QUICK")
+    j = src.find("[", i)
+    depth, k = 0, j
+    while k < len(src):
+        if src[k] == "[":
+            depth += 1
+        elif src[k] == "]":
+            depth -= 1
+            if depth == 0:
+                break
+        k += 1
+    block = src[j:k + 1]
+    return re.findall(r'"([a-z0-9_]+)"', block)
 
 
 def t_labels(m, live_fams):

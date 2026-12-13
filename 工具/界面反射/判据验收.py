@@ -41,8 +41,10 @@
     - 未验证：证据不足（没有独立期望、没有 nonce、没有侧车、判据读不到、调用方没声明）。
              **不许把「未验证」写成绿**（那是假绿），**也不许把证据不足打成红**（那会把
              正常动作报成失败）。未验证时 ok 保持动作层结果，回执里写明缺哪条证据。
-    关卡() 的字段：pass（无红且无未验证＝全绿）、gate_pass（无红＝可以放行）、
+    关卡() 的字段：pass（不把 ok 判红：绿与未验证都是 True，红才是 False）、
+    gate_pass（能不能放行：只有绿是 True，未验证与红都不放行）、
     级别（绿/未验证/红）、未验证（缺证据的 check 名列表）。
+    2026-12-13（复审 m1）：此前两键被固化成同值，「没查到底」被同时写成可以放行。
 """
 import os
 import time
@@ -1278,10 +1280,36 @@ _可未验证 = ("身份", "命中项名字", "事后验证", "dry", "验收覆�
             "外部信源（")
 
 
+def _出口(out, 级别, why=None, 放行=None, 保持ok=False):
+    """关卡的唯一出口构造器（2026-12-13 fix，问题 sense-judge-gate-error-branch-green）。
+
+    pass / gate_pass / 级别 / 拒因 四键只在这里写。此前 7 个出口各拼一份，
+    异常出口漏写 gate_pass 与 级别，于是同一份回执能同时是
+    「check 绿=False」「pass=False」「gate_pass=True」「级别=绿」——按 gate_pass/级别
+    放行的消费者会放行一次自身出错的验收。
+
+    放行=None 时按级别推：绿 → 放行，其余一律不放行（fail-closed）。
+
+    pass 与 gate_pass 是两件事（2026-12-13 复审 m1 修正）：
+      - pass     = 「别把 ok 判红」。红才是 False；未验证时动作已经发生、结果该保持，
+                   所以传 保持ok=True 让 pass=True。
+      - gate_pass= 「能不能放行」。只有绿才是 True。
+    此前两键同值，等于把「没查到底」同时写成「可以放行」（末级消费者的 gate_pass
+    就没法区分未验证与全绿）。
+    """
+    if 放行 is None:
+        放行 = (级别 == "绿")
+    out["pass"] = bool(放行 or 保持ok)
+    out["gate_pass"] = bool(放行)
+    out["级别"] = 级别
+    out["拒因"] = why
+    return out
+
+
 def 关卡(动词, 回执, **上下文):
     """生产验收：证据不足时把 ok 判红。方向只有 true → false。
 
-    返回 {"pass": 是否放行, "gate_pass": 同上（别名）, "级别": 绿/未验证/红,
+    返回 {"pass": 别把 ok 判红（绿/未验证 True，红 False）, "gate_pass": 能不能放行（只有绿 True）, "级别": 绿/未验证/红,
           "拒因": None|字符串, "未验证": [缺证据的 check 名], "checks": [...], "verb": 动词}
     收到的每个 check 都是 严格_* 的判决；checks 空或必需项没产出 → 一律拒（fail-closed）。
 
@@ -1298,7 +1326,7 @@ def 关卡(动词, 回执, **上下文):
            "拒因": None, "未验证": [], "checks": []}
     if d.get("dry"):
         out["checks"] = [_条("dry（无动作）", True, "--dry 只判前置，不产生动作，不在这里判红")]
-        return out
+        return _出口(out, "绿")
     fn = _验收表.get(动词)
     if fn is None:
         # 2026-12-05 fix-6（节点 4182 m1）：未知动词原来写 _条(..., True) —— 没有判据的动词
@@ -1307,14 +1335,12 @@ def 关卡(动词, 回执, **上下文):
                 "动词 %r 没有生产验收判据：unknown_verb 只能算未验证，不放行成绿；"
                 "要让它判绿，先给它写判据并登记到 _验收表" % (动词,))
         out["checks"] = [_c]
-        out["级别"] = "未验证"
         # fix-7（复审 m3，裁定 5）：未知动词以前 pass/gate_pass 仍是 True——没有判据的动词
         # 反而放行。现在 pass/gate_pass 都写 False（fail-closed），级别留「未验证」说明它不是判红。
-        out["pass"] = False
-        out["gate_pass"] = False
         out["未验证"] = [str(_c.get("判据"))]
-        out["拒因"] = "未验证（没有判据，不放行）：%s（%s）" % (_c.get("判据"), _c.get("why"))
-        return out
+        return _出口(out, "未验证",
+                    "未验证（没有判据，不放行）：%s（%s）" % (_c.get("判据"), _c.get("why")),
+                    放行=False)
     if not d.get("ok"):
         # 回执本来就红：关卡只负责「别把不够的证据放成绿」，不负责把红翻绿。
         # 2026-12-05 fix-5（复审 C2）：已经红了就不许再把「级别」写成绿——执行器已经
@@ -1322,18 +1348,15 @@ def 关卡(动词, 回执, **上下文):
         out["checks"] = [_条("回执已红", False,
                             "回执 ok=false（执行器已经判红），关卡不重判、也不把它写成绿")]
         out["already_red"] = True
-        out["pass"] = False
-        out["gate_pass"] = False
-        out["级别"] = "红"
-        out["拒因"] = "回执已红（执行器已红，关卡未比对）"
-        return out
+        return _出口(out, "红", "回执已红（执行器已红，关卡未比对）", 放行=False)
     try:
         checks = fn(d, **上下文) or []
     except Exception as e:
+        # 2026-12-13 fix（问题 sense-judge-gate-error-branch-green）：这个出口原来只改
+        # checks/pass/拒因，漏了 gate_pass 与 级别 → 判据自己炸了却报「可以放行、级别绿」。
+        # 现在与「证据不足」出口同口径：不放行 + 红级别（证据没拿到，绝不落绿）。
         out["checks"] = [_条("关卡自身出错", False, "%s: %s" % (type(e).__name__, str(e)[:160]))]
-        out["pass"] = False
-        out["拒因"] = "验收判据执行出错（证据不足以放行）：%s" % str(e)[:120]
-        return out
+        return _出口(out, "红", "验收判据执行出错（证据不足以放行）：%s" % str(e)[:120], 放行=False)
     checks = [c for c in checks if isinstance(c, dict)]
     # fail-closed ①：一条 check 都没有 = 这个动词没被验收覆盖到，不许当绿放过
     if not checks:
@@ -1378,21 +1401,15 @@ def 关卡(动词, 回执, **上下文):
     未禁 = [c for c in 未
            if not any(str(c.get("判据") or "").startswith(p) for p in _可未验证)]
     if bad or 未禁:
-        out["pass"] = False
-        out["gate_pass"] = False
-        out["级别"] = "红"
         _红 = bad + 未禁
-        out["拒因"] = "；".join("%s（%s）" % (c.get("判据"), c.get("why")) for c in _红[:3])
+        return _出口(out, "红",
+                    "；".join("%s（%s）" % (c.get("判据"), c.get("why")) for c in _红[:3]),
+                    放行=False)
     elif 未:
         # 证据不足：不判红（正常动作不许被打红），也不许写成绿——级别=未验证，写清缺什么。
-        out["pass"] = True
-        out["gate_pass"] = True
-        out["级别"] = "未验证"
-        out["拒因"] = "未验证（证据不足，动作结果保持，不判红）：" + "；".join(
-            "%s（%s）" % (c.get("判据"), c.get("why")) for c in 未[:3])
+        return _出口(out, "未验证",
+                    "未验证（证据不足，动作结果保持，不判红也不放行）：" + "；".join(
+                        "%s（%s）" % (c.get("判据"), c.get("why")) for c in 未[:3]),
+                    放行=False, 保持ok=True)
     else:
-        out["pass"] = True
-        out["gate_pass"] = True
-        out["级别"] = "绿"
-        out["拒因"] = None
-    return out
+        return _出口(out, "绿")

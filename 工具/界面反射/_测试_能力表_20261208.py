@@ -284,16 +284,13 @@ def has_key_lit(text, key):
 
 
 def verbs_quick():
-    """quick 动词清单的唯一来源：动词来源.verbs_quick()（ast 读 _VERB_TABLE，不 import 脊髓统）。
-
-    以前在这里遍历 spine() 的 AST 取 `_VERBS_QUICK = [...]` 的 .elts——2026-12-11 脊髓统
-    把那条赋值改成推导式后，ListComp 没有 .elts，整条测试 AttributeError 崩掉
-    （issue core-verb-literal-extract-broken）。清单形态归 动词来源.py 管，本文件不再自己抠。
-    """
-    if HERE not in sys.path:
-        sys.path.insert(0, HERE)
-    import 动词来源 as VS
-    return list(VS.verbs_quick(SPINE))
+    """从 脊髓统.py 源码取 _VERBS_QUICK（不 import，避免副作用）。"""
+    for n in spine()["tree"].body:
+        if isinstance(n, ast.Assign):
+            for tg in n.targets:
+                if isinstance(tg, ast.Name) and tg.id == "_VERBS_QUICK":
+                    return [str(x.value) for x in n.value.elts]
+    return []
 
 
 def load_cap():
