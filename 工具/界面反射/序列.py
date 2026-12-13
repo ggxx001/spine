@@ -18,6 +18,7 @@ import 子进程尾 as _尾  # 债 flow-subprocess-json-tail-parse-dup：stdout 
 from PIL import ImageGrab
 import 抓屏  # 2026-12-13（sense-screenshot-three-impls）：抓屏唯一实现（叶子模块）
 import 锁回执 as _锁  # 2026-12-13（core-lock-blocked-receipt-clones）：锁被占/闸门拒回执的唯一构造器
+import 落盘 as _落盘  # 2026-12-14 债 flow-sequence-scattered-append-logs：追加统一走这里
 
 # —— Win32 结构体：唯一一份（债 flow-ctypes-struct-inline-redef，2026-12-14）——
 # 以前 _fg_focus 与 _caret_point 各在函数体里写一遍逐字相同的 _GTI（12 字段），
@@ -541,20 +542,20 @@ def daemon_status():
 
 
 def _step_timing_log(i, name, prof, ms):
-    """把这一步的 12 段写进 运行/时延/steps.jsonl（/metrics 的直方图与时延分解都读它）。"""
+    """把这一步的 12 段写进 运行/时延/steps.jsonl（/metrics 的直方图与时延分解都读它）。
+
+    2026-12-14（债 flow-sequence-scattered-append-logs）：原来自己 `os.replace` 轮转、裸
+    `open("a")` 追加——并发跑 4 个任务时两行会交错，轮转也不是原子的。现在走
+    `落盘.append_jsonl`（跨进程取 `steps.jsonl.lock`、写这一行前才轮转、抢不到锁就跳过这一行）。
+    `fsync=False`：这是流水（丢了尾巴不影响判据），与窗口事件.py 同一档；多带一个 `seq`
+    字段，正好给「读增量」当游标。
+    """
     try:
-        d = os.path.dirname(_STEP_JSONL)
-        os.makedirs(d, exist_ok=True)
-        try:
-            if os.path.getsize(_STEP_JSONL) > 8 * 1024 * 1024:
-                os.replace(_STEP_JSONL, _STEP_JSONL + ".1")
-        except OSError:
-            pass
         rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S+08:00"), "task": _CUR_TASK.get("id") or "",
                "step": int(i), "kind": str(name), "ms": int(ms or 0),
                "src": _DAEMON["last_src"], "seg": dict(prof or {})}
-        with open(_STEP_JSONL, "a", encoding="utf-8") as f:
-            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        _落盘.append_jsonl(_STEP_JSONL, rec, fsync=False, rotate_bytes=8 * 1024 * 1024,
+                           keep=1, lock=True, lock_giveup="skip")
     except Exception:
         pass
 
@@ -912,8 +913,8 @@ def record_experiment(kind, name, task, results, failed, ok_n, steps_n):
                "ms": sum(r.get("ms", 0) for r in results),
                "extra": {"steps": steps_n, "ok_steps": ok_n, "failed_step": failed}}
         p = os.path.join(BASE, "训练", "ui-detect", "实验数据.jsonl")
-        with open(p, "a", encoding="utf-8") as f:
-            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        # 2026-12-14（债 flow-sequence-scattered-append-logs）：裸 open("a") 改走 落盘（带锁）。
+        _落盘.append_jsonl(p, rec, fsync=False, lock=True, lock_giveup="skip")
     except Exception:
         pass
 
@@ -1372,9 +1373,29 @@ def wait_gate(timeout=None, step=0, st=None, kind=None):
     finally:
         _prof_add("gate", (time.time() - t0) * 1000.0)
 
+ACTION_PS1 = os.path.join(HERE, "动作.ps1")   # 动作脚本唯一路径：三处拼命令行都引它
+TIMEOUT_ACT_SHORT = 25.0       # 短命 pwsh 跑一次动作的上限（原 _act_short 的默认值）
+TIMEOUT_PROBE = 60.0           # careful 复探的上限（原来**不给** timeout，pwsh 挂住就一直等）
+TIMEOUT_STEP_SCRIPT = 300.0    # 自定义脚本步的上限（原 run 步写死的 300）
+
+
+def _pwsh_file(script, args=(), sta=True, bypass=False):
+    """pwsh 命令行的唯一拼法：`pwsh -NoProfile [-STA] [-ExecutionPolicy Bypass] -File <script> <args>`。
+
+    2026-12-14（债 flow-pwsh-launch-five-paths）：原来三处各拼一遍，只有「自定义脚本步」那一处带
+    `-ExecutionPolicy Bypass`——同一个动作脚本在受限策略的机器上，两处能跑、一处被拦。
+    """
+    cmd = [PWSH, "-NoProfile"]
+    if sta:
+        cmd.append("-STA")
+    if bypass:
+        cmd += ["-ExecutionPolicy", "Bypass"]
+    return cmd + ["-File", script] + [str(x) for x in args]
+
+
 def _act_short(args, timeout):
     """短命 pwsh 的老路子（原 act 的实现，口径一字未改）：常驻通道接不上时用它兜底。"""
-    _cmd = [PWSH, "-NoProfile", "-STA", "-File", os.path.join(HERE, "动作.ps1")] + list(args)
+    _cmd = _pwsh_file(ACTION_PS1, args)
     try:
         out = _run(_cmd, timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -1389,9 +1410,11 @@ def _dump_act_fail(rc, args, blob):
     """2026-12-07（fix3 诊断）：失败时把**完整**输出留一份在系统临时目录，
     回执里的 200 字尾巴只剩 caret 行，看不到报错头。只在失败时写，不参与判据。"""
     try:
-        with open(os.path.join(_tempfile.gettempdir(), "序列-act-fail.log"), "a", encoding="utf-8") as _f:
-            _f.write("\n==== %s rc=%s args=%r\n%s\n" % (
-                time.strftime("%H:%M:%S"), rc, list(args), blob))
+        # 2026-12-14（债 flow-sequence-scattered-append-logs）：裸 open("a") 改走 落盘.append_line
+        # （O_APPEND 单次写，行不被别的 runner 从中间切开）。
+        _落盘.append_line(os.path.join(_tempfile.gettempdir(), "序列-act-fail.log"),
+                          "\n==== %s rc=%s args=%r\n%s" % (
+                              time.strftime("%H:%M:%S"), rc, list(args), blob))
     except Exception:
         pass
 
@@ -1871,7 +1894,7 @@ def _step_settle(i, name, st, before, pre_img, pt, t_ms, ok, msg, careful, pf, r
         msg = "expect_effect=%s 实际 %s(%s px)" % (_want_eff, _eff, _eff_px)
     if careful and good and name not in ("wait", "stable"):
         # 慢路多一拍：动作后再过一次闸，确认没有误触她正在用的窗口
-        _run(["pwsh", "-NoProfile", "-STA", "-File", os.path.join(HERE, "动作.ps1"), "-Action", "probe"])
+        _run(_pwsh_file(ACTION_PS1, ["-Action", "probe"]), timeout=TIMEOUT_PROBE)
     _why_out = "" if good else msg[:120]
     _note_out = msg[:80]
     if good is None:      # 抓图没成：回执要说「没看到」，不是「没变化」
@@ -2080,7 +2103,7 @@ def _run_once(steps, base=0, tr=None, _compile_off=False, hooks=None):
             spec = st["run"]
             script = os.path.join(HERE, spec.get("script", ""))
             args = spec.get("args", [])
-            out = _run(["pwsh", "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", script] + args, timeout=300)
+            out = _run(_pwsh_file(script, args, bypass=True), timeout=TIMEOUT_STEP_SCRIPT)
             blob = (out.stdout or "") + (out.stderr or "")
             expect = spec.get("expect")
             ok = run_step_ok(out.returncode, blob, expect)
