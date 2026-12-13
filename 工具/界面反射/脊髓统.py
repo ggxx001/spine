@@ -2874,6 +2874,45 @@ def _yield_gate():
 #   写：_set_gate_override()（guard_common 的置前分支、type --handle 分支各一处）；
 #   读：_receipt_wrap()（所有动词的唯一出口，读完就 pop，服务进程里不串到下一条回执）。
 # 以前这个全局只有 3254 一处写、全文件零读取——覆盖只落一行日志，回执里一个字都没有。
+# ============================================================ 跨动词模块级状态登记
+# 2026-12-14（core-globals-cross-verb-state）：这里登记「一个动词写、另一个动词读」的模块级变量。
+# 写入一律经 _setg()（唯一写入口，名字必须在表里），读还是裸名——这样改动只碰写侧。
+# 表里每条写清：谁写、谁读、什么时候清。不登记的名字 _setg 会拒（防又长出一个隐形全局）。
+_XGLOBALS = {
+    "_GATE_OVERRIDE": {"w": "gate/overtake", "r": "闸门判定", "clear": "下次 gate 覆盖或进程退出",
+                       "why": "让位闸的临时覆盖（--allow-now 一类），跨回执传递"},
+    "_HANDLE": {"w": "find/click 定位成功后", "r": "后续 click/type/key 复用句柄",
+                "clear": "失效或重新 find 时置 None", "why": "省一次 UIA 重查；句柄失效要能置空"},
+    "_HANDLE_REFIND": {"w": "定位重查路径", "r": "回执 handle_refind 字段", "clear": "同 _HANDLE",
+                       "why": "记录这次句柄是重查来的，不是新解析"},
+    "_HANDLE_REFIND_FROM": {"w": "定位重查路径", "r": "回执", "clear": "同 _HANDLE",
+                            "why": "重查时原来的句柄（诊断用）"},
+    "_HANDLE_T0": {"w": "定位成功", "r": "句柄年龄计算", "clear": "同 _HANDLE",
+                   "why": "句柄缓存多久了，判是否过期"},
+    "_RES_CLICK": {"w": "click/act 解析后", "r": "d6 回执的 resolved 字段", "clear": "下一次解析覆盖",
+                   "why": "本次点击解析到的元素（web 与 win32 两路都写这一格）"},
+    "_RES_SAME": {"w": "click 复核", "r": "回执", "clear": "下一次点击",
+                  "why": "点完复核是否同一元素"},
+    "_REL_SRC": {"w": "坐标换算", "r": "坐标来源诊断", "clear": "下一次换算",
+                 "why": "这次坐标是怎么算出来的（client_to_screen 等）"},
+    "_REL_FRAC": {"w": "坐标换算", "r": "相对坐标回执", "clear": "下一次换算",
+                  "why": "相对位置分数 + client 尺寸 + hwnd"},
+    "_CUR_WIN_CLASS": {"w": "窗口定位", "r": "窗口类名判据", "clear": "下一次定位",
+                       "why": "当前窗口类名（UIA 跳过类判定要读）"},
+}
+
+
+def _setg(name, val):
+    """跨动词模块级状态的**唯一**写入口。名字必须已在 _XGLOBALS 登记，否则 raise。
+
+    读侧仍是裸名（`_RES_CLICK` 等）——只收写侧，是为了不把 9000 行里的读取点都改一遍；
+    真正的约束是「谁写的、谁读的、什么时候清」写进了 _XGLOBALS，静态可查。
+    """
+    if name not in _XGLOBALS:
+        raise KeyError("未登记跨动词全局：%s（先在 _XGLOBALS 写清谁写谁读何时清）" % name)
+    globals()[name] = val
+
+
 _GATE_OVERRIDE = None
 
 
@@ -2892,7 +2931,7 @@ def _set_gate_override(reason, why):
     """记一次 --allow-now 覆盖：{reason 原文, 闸门回执里的空闲秒, 闸门回执原文 why}。
     返回同一个 dict；回执由 _receipt_wrap 统一落成 gate_override。"""
     _obj = {"reason": str(reason or ""), "idle_s": _gate_idle_sec(why), "gate": str(why or "")}
-    globals()["_GATE_OVERRIDE"] = _obj
+    _setg("_GATE_OVERRIDE", _obj)
     return _obj
 
 
@@ -5049,10 +5088,10 @@ def _handle_apply(cmd):
     # 档位判断），两种写法改前改后都判 True。
     _refind = (has("--refind")
                or str(arg("--refind", "") or "").strip().lower() in ("1", "true", "yes", "on"))
-    globals()["_HANDLE"] = None
-    globals()["_HANDLE_REFIND"] = False
-    globals()["_HANDLE_REFIND_FROM"] = None
-    globals()["_HANDLE_T0"] = time.time()
+    _setg("_HANDLE", None)
+    _setg("_HANDLE_REFIND", False)
+    _setg("_HANDLE_REFIND_FROM", None)
+    _setg("_HANDLE_T0", time.time())
     rec, err = _h_read(_tok)
     if err is None and _cfg.get("point"):
         err = _h_stale_check(rec)
@@ -5065,8 +5104,8 @@ def _handle_apply(cmd):
             _new, _why = _try_refind(_raw)
             if _new:
                 rec, err = _new, None
-                globals()["_HANDLE_REFIND"] = True
-                globals()["_HANDLE_REFIND_FROM"] = _orig
+                _setg("_HANDLE_REFIND", True)
+                _setg("_HANDLE_REFIND_FROM", _orig)
             else:
                 err["refind"] = "failed"
                 err["refind_why"] = _why
@@ -5104,7 +5143,7 @@ def _handle_apply(cmd):
             return 2, json.dumps({"ok": False, "reason": "handle_no_center",
                                   "why": "句柄里没有 center，无法执行 %s（需要落点坐标）" % cmd}, ensure_ascii=False)
         sys.argv += ["--x", str(int(_hc[0])), "--y", str(int(_hc[1]))]
-    globals()["_HANDLE"] = rec
+    _setg("_HANDLE", rec)
     _res = {"name": rec.get("name"), "by": rec.get("by") or "handle",
             "source": rec.get("by") or "handle", "tier": rec.get("tier") or "H1",
             "rect": rec.get("rect"), "center": rec.get("center"),
@@ -5112,7 +5151,7 @@ def _handle_apply(cmd):
     if globals().get("_HANDLE_REFIND"):
         _res["rehandle"] = "refind"
         _res["rehandle_from"] = globals().get("_HANDLE_REFIND_FROM")
-    globals()["_RES_CLICK"] = _res
+    _setg("_RES_CLICK", _res)
     return None
 
 
@@ -5243,7 +5282,7 @@ def guard_common(cx, cy, want_win, rel=False, allow_covering=False, verb="click"
         if not _absr:
             return _ret(2, {"ok": False, "why": "--rel 换算失败（目标窗口 hwnd=%s 可能已销毁），已拒绝、未移动鼠标" % _hrel}, "rel_to_window")
         cx, cy = int(_absr[0]), int(_absr[1])
-        globals()["_REL_SRC"] = "坐标.client_to_screen"
+        _setg("_REL_SRC", "坐标.client_to_screen")
     cx, cy = int(cx), int(cy)
     # 弹窗优先级进前置：落点被挡住就先说挡住（比「坐标不在窗口上」更接近真相）
     dismissed = None
@@ -5304,7 +5343,7 @@ def guard_common(cx, cy, want_win, rel=False, allow_covering=False, verb="click"
     # 关掉后退回每次 UIA 复查（判定集合逐字不变，只多变慢）。
     _hnd = globals().get("_HANDLE") or {}
     _hfast = bool(_hnd.get("ctl")) and (os.environ.get("SPINE_HANDLE_FAST", "1") != "0")
-    globals()["_CUR_WIN_CLASS"] = _wcls
+    _setg("_CUR_WIN_CLASS", _wcls)
     _ct0 = time.time()
     if _hfast:
         _before0 = _hnd.get("ctl")
@@ -12416,7 +12455,7 @@ def _main_impl():
                         _eg = _TRg.elem_note(_wg, _nm_c, _relg)
                     except Exception as _egx:
                         _eg = {"ok": False, "why": "元素指纹不可用：%s" % _egx}
-                globals()["_RES_SAME"] = _eg
+                _setg("_RES_SAME", _eg)
                 if _eg.get("same") is False and not has("--force"):
                     return 2, json.dumps({"ok": False, "reason": "element_moved",
                                           "what": "这个名字上次在 %.3f,%.3f 附近，这次在 %.3f,%.3f——像换了控件"
@@ -12583,10 +12622,10 @@ def _main_impl():
                     if _d3["effect"] == "none":
                         _d3["effect_hint"] = ("按名字点（CDP）：前后画面、窗口整幅、状态都没变。可能①本来就处于"
                                               "这个状态，②目标不响应。浮层拦截会在 resolve 阶段先报 occluded。")
-                globals()["_RES_CLICK"] = {"name": _nm_c, "by": "web", "source": "web", "tier": "L1w",
+                _setg("_RES_CLICK", {"name": _nm_c, "by": "web", "source": "web", "tier": "L1w",
                                            "rect": _d3.get("rect"), "center": _d3.get("center"),
                                            "dry": _d3.get("dry"), "click_via": _d3.get("click_via"),
-                                           "ms": _d3.get("ms")}
+                                           "ms": _d3.get("ms")})
                 return _rc3, json.dumps(_d3, ensure_ascii=False)
             _ctr_c = _d_r.get("center") or []
             if len(_ctr_c) < 2:
@@ -12616,11 +12655,11 @@ def _main_impl():
                                       "rect": _d_r.get("rect"), "center": _ctr_c,
                                       "visible": _d_r.get("visible")}, ensure_ascii=False)
             sys.argv += ["--x", str(int(_ctr_c[0])), "--y", str(int(_ctr_c[1]))]
-            globals()["_RES_CLICK"] = {"name": _nm_c, "by": _d_r.get("by") or _by_c,
+            _setg("_RES_CLICK", {"name": _nm_c, "by": _d_r.get("by") or _by_c,
                                        "source": _d_r.get("source"), "tier": _d_r.get("tier"),
                                        "rect": _d_r.get("rect"), "center": _ctr_c,
                                        "glyph_trusted": _d_r.get("glyph_trusted"),
-                                       "ms": _d_r.get("ms")}
+                                       "ms": _d_r.get("ms")})
     # 2026-11-26（剪辑师报）：文档写「--rel 相对窗口」，他照字面写 `click --window X --rel 0.5 0.5`，
     # 实现里 --rel 只是个开关（坐标还得另给 --x/--y），报错却说「缺坐标 --x」，两处对不上。
     # 现在两种写法都收：① --x 180 --y 90 --rel（老写法，像素）② --rel 0.5 0.5（新写法，比例，0..1）。
@@ -12676,8 +12715,8 @@ def _main_impl():
             sys.argv = _news
             sys.argv += ["--x", str(_absx), "--y", str(_absy)]
             _VP.重置()          # argv 换了，解析缓存必须当场失效（否则后面 arg() 还读旧值）
-            globals()["_REL_FRAC"] = {"frac": _rv, "client": [_cw, _ch], "hwnd": int(_rhw),
-                                      "abs": [_absx, _absy], "window": _rwin}
+            _setg("_REL_FRAC", {"frac": _rv, "client": [_cw, _ch], "hwnd": int(_rhw),
+                                      "abs": [_absx, _absy], "window": _rwin})
     if cmd in ("hover", "rclick", "dbl", "click"):
         for k in ("--x", "--y"):
             v = str(arg(k, "")).strip()
@@ -12819,7 +12858,7 @@ def _main_impl():
                 if _gc.get(_k) is not None:
                     _d6[_k] = _gc[_k]
             if globals().get("_RES_CLICK"):
-                _d6["resolved"] = globals()["_RES_CLICK"]
+                _d6["resolved"] = _RES_CLICK
             _d6["channel"] = "cdp" if ((globals().get("_RES_CLICK") or {}).get("by") == "web") else "win32"
             _attach_handle(_d6)
             return 0, json.dumps(_d6, ensure_ascii=False)
@@ -13383,7 +13422,7 @@ def _main_impl():
         except Exception as _es:
             d6["sample"] = {"err": str(_es)[:80]}
         if globals().get("_RES_CLICK"):
-            d6["resolved"] = globals()["_RES_CLICK"]
+            d6["resolved"] = _RES_CLICK
         _attach_handle(d6)
         # 2026-12-05 fix-4（复审 minor 4）：click 以前不看 ok 直接把动作层 rc 返回，
         # type/menu 却在 ok=false 时返回 9——同一份 ok=false 在 CLI 层语义不一致。
