@@ -930,14 +930,30 @@ def _schedule_restart(wait_s, reason, force=False):
     return True
 
 
+def _downgrade_or_pend(reason):
+    """降档；被推迟（加载中/在飞）就记一笔 `_pending_downgrade`，ready 后由 _budget_watch 补做。
+
+    债 sense-pending-downgrade-dupe（2026-12-14）：这段「ok = _downgrade_to_cpu(...)；
+    if not ok and dev != cpu: _STATE["_pending_downgrade"] = reason」原来在 _budget_apply 与
+    _drain_fire 各写一遍，判据（dev 非 cpu 才记）有两个实现机会。现在只有这一处写 pending；
+    **消费**在 `_pending_take()`，也只一处。
+    """
+    ok = _downgrade_to_cpu(reason)
+    if not ok and str(_STATE.get("dev") or DEV).lower() != "cpu":
+        _STATE["_pending_downgrade"] = reason
+    return ok
+
+
+def _pending_take():
+    """取走待补做的降档原因（原子取+清）。没有就回 None——清理只在这里。"""
+    return _STATE.pop("_pending_downgrade", None)
+
+
 def _budget_apply(action, reason, plan):
     if action == "downgrade":
         # C3 配套：启动加载中/在飞请求中被推迟的降档要记一笔，ready 后由 _budget_watch 补做，
         # 否则「启动时已超限」会被 budget_step 记成已执行、实际上永远停在 cuda。
-        ok = _downgrade_to_cpu(reason)
-        if not ok and str(_STATE.get("dev") or DEV).lower() != "cpu":
-            _STATE["_pending_downgrade"] = reason
-        return ok
+        return _downgrade_or_pend(reason)
     elif action == "restart":
         return _schedule_restart(float((plan or {}).get("wait_s") or 0), reason)
     return False
@@ -975,9 +991,7 @@ def _drain_fire(phase, *, now, inflight):
             ok = _schedule_restart(0.0, reason + ("｜drain_wait_s 超时强制回收" if forced
                                                    else "｜已排空 inflight==0"), force=forced)
         elif act == "downgrade":
-            ok = _downgrade_to_cpu(reason + ("｜drain_wait_s 超时强制回收" if forced else ""))
-            if not ok and str(_STATE.get("dev") or DEV).lower() != "cpu":
-                _STATE["_pending_downgrade"] = reason
+            ok = _downgrade_or_pend(reason + ("｜drain_wait_s 超时强制回收" if forced else ""))
         else:
             log("增长回收动作 alert（只告警，不动手）：%s" % reason)
     except Exception as e:
@@ -1018,7 +1032,7 @@ def _budget_watch():
             pend = _STATE.get("_pending_downgrade")
             if pend and ready and not loading and inflight == 0 \
                     and str(_STATE.get("dev") or DEV).lower() != "cpu":
-                _STATE.pop("_pending_downgrade", None)
+                pend = _pending_take()
                 if _downgrade_to_cpu("补做（ready 后）：" + str(pend)):
                     log("超限降档补做成功：%s" % str(pend)[:120])
                     continue
