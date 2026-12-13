@@ -29,13 +29,21 @@ r"""事件流.py —— 动作事件流（运行\事件流.jsonl）：脊髓所�
   emit(phase, verb, ...)   ← 也接受 emit('end','x', at=..., gate=...)
   EV_PATH()                ← 当前落点文件
   at_of(point, scale)      ← 逻辑/物理两套坐标
+  pipe_name(path=None)     ← 本账本的命名管道名（None = 不投递）
+加速通道（2026-12-13，节点 373c5928）：
+  每行**写完文件之后**（文件锁已放掉），把同一份 bytes 再投给 HUD 的命名管道（见 _PipeOut）。
+  文件仍是唯一真相：管道没起/断了/写失败一律静默跳过，一行日志不刷，emit 照旧返回 seq ——
+  只有文件时的行为逐字节不变。管道名按账本分域（sha1(归一化路径)[:12]），测试账本与
+  生产账本永不串管。SPINE_EV_PIPE=off 可整体关掉（老 HUD / 排查用）。
 变异档（只给测试用，正常运行为空）：
   SPINE_EV_MUT=noflush  去掉每行 flush（写不落盘，一行一落必然红）
   SPINE_EV_MUT=seq1     seq 每次从 1 开始（续号必然红）
 """
+import hashlib
 import json
 import os
 import sys
+import threading
 import time
 
 BASE = r"D:\嘎嘎大鱼"
@@ -230,6 +238,278 @@ def _tail_last_seq(f, size):
     return 0
 
 
+# ── 命名管道：事件的加速通道（文件仍是唯一真相）──────────────────────────────
+# 2026-12-13（节点 373c5928）：emit 写完文件后，把**同一份 bytes** 再投给 HUD 的命名
+# 管道。管道没起/断了/写失败：静默跳过，一行日志不刷，emit 照旧返回 seq —— 行为与只有
+# 文件时逐字节一致。管道名按**账本**分域（sha1(归一化路径)[:12]），测试账本与生产账本
+# 永远不会串到同一条管道上。
+PIPE_PREFIX = "spine_ev_"
+_PIPE_OFF = ("off", "0", "no", "none", "false")
+# 失败后多久不再重试（秒）：HUD 没起时不必每行都 CreateFile 一次；
+# 0.25s 足够让「HUD 重启」在一两个动作内重新接上（完成判定 3 要求 5s 内）。
+_PIPE_RETRY_S = 0.25
+# 投递锁最多等多久（秒）：拿不到就丢掉这一条（丢的那行还在文件里，HUD 靠文件补偿）。
+# 这是「不新增阻塞点」的落地——管道永远不许把动作线程按在锁上。
+_PIPE_LOCK_WAIT = 0.02
+# 单次写的硬上限（毫秒）：HUD 被挂起/冻结时管道缓冲会满，WriteFile 就会一直等对端读。
+# 2026-12-13（fix-1 m1）：句柄按 FILE_FLAG_OVERLAPPED 打开，写用 OVERLAPPED + 这个超时；
+# 超时就 CancelIoEx + 关句柄 + 退避——动作线程最多被按 10ms，绝不无限等。
+_PIPE_WRITE_TIMEOUT_MS = 10
+
+
+def _norm_ev_path(path):
+    """与 eye-test\\hud_frame.py 的 _norm_ev_path 同一口径（两边各留一份，注释互指）。
+
+    abspath → 反斜杠统一 → 小写。同一本账不管怎么写都落到同一个管道名，
+    不同账本（测试/生产）绝不会串。
+    """
+    p = "" if path is None else str(path).strip()
+    if not p:
+        return p
+    try:
+        p = os.path.abspath(os.path.expanduser(p))
+    except (OSError, ValueError):
+        pass
+    return p.replace("/", "\\").lower()
+
+
+def pipe_name(path=None):
+    """本账本对应的管道名（不含 \\\\.\\\\pipe\\\\ 前缀）；None = 本次不投递。
+
+    SPINE_EV_PIPE 覆盖：off/0/no/none/false → 关闭；其他值 → 当作管道名（可带前缀）。
+    """
+    v = (os.environ.get("SPINE_EV_PIPE") or "").strip()
+    if v:
+        if v.lower() in _PIPE_OFF:
+            return None
+        return v if v.lower().startswith("\\\\.\\pipe\\") else PIPE_PREFIX + v
+    norm = _norm_ev_path(path or EV_PATH())
+    if not norm:
+        return None
+    return PIPE_PREFIX + hashlib.sha1(norm.encode("utf-8")).hexdigest()[:12]
+
+
+_INVALID_HANDLE = None   # 首次用到时按 ctypes 的值填（-1 的指针宽度形式）
+_FILE_FLAG_OVERLAPPED = 0x40000000
+_ERROR_IO_PENDING = 997
+_OVERLAPPED = None       # ctypes 结构类，首次用到时建（False = 不可用）
+
+
+def _overlapped_type():
+    """OVERLAPPED 结构（重叠写要它承载事件与偏移）；非 Windows / 建不出返回 None。"""
+    global _OVERLAPPED
+    if _OVERLAPPED is not None:
+        return _OVERLAPPED or None
+    try:
+        import ctypes
+
+        class _OV(ctypes.Structure):
+            _fields_ = [("Internal", ctypes.c_void_p), ("InternalHigh", ctypes.c_void_p),
+                        ("Offset", ctypes.c_uint32), ("OffsetHigh", ctypes.c_uint32),
+                        ("hEvent", ctypes.c_void_p)]
+        _OVERLAPPED = _OV
+    except Exception:
+        _OVERLAPPED = False
+    return _OVERLAPPED or None
+
+
+def _kernel32():
+    """kernel32 句柄/写接口；非 Windows 或初始化失败返回 None（= 不投递）。"""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+    except Exception:
+        return None
+    try:
+        k.CreateFileW.restype = ctypes.c_void_p
+        k.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32,
+                                  ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32,
+                                  ctypes.c_void_p]
+        k.WriteFile.restype = ctypes.c_int
+        k.WriteFile.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32,
+                                ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p]
+        k.CloseHandle.restype = ctypes.c_int
+        k.CloseHandle.argtypes = [ctypes.c_void_p]
+        k.WaitNamedPipeW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32]
+        # 2026-12-13（fix-1 m1）：重叠写要的四件套 —— 事件、等、取结果、取消
+        k.CreateEventW.restype = ctypes.c_void_p
+        k.CreateEventW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int,
+                                   ctypes.c_wchar_p]
+        k.WaitForSingleObject.restype = ctypes.c_uint32
+        k.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        k.GetOverlappedResult.restype = ctypes.c_int
+        k.GetOverlappedResult.argtypes = [ctypes.c_void_p, ctypes.c_void_p,
+                                          ctypes.POINTER(ctypes.c_uint32), ctypes.c_int]
+        k.CancelIoEx.restype = ctypes.c_int
+        k.CancelIoEx.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    except Exception:
+        return None
+    global _INVALID_HANDLE
+    try:
+        _INVALID_HANDLE = ctypes.c_void_p(-1).value
+    except Exception:
+        _INVALID_HANDLE = None
+    return k
+
+
+class _PipeOut(object):
+    """命名管道客户端：一行一投，失败即丢、不刷日志、不拖慢动作。
+
+    线程安全：一把**极短**的锁只护住「取句柄 + 写一次」。拿不到锁就丢这一条
+    （那行在文件里，HUD 从文件补偿）。句柄一坏就关掉；_bad_until 之前不再尝试，
+    HUD 重启后自然重接 —— 不建后台线程、不留僵尸句柄。
+    """
+
+    def __init__(self):
+        self._h = None
+        self._name = None
+        self._bad_until = 0.0
+        self._lock = threading.Lock()
+        self._k32 = _kernel32()
+        # 重叠写：一个自动复位事件 + 一份 OVERLAPPED（每次写前清零）。建不出就整体不投递：
+        # 宁可不走管道，也不留一条会无限等对端的同步写路径（fix-1 m1）。
+        self._ev = None
+        self._ov = None
+        _ovt = _overlapped_type()
+        if self._k32 is not None and _ovt is not None:
+            try:
+                self._ev = self._k32.CreateEventW(None, 0, 0, None)
+                if self._ev:
+                    self._ov = _ovt()
+            except Exception:
+                self._ev = None
+        if not self._ev:
+            self._k32 = None
+
+    def _close_locked(self):
+        h, self._h, self._name = self._h, None, None
+        if h is not None and self._k32 is not None:
+            try:
+                self._k32.CloseHandle(h)
+            except Exception:
+                pass
+
+    def _open(self, name):
+        full = name if name.lower().startswith("\\\\.\\pipe\\") else "\\\\.\\pipe\\" + name
+        try:
+            # 只有「管道在但实例都忙」才会真等；不存在时立即失败返回。
+            self._k32.WaitNamedPipeW(full, 5)
+            # FILE_FLAG_OVERLAPPED：写挂在对端不读时可以用 WaitForSingleObject 超时掐断
+            h = self._k32.CreateFileW(full, 0x40000000, 0, None, 3,
+                                      _FILE_FLAG_OVERLAPPED, None)
+        except Exception:
+            return None
+        if not h or (_INVALID_HANDLE is not None and h == _INVALID_HANDLE):
+            return None
+        return h
+
+    def _cancel_locked(self, ov):
+        """掐掉挂起中的写并丢弃句柄：半行写进去会把对端的分帧弄乱，宁可重连。"""
+        import ctypes
+        h = self._h
+        if h is not None and self._k32 is not None:
+            try:
+                self._k32.CancelIoEx(h, ctypes.byref(ov))
+            except Exception:
+                pass
+        self._close_locked()
+        self._bad_until = time.monotonic() + _PIPE_RETRY_S
+
+    def send(self, line):
+        """投一行（含结尾换行）。True=写进管道，False=没投/丢了。任何异常都不外抛。"""
+        if not line or self._k32 is None:
+            return False
+        try:
+            name = pipe_name()
+        except Exception:
+            return False
+        if not name:
+            return False
+        now = time.monotonic()
+        if now < self._bad_until:
+            return False
+        if not self._lock.acquire(timeout=_PIPE_LOCK_WAIT):
+            return False
+        try:
+            h = self._h
+            if h is None or self._name != name:
+                self._close_locked()
+                h = self._open(name)
+                if h is None:
+                    self._bad_until = now + _PIPE_RETRY_S
+                    return False
+                self._h, self._name = h, name
+            import ctypes
+            n = ctypes.c_uint32(0)
+            buf = ctypes.create_string_buffer(bytes(line), len(line))
+            # 重叠写：WriteFile 要么立即完成，要么返回 ERROR_IO_PENDING；
+            # 挂起时最多等 _PIPE_WRITE_TIMEOUT_MS，到点取消并退避（fix-1 m1）。
+            ov = self._ov
+            ctypes.memset(ctypes.byref(ov), 0, ctypes.sizeof(ov))
+            ov.hEvent = self._ev
+            ok = self._k32.WriteFile(h, buf, len(line), ctypes.byref(n), ctypes.byref(ov))
+            if not ok:
+                if ctypes.get_last_error() != _ERROR_IO_PENDING:
+                    self._close_locked()
+                    self._bad_until = time.monotonic() + _PIPE_RETRY_S
+                    return False
+                if self._k32.WaitForSingleObject(self._ev, _PIPE_WRITE_TIMEOUT_MS) != 0:
+                    self._cancel_locked(ov)
+                    return False
+                n.value = 0
+                if not self._k32.GetOverlappedResult(h, ctypes.byref(ov),
+                                                     ctypes.byref(n), 0):
+                    self._close_locked()
+                    self._bad_until = time.monotonic() + _PIPE_RETRY_S
+                    return False
+            if n.value != len(line):
+                self._close_locked()
+                self._bad_until = time.monotonic() + _PIPE_RETRY_S
+                return False
+            return True
+        except Exception:
+            try:
+                self._close_locked()
+            except Exception:
+                pass
+            self._bad_until = time.monotonic() + _PIPE_RETRY_S
+            return False
+        finally:
+            try:
+                self._lock.release()
+            except Exception:
+                pass
+
+
+_OUT = _PipeOut()
+
+# 2026-12-13（fix-3 / C1）：「本线程是不是最外层」只能看**本线程**的进出层数。
+# 原来判 `_LOCK["depth"] == 0`，而 _LOCK 是模块级共享 dict —— 它计的是「全进程有几层 emit 在飞」：
+# 8 线程并发 emit 时，只要别的线程还压在 _put 里，本线程这一行就永远 depth != 0，投递被静默跳过
+# （review-3 实测 8×40 只有 6 条进管道；修前基线见 temp\r3\c1_prefix_conc8.json = 12/320）。
+# 这里只**加**一个线程级计数，`_lock_file` / `_unlock_file` / `_spill` 一行不动（那是写盘逻辑，
+# 基线是内联版）。threading.local 随线程生灭，没有跨线程可见的脏值。
+_TLS = threading.local()
+
+
+def _tls_in():
+    """本线程进 _put 的层数 +1（与 _tls_out 成对，进出都在 _put 里）。"""
+    d = int(getattr(_TLS, "depth", 0) or 0) + 1
+    _TLS.depth = d
+    return d
+
+
+def _tls_out():
+    """本线程退出一层，返回剩余层数；0 = 本线程已在最外层（这一行可以投递）。"""
+    d = int(getattr(_TLS, "depth", 1) or 1) - 1
+    if d < 0:
+        d = 0
+    _TLS.depth = d
+    return d
+
+
 def _put(rec):
     """唯一写入口：加锁 → 续 seq → 追加一行 → flush(+fsync) → 解锁。返回写下的 seq 或 None。
 
@@ -242,9 +522,16 @@ def _put(rec):
             os.makedirs(d, exist_ok=True)
     except Exception:
         pass
+    # 2026-12-13（节点 373c5928）：本次真正落盘成功时填 (seq, line)——投递用；
+    # 失败路径保持 None，finally 里就不投（管道里不许有文件里没有的行）。
+    _done = None
     lockf = path + ".lock"
     _lock_file(lockf)
     try:
+        # 2026-12-13（fix-4 / review-4 m1）：`_tls_in()` 从 `try:` 之前挪到这里——`_lock_file` 在 try 外，
+        # 它一旦真抛（现在全路径吞异常不代表以后不抛），旧位置会只加不减，本线程此后永久不投递且无声。
+        # 挪进 try 后：_lock_file 抛 → 从未 +1，无需求 −1；进入 try 之后任何路径都由 finally 配平。
+        _tls_in()
         size0 = 0
         try:
             size0 = os.path.getsize(path)
@@ -280,11 +567,25 @@ def _put(rec):
             _CACHE.update({"path": path, "seq": seq, "size": os.path.getsize(path)})
         except OSError:
             _CACHE.update({"path": path, "seq": seq, "size": -1})
+        _done = (seq, line)     # 到这儿=文件已 fsync、马上返回这个 seq
         return seq
     except Exception:
         return None
     finally:
         _unlock_file()
+        _outer = (_tls_out() == 0)
+
+        # 2026-12-13（节点 373c5928）：投递落在**文件锁已放掉之后**（同一 finally 里，
+        # 紧接 _unlock_file()）。只在本线程最外层投 —— fix-3 C1 把判据从进程级 `_LOCK["depth"]`
+        # 换成线程级 `_TLS`（原来别的线程一进 _put，本线程就整条不投）。仍然只在最外层投的理由：
+        # 嵌套 emit 的内层那一行已经 fsync 进文件，而它退出时文件锁还在（别层持有），此时投递会把
+        # 锁按在 IPC 上最多 10ms；内层行由 HUD 从文件补偿。noflush 变异档不投（那行还没落盘）。
+        # 失败即丢，不外抛、不刷日志。
+        if _done is not None and _outer and _mut() != "noflush":
+            try:
+                _OUT.send(_done[1].encode("utf-8"))
+            except Exception:
+                pass
 
 
 def emit(phase, verb, target=None, at=None, gate=None, state=None, ms=None,

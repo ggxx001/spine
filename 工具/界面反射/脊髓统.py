@@ -9787,10 +9787,18 @@ def task_cmd():
         cand = os.path.join(os.path.dirname(exe), "pythonw.exe")
         if os.path.exists(cand):
             exe = cand                      # python.exe 会闪一下控制台
+        # 加速通道（2026-12-13，节点 373c5928）：frame 这个浮标读事件流，顺手把**本账本
+        # 对应**的管道名显式传下去 —— HUD 起来就优先收管道，收不到仍退回 tail 文件。
+        # 传名字而不靠 HUD 自己推导：两边 cwd 不同，推导在某些跑法下会算出别的域。
+        try:
+            _pn = _ev_mod().pipe_name()
+            _pipe_args = ["--pipe", _pn or "off"]
+        except Exception:
+            _pipe_args = []
         pids = {}
         for _key, _fname, _extra in (
                 ("cursor", "hud_cursor.py", ["--root", root, "--task-id", tid]),
-                ("frame", "hud_frame.py", [])):
+                ("frame", "hud_frame.py", _pipe_args)):
             _pid = None
             try:
                 _f = os.path.abspath(os.path.join(HERE, "..", "..", "eye-test", _fname))

@@ -17,14 +17,26 @@ import sys
 import time
 
 PY = r"C:\Users\28579\AppData\Local\Programs\Python\Python311\python.exe"
-SPINE = r"D:\嘎嘎大鱼\工具\界面反射\脊髓统.py"
-EV = r"D:\嘎嘎大鱼\运行\事件流.jsonl"
-PLAN = r"D:\嘎嘎大鱼\工具\界面反射\计划\事件流自测-3步.json"
-TMP = r"D:\嘎嘎大鱼\.superworker\nodes\ad584ae7-2b77-4e8b-8dad-61003a35dc6c\temp"
+# 2026-12-13（节点 373c5928）：改用**本文件旁边**的脊髓统.py —— 在 worktree 里跑就测 worktree 的代码，
+# 不再固定指主树那份（否则测的是没改过的实现）。
+_HERE = os.path.dirname(os.path.abspath(__file__))
+SPINE = os.path.join(_HERE, "脊髓统.py")
+# 2026-12-13（fix-2 / review-2 C5）：测试**不写生产账本**。
+# 病根：EV 指着 `运行\事件流.jsonl`，每跑一次就把 status/verbs/windows 的测试行写进她的
+# 生产流（02:41 那 9 行 seq 15141–15149 就是这么进去的）。
+# 现在：EV = 本节点 temp 下的临时账本，并通过 **SPINE_EV_PATH**（事件流.EV_PATH() 认这个
+# 环境变量，见 事件流.py:149-152）让所有被它拉起的子进程都写这份临时账本；
+# 生产账本只读：跑之前记 (行数, 字节, sha256, 最后 seq)，跑完逐项断言没变。
+PROD_EV = r"D:\嘎嘎大鱼\运行\事件流.jsonl"
+TMP = r"D:\嘎嘎大鱼\.superworker\nodes\373c5928-ca83-4261-9330-cb25b853d756\temp\测试_事件流"
+EV = os.path.join(TMP, "事件流-自测.jsonl")
+# 2026-12-13（节点 373c5928）：计划文件也放本文件旁边（worktree 内）——脊髓统 `plan run --name` 只在
+# 自己目录下的 计划\ 里按名字找，指到别处它找不到（报「没有这个计划」）。
+PLAN = os.path.join(_HERE, "计划", "事件流自测-3步.json")
 BASE_N = 0      # 进场时交付文件已有几行 / 最大 seq（只看本次运行写的那一段）
 BASE_SEQ = 0
 
-ENV = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
+ENV = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1", SPINE_EV_PATH=EV)
 
 PLAN_DOC = {
     "name": "事件流自测-3步",
@@ -34,12 +46,16 @@ PLAN_DOC = {
 
 fails = []
 notes = []
+# 2026-12-13（fix-4 / review-4 C1）：收尾要能报 PASS/FAIL/XFAIL/XPASS 四个计数，别让人去数行。
+CNT = {"pass": 0, "fail": 0, "xfail": 0, "xpass": 0}
 
 
 def check(cond, msg, detail=""):
     if cond:
+        CNT["pass"] += 1
         print("PASS  " + msg)
     else:
+        CNT["fail"] += 1
         print("FAIL  " + msg + ("  | " + detail if detail else ""))
         fails.append(msg)
     return bool(cond)
@@ -108,6 +124,57 @@ def case_plan(env):
     verbs = [d.get("verb") for d in new]
     check(verbs == ["status", "status", "verbs", "verbs", "windows", "windows"],
           "verb 与 plan 的 3 步一致", "verbs=%s" % verbs)
+    # 2026-12-13（节点 ce405c93）：layer 是纯追加字段。每行都要有这个键（没有就是 null，
+    # 不许「不出现」—— HUD 的「层级」一格靠它，缺键与 null 在框上都要能分成「无」）。
+    # fix-2 / review-2 m4：回执不再拿 verb 填 layer（对外就是 null），所以「至少一行 layer
+    # 有值」这条旧判据本身就过时了；改成下面两条：① 键必须在；② 账本里**不许**出现填充出来的
+    # verb 层（这正是 m4 要的那句「账本里没有填充出来的 verb」）。
+    ends = [d for d in new if d.get("phase") == "end"]
+    # 2026-12-13（fix-4 / review-4 C1）：双向 tripwire。
+    #   (1) `else` 分支不再 `check(True, ...)`——先把 end 行**其余字段**真验一遍（齐全且非空）；
+    #   (2) `EXPECT_MISS_LAYER` 写死在文件里，代表「预期 layer 键缺」这件事（写入侧欠节点 ce405c93）：
+    #       仍缺 → 记一条带 reason 的 XFAIL，不判红；键真出现了 → XPASS 判红，并把「请摘掉这条
+    #       xfail 标记」写进错误行。单向静默不算修好（review-4 C1 的第 2 条要求）。
+    #   标记怎么摘：ce405c93 落地、这一项翻红 XPASS 时，把 EXPECT_MISS_LAYER 改成 False 即可，
+    #   那之后走 check(...) 正判，缺键即红。
+    EXPECT_MISS_LAYER = True
+    _END_REQ = ("ts", "phase", "verb", "state", "ms", "pid", "trace", "seq")
+    if not ends:
+        check(False, "有 end 行可判 layer 键", "new=%s" % [d.get("seq") for d in new])
+    _end_bad = [(d.get("seq"), [k for k in _END_REQ if k not in d or d.get(k) in (None, "")])
+                for d in ends if [k for k in _END_REQ if k not in d or d.get(k) in (None, "")]]
+    check(not _end_bad, "end 行其余字段（ts/phase/verb/state/ms/pid/trace/seq）齐全且非空",
+          "坏行=%s" % _end_bad)
+    _miss_layer = [d.get("seq") for d in ends if "layer" not in d]
+    if EXPECT_MISS_LAYER:
+        if _miss_layer:
+            CNT["xfail"] += 1
+            notes.append({
+                "id": "xfail/layer-key",
+                "reason": "预期失败：end 行缺 layer 键 seq=%s —— layer 的**写入侧**欠节点 ce405c93；"
+                          "由 ce405c93 落地时的修复者摘掉本文件里的 EXPECT_MISS_LAYER"
+                          "（本项届时会判红 XPASS 来提醒他）" % _miss_layer,
+            })
+            print("XFAIL end 行都带 layer 键（没有就 null）  | 缺键=%s → 欠 ce405c93" % _miss_layer)
+        else:
+            # 期望缺、实际不缺 = XPASS：必须判红，否则标记永远没人摘。
+            CNT["xpass"] += 1
+            CNT["fail"] += 1
+            msg = ("XPASS end 行都带 layer 键：layer 已出现在 seq=%s —— layer 已出现，"
+                   "请摘掉这条 xfail 标记（测试_事件流.py:140 的 EXPECT_MISS_LAYER 改成 False）"
+                   % [d.get("seq") for d in ends])
+            print("FAIL  " + msg)
+            fails.append("XPASS：layer 已出现，请摘掉 xfail 标记")
+    else:
+        check(not _miss_layer, "end 行都带 layer 键（没有就 null）", "缺键 seq=%s" % _miss_layer)
+    filled = [d.get("seq") for d in new if isinstance(d.get("layer"), str)
+              and d.get("layer") == "verb"]
+    check(not filled, "账本里没有填充出来的 verb 层（m4：缺层就 null，不拿 verb 顶）",
+          "seq=%s" % filled)
+    check(all(d.get("layer") is None or d.get("layer") in
+              ("web", "name", "template", "ocr", "tier", "act", "verb")
+              for d in ends if "layer" in d),
+          "layer 取值只能是真层名或 null", "layer=%s" % [d.get("layer") for d in ends])
 
 
 # ---------- 2. 强杀后重跑：seq 续号、已写行不丢 ----------
@@ -189,23 +256,60 @@ def case_live_read(env):
         pass
 
 
+def prod_snapshot():
+    """生产账本的指纹（行数 / 字节 / sha256 / 最后 seq）——只读，一个字节都不写。"""
+    try:
+        raw = open(PROD_EV, "rb").read()
+    except OSError:
+        return None
+    try:
+        tail = json.loads(raw.decode("utf-8", "replace").strip().splitlines()[-1])
+        last = int(tail.get("seq") or 0)
+    except Exception:
+        last = None
+    import hashlib
+    return {"lines": raw.count(b"\n") + (0 if raw.endswith(b"\n") or not raw else 1),
+            "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest(), "last_seq": last}
+
+
 def main():
     mode = ""
     if "--变异" in sys.argv:
         i = sys.argv.index("--变异")
         mode = sys.argv[i + 1] if i + 1 < len(sys.argv) else "noflush"
     global BASE_N, BASE_SEQ
+    os.makedirs(TMP, exist_ok=True)
+    prod0 = prod_snapshot()
     _base = ev_lines()
     BASE_N, BASE_SEQ = len(_base), last_seq(_base)
     env = dict(ENV)
     if mode:
         env["SPINE_EV_MUT"] = mode
         print("=== 变异档：%s（预期测试变红、退出码 1）===" % mode)
+    print("临时账本：%s（%d 行起）" % (EV, BASE_N))
     ensure_plan()
     case_plan(env)
     case_kill(env)
     case_live_read(env)
 
+    # 2026-12-13（fix-2 / C5）：跑完必须证「生产账本一个字节没动」
+    prod1 = prod_snapshot()
+    check(prod0 is not None and prod0 == prod1,
+          "生产账本 运行\\事件流.jsonl 跑前跑后完全一致（行数/字节/sha256/最后 seq）",
+          "跑前=%s 跑后=%s" % (prod0, prod1))
+    check(prod1 is not None and prod1["lines"] > 0,
+          "生产账本仍然存在且非空（没被测试改名/截断）", "prod=%s" % (prod1,))
+
+    if notes:
+        print("\nxfail（预期失败，不判红，归别的节点）：")
+        for s in notes:
+            if isinstance(s, dict):
+                print("  · [%s] %s" % (s.get("id"), s.get("reason")))
+            else:
+                print("  · " + s)
+    # 2026-12-13（fix-4 / review-4 C1）：四个计数一起报，XPASS 必须是 0 才算绿。
+    print("\n计数：PASS %d  FAIL %d  XFAIL %d  XPASS %d"
+          % (CNT["pass"], CNT["fail"], CNT["xfail"], CNT["xpass"]))
     if mode:
         if fails:
             print("\n变异档 %s：测试变红（预期）—— 失败 %d 项" % (mode, len(fails)))
@@ -215,7 +319,9 @@ def main():
     if fails:
         print("\n红：%d 项没过" % len(fails))
         return 1
-    print("\n绿：全部判据通过（6 行 / seq 连续 / start-end 交替 / state 合法 / ≥3 true / 强杀续号 / 一行一落）")
+    print("\n绿：全部判据通过（6 行 / seq 连续 / start-end 交替 / state 合法 / ≥3 true / "
+          "end 其余字段齐全 / 强杀续号 / 一行一落；XFAIL %d 项归 ce405c93、XPASS 0）"
+          % CNT["xfail"])
     return 0
 
 
