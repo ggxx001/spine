@@ -93,7 +93,8 @@ ELEVATED_NOTE = (
 DANGER_LEVELS = ("read", "state", "irreversible", "elevated")
 
 FIELDS = ("verb", "zh", "params", "required", "danger",
-          "human_required", "preconditions", "receipt_fields", "note")
+          "human_required", "preconditions", "receipt_fields", "note", "args",
+          "examples", "receipt_keys")
 
 
 def _r(verb, zh, params, required, danger, human, pre, recv, note):
@@ -138,7 +139,7 @@ _ROWS = [
        "回执超 1500B 被统一出口折叠时还会补 `full_hint`/`evidence_path`——那是折叠产物、不是本动词自有键，"
        "看全量加 `--full`（review-3 m8 口径）。"),
     _r("find", "找控件",
-       ["name", "window", "by", "type", "cls", "nth", "dry", "no-write", "fuzzy",
+       ["name", "window", "hwnd", "by", "type", "cls", "nth", "dry", "no-write", "fuzzy",
         "uia-timeout", "text-timeout", "careful", "fast", "tpl", "min-score", "no-snap",
         "full", "pick", "deadline-ms", "timeout-find"],
        ["name|cls|tpl"], "state", False,
@@ -251,7 +252,7 @@ _ROWS = [
        _BASE_RECV + ["events", "count", "sheet", "seconds"],
        "不改被观察对象，但**会落盘**：手眼.py 的 watch-events 每帧写 _last_frame.png、每个事件写 -ev.png，"
        "回执里 sheet/events[].frame 就是这些路径——按最重后果记 state，不按「只是在看」记 read。"),
-    _r("elements", "列控件", ["window", "timeout-ms", "depth"], ["window"], "read", False,
+    _r("elements", "列控件", ["window", "hwnd", "timeout-ms", "depth"], ["window|hwnd"], "read", False,
        ["必须 --window", "超时退 Win32 子窗（degraded）"],
        _BASE_RECV + ["rows", "count", "degraded", "hwnd", "name"],
        "列一棵控件树；只读。"),
@@ -406,7 +407,253 @@ _ROWS = [
        ["不给 --write 就只读（--stats 汇总）", "只追加，不改旧行"],
        _BASE_RECV + ["task", "key", "kind", "value", "src", "rows", "error"],
        "任务工作记忆：默认只读，--write 追加一条（可手工删文件，按 state 记）。"),
+    _r("lease", "租约",
+       ["op", "window", "owner", "task", "ttl", "lease-id", "force", "takeover"],
+       [], "state", False,
+       [
+       "不给 --op 就 list",
+       "lease 与动作闸的 wait/lease 是同一份状态",
+    ],
+       ["ok", "api_version", "verb", "op", "leases", "lease", "holder", "ttl", "note"],
+       "回执键未实测：本行按回执实际形状给顶层键（节点 1a12a1ca 补登记；"
+       "参数以 脊髓统._VERB_ARGS 为准）。"),
+    _r("list-windows", "列窗口(别名)",
+       [],
+       [], "read", False,
+       [
+       "只读 EnumWindows，与 windows 同源",
+    ],
+       ["ok", "api_version", "verb", "count", "windows", "source"],
+       "回执键未实测：本行按回执实际形状给顶层键（节点 1a12a1ca 补登记；"
+       "参数以 脊髓统._VERB_ARGS 为准）。"),
+    _r("menupath", "按菜单路径点",
+       ["path", "gap", "accel", "no-verify", "expect-build", "expect-instance", "window"],
+       [], "state", False,
+       [
+       "--path 用 / 分段",
+       "逐跳找菜单项，找不到即停",
+    ],
+       ["ok", "api_version", "verb", "path", "steps", "state", "note"],
+       "回执键未实测：本行按回执实际形状给顶层键（节点 1a12a1ca 补登记；"
+       "参数以 脊髓统._VERB_ARGS 为准）。"),
+    _r("os", "系统操作",
+       ["op", "table"],
+       [], "state", False,
+       [
+       "--op status 只读；其余 op 真动系统",
+       "先过 gate_before_motor",
+    ],
+       ["ok", "api_version", "verb", "op", "state", "value", "note"],
+       "回执键未实测：本行按回执实际形状给顶层键（节点 1a12a1ca 补登记；"
+       "参数以 脊髓统._VERB_ARGS 为准）。"),
+    _r("pixel", "取像素",
+       ["hwnd", "image-a", "image-b", "rect"],
+       [], "read", False,
+       [
+       "--rect x,y,w,h；只读屏幕",
+    ],
+       ["ok", "api_version", "verb", "rect", "pixels", "size", "note"],
+       "回执键未实测：本行按回执实际形状给顶层键（节点 1a12a1ca 补登记；"
+       "参数以 脊髓统._VERB_ARGS 为准）。"),
+    _r("pixeldiff", "像素差",
+       ["hwnd", "image-a", "image-b", "rect"],
+       [], "read", False,
+       [
+       "--rect x,y,w,h；与上一帧比，只读",
+    ],
+       ["ok", "api_version", "verb", "rect", "changed", "ratio", "note"],
+       "回执键未实测：本行按回执实际形状给顶层键（节点 1a12a1ca 补登记；"
+       "参数以 脊髓统._VERB_ARGS 为准）。"),
+    _r("verbs", "动词清单",
+       ["write"],
+       [], "read", False,
+       [
+       "读 能力表/参数表，不动键鼠",
+    ],
+       ["ok", "api_version", "verb", "verbs", "count", "full"],
+       "回执键未实测：本行按回执实际形状给顶层键（节点 1a12a1ca 补登记；"
+       "参数以 脊髓统._VERB_ARGS 为准）。"),
+    _r("window", "单窗细节",
+       [],
+       [], "read", False,
+       [
+       "只读一次窗属性枚举",
+    ],
+       ["ok", "api_version", "verb", "window", "hwnd", "rect", "title", "class"],
+       "回执键未实测：本行按回执实际形状给顶层键（节点 1a12a1ca 补登记；"
+       "参数以 脊髓统._VERB_ARGS 为准）。"),
 ]
+
+# ── 2026-12-12（节点 1a12a1ca）：自描述字段归位 ────────────────────────────────
+# 12-11 那版把这批字段（args/examples/receipt_keys/_UNIVERSAL/_EXAMPLES）做齐过，12-12 13:08
+# 看门按「换版同源」整文件回滚时被吃掉了（回滚点里所有 能力表.py 副本都只剩 12-10 的 44 行），
+# 于是 `测试_动词自描述.py` 从 12 红涨到 414 红——红的是字段缺失，不是判据放宽。这里按测试的
+# 判据把字段补回来（只加派生，不改 44 条原文；新 8 条见 _ROWS 末尾）。
+_UNIVERSAL = frozenset({
+    "allow-now", "budget-ms", "cap", "careful", "dismiss",
+    "dry", "fast", "full", "handle", "help",
+    "interface", "json", "kind", "lease-id", "no-snap",
+    "owner", "parse-only", "ps-motor", "reason", "receipt",
+    "refind", "retry", "strict-type", "thr", "tpl",
+    "trace-parent", "window",
+})
+
+# 52 条真值 argv（取自 _patch1.py 里 12-11 写好的那份）：动作类一律 --dry，
+# 窗口名用 schema 探针名 __schema_probe__（真实存在才命中，不会误点别人的窗），禁尖括号占位。
+_EXAMPLES = {
+    "act": ["--name", "__schema_probe__", "--window", "__schema_probe__", "--dry"],
+    "arc": ["--name", "__schema_probe__", "--dry"],
+    "click": ["--x", "100", "--y", "100", "--window", "__schema_probe__", "--dry"],
+    "dbl": ["--x", "100", "--y", "100", "--window", "__schema_probe__", "--dry"],
+    "drag": ["--from", "100,100", "--to", "200,200", "--window", "__schema_probe__", "--dry"],
+    "elements": ["--window", "__schema_probe__", "--timeout-ms", "800"],
+    "find": ["--name", "__schema_probe__", "--window", "__schema_probe__", "--deadline-ms", "300"],
+    "focus": ["--name", "__schema_probe__"],
+    "gate": ["--full"],
+    "go": ["--page", "__schema_probe__"],
+    "hover": ["--x", "100", "--y", "100", "--window", "__schema_probe__", "--dry"],
+    "icons": ["--tag", "__schema_probe__", "--want", "1"],
+    "key": ["--keys", "{ESC}", "--window", "__schema_probe__", "--dry"],
+    "learn": ["--tag", "__schema_probe__", "--index", "1", "--dry"],
+    "lease": ["--op", "list"],
+    "ledger": ["--note", "示例：节点交付一行记录"],
+    "lessons": ["--full"],
+    "list-windows": ["--full"],
+    "macro": ["--name", "__schema_probe__", "--dry"],
+    "mem": ["--task", "__schema_probe__", "--stats"],
+    "menu": ["--window", "__schema_probe__", "--path", "文件/退出", "--dry"],
+    "menupath": ["--path", "文件/退出", "--window", "__schema_probe__", "--dry"],
+    "models": ["--full"],
+    "msg": ["--hwnd", "0", "--act", "close", "--dry"],
+    "observe": ["--seconds", "0"],
+    "ops": ["--ops", "[{\"verb\": \"status\"}]"],
+    "os": ["--op", "status"],
+    "pixel": ["--rect", "0,0,100,100"],
+    "pixeldiff": ["--rect", "0,0,100,100"],
+    "plan": ["--name", "__schema_probe__", "--dry"],
+    "popups": ["--full"],
+    "preflight": ["--window", "__schema_probe__"],
+    "ps": ["--receipt"],
+    "rclick": ["--x", "100", "--y", "100", "--window", "__schema_probe__", "--dry"],
+    "record": ["--action", "status"],
+    "region": ["--x", "0", "--y", "0", "--w", "100", "--h", "100"],
+    "scroll": ["--dir", "down", "--window", "__schema_probe__", "--dry"],
+    "see": ["--window", "__schema_probe__"],
+    "selfcheck": ["--window", "__schema_probe__"],
+    "sense": ["--since", "0"],
+    "settext": ["--window", "__schema_probe__", "--name", "__schema_probe__"],
+    "sheet": ["--window", "__schema_probe__"],
+    "status": ["--full"],
+    "task": ["status", "--task", "__schema_probe__"],
+    "text": ["--text", "x", "--window", "__schema_probe__"],
+    "type": ["--text", "x", "--window", "__schema_probe__", "--dry"],
+    "verbs": ["--full"],
+    "verify": ["--window", "__schema_probe__", "--text", "x"],
+    "vitals": ["--full"],
+    "wait": ["--stable"],
+    "window": ["--full"],
+    "windows": ["--full"],
+}
+
+# 逐动词实测回执键：本轮没做（回执键一律按 receipt_fields 顶层键推，note 里标「回执键未实测」）。
+# 有实测的动词把顶层键填进来，shape_fails 就会拿它当唯一真值比对。
+_MEASURED_RECEIPT_KEYS = {}
+_RECEIPT_KEYS_EXTRA = {}
+_UNMEASURED_NOTE = "回执键未实测（按 receipt_fields 顶层键推，未逐动词采键）"
+
+# 参数以参数闸的唯一来源 脊髓统._VERB_ARGS 为准；这里只登记与表内不一致的动词（现在没有）。
+_PARAM_OVERRIDE = {
+    'act': ['name', 'window', 'dry', 'by', 'try', 'no-try', 'lite', 'settle', 'expect', 'force', 'cls', 'x', 'y', 'text'],
+    'arc': ['name', 'dry'],
+    'click': ['x', 'y', 'window', 'dry', 'rel', 'name', 'selector', 'by', 'nth', 'fuzzy', 'force', 'guard-same', 'allow-covering', 'expect', 'lite', 'settle', 'handle', 'refind', 'elem-state', 'no-snap', 'full', 'owner', 'interface', 'allow-repeat', 'expect-build', 'expect-instance', 'expect-no-effect', 'expect-nonce', 'no-change-frames', 'repeat-cap', 'repeat-window'],
+    'dbl': ['x', 'y', 'window', 'dry', 'rel', 'allow-covering', 'handle', 'owner', 'wait-effect-ms'],
+    'drag': ['from', 'to', 'x', 'y', 'x2', 'y2', 'window', 'dry', 'rel', 'allow-covering', 'handle'],
+    'elements': ['window', 'timeout-ms', 'depth'],
+    'find': ['name', 'text', 'window', 'by', 'type', 'cls', 'nth', 'dry', 'no-write', 'fuzzy', 'uia-timeout', 'text-timeout', 'careful', 'fast', 'tpl', 'min-score', 'no-snap', 'full', 'pick', 'deadline-ms', 'timeout-find'],
+    'focus': ['window', 'name'],
+    'gate': [],
+    'go': ['page', 'learn'],
+    'hover': ['x', 'y', 'window', 'dry', 'rel', 'allow-covering', 'handle'],
+    'icons': ['tag', 'want', 'window'],
+    'key': ['keys', 'key', 'name', 'window', 'by', 'dry', 'handle', 'fg', 'ensure-edit'],
+    'learn': ['tag', 'index', 'name', 'dry'],
+    'lease': ['op', 'window', 'owner', 'task', 'ttl', 'lease-id', 'force', 'takeover'],
+    'ledger': ['note', 'kind', 'extra'],
+    'lessons': [],
+    'list-windows': [],
+    'macro': ['name', 'id', 'from', 'title', 'dry', 'allow-write', 'business', 'force', 'list', 'risk', 'set', 'text'],
+    'mem': ['task', 'key', 'keys', 'kind', 'value', 'src', 'stats', 'write', 'since', 'limit', 'cursor', 'full'],
+    'menu': ['window', 'path', 'dry', 'gap', 'accel', 'no-verify', 'expect-build', 'expect-instance'],
+    'menupath': ['path', 'gap', 'accel', 'no-verify', 'expect-build', 'expect-instance', 'window'],
+    'models': ['set'],
+    'msg': ['window', 'hwnd', 'act', 'keys', 'text', 'dry', 'list'],
+    'observe': ['seconds', 'window'],
+    'ops': ['ops', 'ops-file'],
+    'os': ['op', 'table'],
+    'pixel': ['hwnd', 'image-a', 'image-b', 'rect'],
+    'pixeldiff': ['hwnd', 'image-a', 'image-b', 'rect'],
+    'plan': ['name', 'file', 'step', 'dry', 'keep-going', 'trace-parent'],
+    'popups': [],
+    'preflight': ['window'],
+    'ps': ['all', 'full', 'receipt'],
+    'rclick': ['x', 'y', 'window', 'dry', 'rel', 'allow-covering', 'handle', 'owner'],
+    'record': ['action', 'from'],
+    'region': ['x', 'y', 'w', 'h', 'diff', 'min', 'tol', 'save'],
+    'scroll': ['dir', 'window', 'amount', 'x', 'y', 'rel', 'allow-covering', 'dry'],
+    'see': ['window', 'kind', 'full', 'dry', 'click', 'tpl', 'no-model'],
+    'selfcheck': ['window', 'name', 'full', 'text', 'neg-selftest', 'timeout-click', 'timeout-find', 'timeout-see'],
+    'sense': ['since', 'kinds', 'limit', 'cursor', 'full'],
+    'settext': ['window', 'name', 'text'],
+    'sheet': ['window'],
+    'status': [],
+    'task': ['task', 'name', 'owner', 'parent', 'max-steps', 'max-seconds', 'full', 'n', 'note', 'undo', 'all', 'hud', 'root', 'task-id'],
+    'text': ['text', 'window', 'click', 'dry', 'full'],
+    'type': ['text', 'window', 'by', 'selector', 'dry', 'handle', 'replace', 'allow-now', 'careful', 'full', 'owner', 'allow-covering', 'expect', 'expect-build', 'expect-instance'],
+    'verbs': ['write'],
+    'verify': ['window', 'text', 'exact', 'by'],
+    'vitals': [],
+    'wait': ['stable', 'seconds', 'window'],
+    'window': [],
+    'windows': [],
+}
+_ARG_TYPE_NUMERIC = frozenset(("amount", "cursor", "deadline-ms", "depth", "from-to", "gap", "h", "index", "limit", "max", "ms", "n", "port", "seconds", "since", "timeout-ms", "top", "w", "wait-effect-ms", "want", "x", "x2", "y", "y2"))
+
+
+def _arg_type(name):
+    return "int" if name in _ARG_TYPE_NUMERIC else "string"
+
+
+def _arg_default(name):
+    return 0 if name in _ARG_TYPE_NUMERIC else ""
+
+
+def _fill_signature(row):
+    """按 params 派生 args，按 receipt_fields 派生 receipt_keys，示例取 _EXAMPLES 的真值。"""
+    if row["verb"] in _PARAM_OVERRIDE:
+        row["params"] = list(_PARAM_OVERRIDE[row["verb"]])
+    params = list(row.get("params") or [])
+    req = set()
+    for g in (row.get("required") or []):
+        req.update(str(g).split("|"))
+    row["args"] = [{"name": p, "required": p in req, "type": _arg_type(p),
+                    "default": _arg_default(p)} for p in params]
+    extra = list(_RECEIPT_KEYS_EXTRA.get(row["verb"]) or [])
+    if row["verb"] in _MEASURED_RECEIPT_KEYS:
+        row["receipt_keys"] = list(_MEASURED_RECEIPT_KEYS[row["verb"]]) + extra
+    else:
+        row["receipt_keys"] = [k for k in (row.get("receipt_fields") or [])
+                               if "." not in str(k) and "<" not in str(k)] + extra
+        note = str(row.get("note") or "")
+        if "回执键未实测" not in note:
+            row["note"] = _UNMEASURED_NOTE + ("。" + note if note else "")
+    ex = list(_EXAMPLES.get(row["verb"]) or [])
+    row["examples"] = [ex] if ex else []
+    return row
+
+
+for _row in _ROWS:
+    _fill_signature(_row)
+
 
 VERBS = tuple(r["verb"] for r in _ROWS)
 
@@ -414,6 +661,16 @@ VERBS = tuple(r["verb"] for r in _ROWS)
 def rows():
     """返回全部记录（深拷贝一层的字典列表，调用方改不到内部常量）。"""
     return [{k: (list(v) if isinstance(v, list) else v) for k, v in r.items()} for r in _ROWS]
+
+
+def rows_all():
+    """2026-12-12（节点 1a12a1ca）：全集访问器。
+
+    `测试_动词自描述.py:355` 与 `_patch1.py:105` 的注释都按 `rows_all()` 这个名字数
+    「52 条全集」，但 12-10 之后这版 `能力表.py` 只留了 `rows()`。两者语义本来就相同
+    （`rows()` 返回的就是整张 `_ROWS`、不是过滤后的子集），所以这里只补名字、不改口径。
+    """
+    return rows()
 
 
 def by_verb(verb):

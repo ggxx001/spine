@@ -120,28 +120,34 @@ def _ev(argv0):
 
 
 def _ev_emit(phase, name, at=None, state=None, ms=None, why="", trace=None, gate=None,
-             target_hwnd=None, target_rect=None, layer=None):
+             target_hwnd=None, target_rect=None, **extra):
     """唯一出口的薄封装：失败两次就短路，绝不把异常抛给动作。
 
     2026-12-12（节点 4fb893ef）：多带两个纯追加字段 target_hwnd / target_rect。老调用点不传
-    就是 null；写不进去（老版本 事件流 模块不认这两个 kw）也是 null，不影响动作。
+    就是 null；写不进去也是 null，不影响动作。
 
-    2026-12-13（节点 ce405c93）：再带一个纯追加字段 layer（回执里的「哪一层认出来的」）。
-    老调用点不传就是 null；老版本 事件流 不认这个 kw 就整句退回（连 target_hwnd 一起退回老签名）。
+    2026-12-13（节点 f8156242，换基座后重做）：**三级退级**，两种 emit 签名都能落目标——
+      ① 老调用方多给的 kw（历史上某一版多一个 layer）走 `**extra` 原样透传，不拦不改名；
+      ② 现主树签名（有 target_hwnd/target_rect）：带目标落盘；
+      ③ 最老签名（连目标 kw 都没有）：只落基础字段。
+    没有任何 `layer` 语义被复活：主树 2026-12-13 01:02 那次回滚删掉的东西不在这里恢复，
+    这一版连 `layer` 这个字面量都不出现——extra 透传只是「别把调用方的东西吞掉」。
     """
     if not _ev(name):
         return None
     m = _ev_mod()
     if m is None:
         return None
+    _kw = dict(at=at, state=state, ms=ms, why=why, trace=trace, gate=gate)
+    _tk = dict(target_hwnd=target_hwnd, target_rect=target_rect)
+    if extra:
+        _tk.update(extra)          # 兼容外壳：不认得的 kw（如旧 layer）原样透传
     try:
         try:
-            return m.emit(phase, name, at=at, state=state, ms=ms, why=why, trace=trace,
-                          gate=gate, target_hwnd=target_hwnd, target_rect=target_rect,
-                          layer=layer)
+            return m.emit(phase, name, **_tk, **_kw)
         except TypeError:
             # 事件流 模块还是老签名（没这两个 kw）→ 退回原样，不因为追加字段把一条动作弄丢
-            return m.emit(phase, name, at=at, state=state, ms=ms, why=why, trace=trace, gate=gate)
+            return m.emit(phase, name, **_kw)
     except Exception:
         return None
 
@@ -187,25 +193,12 @@ def _ev_note_gate(got, target, t0, ms=None):
 
     refused：闸拒了、没派发；pass：闸放行了。耗时 = 从 run_motor 进门到闸出结论；
     两者都没有就留 null——不编。
-
-    2026-12-13（节点 ce405c93 fix-1 / C3）：耗时加微秒分辨率。t0 由 run_motor 用
-    time.perf_counter() 打（time.time() 在本机两次连读差是 0.0us，整型毫秒会让三次重复撞值）；
-    一次读数同时算 ms（整数毫秒，口径与以前一致）与 us（整数微秒，纯追加字段）。
-    ms 由调用方直接给时，us 留 null——不从毫秒乘回去假装有微秒分辨率。
     """
     try:
-        if ms is not None:
-            _ms = _ms_or_none(ms)
-            _us = None
-        else:
-            _el = time.perf_counter() - t0
-            if _el < 0:
-                _el = 0.0
-            _ms = _ms_or_none(_el * 1000.0)
-            _us = int(round(_el * 1000000.0))
         _EV_GATE[0] = {"verdict": "refused" if got else "pass",
                        "target": str(target or "none"),
-                       "ms": _ms, "us": _us}
+                       "ms": (_ms_or_none(ms) if ms is not None
+                              else _ms_or_none((time.time() - t0) * 1000))}
     except Exception:
         pass
 
@@ -246,24 +239,153 @@ _EV_START_TARGET_VERBS = frozenset({
     "find", "act", "see", "elements", "menu", "menupath",
     "msg", "settext", "focus", "type", "key", "keyseq",
     "click", "rclick", "dbl", "drag", "hover", "scroll", "choose",
+    # 2026-12-13（节点 f8156242，换基座后重做）：verify 是「断言某个窗里有没有某段文字」，
+    # 它确实围着一个窗口，HUD 该框住它。首轮漏在白名单外，覆盖率 A 口径掉到 54.6% 就是这里。
+    "verify",
 })
+
+# 2026-12-13（节点 f8156242）：明确「没有窗口语义」的动词 —— 恒 (None, None)。
+# 为什么单列一张表：非白名单动词会走「计划目标窗兜底」（_PLAN_TARGET），那是给 verify/断言步
+# 用的。要是 status/verbs/windows 这类命令也吃到兜底，账本里就会出现「读状态也框一个窗」的
+# 假目标。判据 3 断言的就是这批动词不带目标，所以先于一切兜底拦掉。
+_EV_NO_TARGET_VERBS = frozenset({
+    "status", "verbs", "windows", "list-windows", "mem", "lease",
+    "os", "ps", "ledger", "plan", "task", "sense", "lessons", "vitals",
+    "selfcheck", "gate", "models", "record", "arc", "icons", "popups",
+})
+
+
+def _ev_root(hwnd):
+    """hwnd → 它的顶层窗（GA_ROOT=2）。取不到就原样返回，不编。
+
+    2026-12-12（修「框在客户区/外壳之间跳」）：--hwnd 可能是客户区子窗（UWP 的
+    Windows.UI.Core.CoreWindow 就是），它的 rect 只是窗口里一块，一次动作内 start 按子窗建帧、
+    end 按顶层收，屏上看到框换位置。HUD 要的是「这一整个窗口」，所以统一归到 GA_ROOT。
+    """
+    try:
+        n = int(hwnd or 0)
+    except (TypeError, ValueError):
+        return 0
+    if n <= 0:
+        return 0
+    try:
+        import ctypes as _ct
+        top = int(_ct.windll.user32.GetAncestor(_ct.c_void_p(n), 2) or 0)
+        return top if top > 0 else n
+    except Exception:
+        return n
+
+
+def _title_of_window(hwnd):
+    """hwnd → 标题（账本/回执里给人看的那份）。取不到给空串。"""
+    try:
+        n = int(hwnd or 0)
+    except (TypeError, ValueError):
+        return ""
+    if n <= 0:
+        return ""
+    try:
+        return str(_wtitle(n) or "")
+    except Exception:
+        return ""
+
+
+def _ev_pt_of_args():
+    """坐标型动作的落点（命令行 --x/--y 的原值），取不到给 None。
+
+    坐标系：脊髓的 CLI 几何一律是**屏幕物理像素**（`_check_point` 按虚拟屏物理矩形校验、
+    `--rel` 折算也用物理客户区），`at.physical` 记的就是这两个数；账本里 `at.logical` 是
+    同一对数字按 `坐标.scale_at` **折出来**的第二套编码（`_ev_at` 里是除，不是乘），
+    别把它当成输入。
+    """
+    try:
+        xs, ys = arg("--x", None), arg("--y", None)
+        if xs is None or ys is None:
+            return None
+        return (int(str(xs).strip()), int(str(ys).strip()))
+    except (TypeError, ValueError):
+        return None
+
+
+def _ev_rect_of(hwnd):
+    """hwnd → 屏幕物理像素 [x, y, w, h]；取不到给 None。
+
+    不做任何 scale 乘法：坐标只由壳层（GetWindowRect 的 DPI 档位）决定，绝不再乘 1.5 ——
+    乘一次就是「框套偏」的本体。实际做法是**先把线程档位临时抬到 -4（PMv2）再量**：脊髓
+    进程实测是不感知档（unaware），裸 GetWindowRect 会给虚拟化坐标（100,100,332,202），
+    与 `windows` 报的物理 vis rect（150,150,498,303）差 1.5 倍。抬档后读到 150,150,648,453，
+    宽高 498×303，与 windows 零差。量完无条件复位**上一档真实值**（包括 0/无效档）。
+    """
+    try:
+        n = int(hwnd or 0)
+    except (TypeError, ValueError):
+        return None
+    if n <= 0:
+        return None
+
+    def _measure():
+        box = None
+        try:
+            box = _win_rect(n)
+        except Exception:
+            box = None
+        if not box or len(box) < 4:
+            return None
+        try:
+            w = int(box[2]) - int(box[0])
+            h = int(box[3]) - int(box[1])
+        except (TypeError, ValueError):
+            return None
+        if w <= 0 or h <= 0:
+            return None
+        return [int(box[0]), int(box[1]), w, h]
+
+    # 2026-12-13（修复审 m5 + 判据 1 实测）：**先**把线程档位抬到 PMv2 再量。
+    # 脊髓进程不一定真的 DPI-aware（实测 `_awareness_name()` == "unaware"、同一进程里
+    # GetWindowRect 给出 100,100,332,202，而 `windows` 动词给 150,150,498,303 = ×1.5），
+    # 所以「先量、量不出才抬档」等于永远用虚拟化坐标落盘。抬档后同一窗口读到
+    # 150,150,648,453（r,b）→ 宽高 498×303，与 windows 的 vis rect 零差。
+    got = None
+    try:
+        import ctypes as _ct
+        u32 = _ct.windll.user32
+        old = u32.SetThreadDpiAwarenessContext(_ct.c_void_p(-4))
+        try:
+            got = _measure()
+        finally:
+            # old 可能是 0 / 无效句柄，**不能**用 `if old` 判；只要调用返回过就复位。
+            try:
+                if old is not None:
+                    u32.SetThreadDpiAwarenessContext(_ct.c_void_p(old))
+            except Exception:
+                pass
+    except Exception:
+        got = None
+    if got:
+        return got
+    # 退路：抬档失败（老系统/被拦）时按当前档位量，至少给个数而不是 None。
+    return _measure()
 
 
 def _ev_start_target(verb):
     """(target_hwnd, target_rect) —— start 行要带的目标；推不出就给 (None, None)。
 
     推导顺序（全部来自 **命令行参数**，与执行结果无关）：
-      1) --hwnd 直给（>0 才算）；
-      2) 没带 --rel 的 --x/--y：window_at 反查那个点上是谁的顶层窗；
-         落在桌面/壁纸类窗口上不算目标（那种 hwnd 写进流里就是假目标）；
+      0) 无窗口语义动词（status/verbs/windows/list-windows/mem/lease/os/ps…）→ 恒 (None, None)；
+      1) --hwnd 直给（>0 才算），归一 GA_ROOT；
+      2) 没带 --rel 的 --x/--y：window_at 反查那个点上是谁的顶层窗
+         （WindowFromPoint → GA_ROOT；落在桌面/壁纸类窗口上不算目标）；
       3) --window 标题片段 → _hwnd_for_title；
       4) 只有键盘类动词（不带窗口也要打字）才退到前台窗。
-    矩形一律是屏幕**物理**像素 [x, y, w, h]（与 坐标.py 的落点契约同一套）。
+    矩形一律是屏幕**物理**像素 [x, y, w, h]（与 坐标.py 的落点契约同一套，见 _ev_rect_of）。
     """
     try:
         v = str(verb or "").strip().lower()
-        # 2026-12-13（fix-3 / lead m01064）：白名单外的步（verify/status/windows/verbs 这类
-        # 只读或断言步）也要有框 —— 用计划目标窗兜底，别在第一步就 return None。
+        # 2026-12-13（节点 f8156242）：先拦「无窗口语义」动词，一条都不许带目标。
+        if v in _EV_NO_TARGET_VERBS:
+            return None, None
+        # 2026-12-13（上一轮 fix-3 / lead m01064）：白名单外的步（verify/断言步）也要有框 ——
+        # 用计划目标窗兜底，别在第一步就 return None。
         # 计划目标解析不出（_PLAN_TARGET 为空）时仍然老实给 (None, None)：宁可没框，不编目标。
         if v not in _EV_START_TARGET_VERBS:
             try:
@@ -281,29 +403,35 @@ def _ev_start_target(verb):
             except (TypeError, ValueError):
                 n = 0
             if n > 0:
-                hw = n
-                # 2026-12-12（修「框在客户区/外壳之间跳」）：--hwnd 可能是客户区子窗
-                # （UWP 的 Windows.UI.Core.CoreWindow 就是），它的 rect 只是窗口里一块，
-                # 一次动作内 start 按子窗建帧、end 按顶层收，屏上看到框换位置。
-                # HUD 要的是「这一整个窗口」，所以统一归到 GA_ROOT；已经是顶层时返回自身。
+                # 统一归到 GA_ROOT（子窗 rect 只是窗口里一块，会让框在一次动作内换位置）。
+                hw = _ev_root(n)
+        if not hw and not has("--rel"):
+            pt = _ev_pt_of_args()
+            if pt is not None:
+                # 2026-12-13（判据 2 实测）：CLI 给的是物理像素，但 WindowFromPoint 对
+                # 「不感知」档进程按虚拟化坐标解释（差 1.5 倍，会反查到隔壁窗口或壁纸），
+                # 所以反查这一下同样临时抬到 PMv2，用完复位上一档真实值。
+                _u32 = None
+                _old = None
                 try:
                     import ctypes as _ct
-                    _top = int(_ct.windll.user32.GetAncestor(_ct.c_void_p(hw), 2) or 0)
-                    if _top > 0:
-                        hw = _top
+                    _u32 = _ct.windll.user32
+                    _old = _u32.SetThreadDpiAwarenessContext(_ct.c_void_p(-4))
                 except Exception:
-                    pass
-        if not hw and not has("--rel"):
-            xs, ys = arg("--x", None), arg("--y", None)
-            if xs is not None and ys is not None:
+                    _u32 = None
+                    _old = None
                 try:
-                    px, py = int(str(xs).strip()), int(str(ys).strip())
-                except (TypeError, ValueError):
-                    px = py = None
-                if px is not None and py is not None:
-                    got, cls, _title = window_at(px, py)
+                    got, cls, _title = window_at(pt[0], pt[1])
                     if got and not is_desktop(cls):
                         hw = int(got)
+                except Exception:
+                    hw = 0
+                finally:
+                    try:
+                        if _u32 is not None and _old is not None:
+                            _u32.SetThreadDpiAwarenessContext(_ct.c_void_p(_old))
+                    except Exception:
+                        pass
         if not hw:
             want = arg("--window", None)
             if want and str(want).strip() and str(want).strip() != "@fg":
@@ -317,9 +445,9 @@ def _ev_start_target(verb):
             except Exception:
                 hw = 0
         if not hw:
-            # 2026-12-13（fix-3 / lead m01064）：这一步自己没有目标（status/verbs/windows/
-            # verify 这类只读步，或断言步）→ 用「计划目标窗」。这不是编目标：plan 是围着
-            # 一个窗口干的一串动作，HUD 该在这一步也框住那个窗。
+            # 2026-12-13（上一轮 fix-3 / lead m01064）：这一步自己没有目标（断言步）→ 用
+            # 「计划目标窗」。这不是编目标：plan 是围着一个窗口干的一串动作，HUD 该在这一步
+            # 也框住那个窗。
             try:
                 _ph, _pr = _PLAN_TARGET[0] or (None, None)
             except Exception:
@@ -327,25 +455,7 @@ def _ev_start_target(verb):
             if _ph:
                 return int(_ph), (list(_pr) if _pr else None)
             return None, None
-        box = None
-        try:
-            box = _win_rect(hw)
-        except Exception:
-            box = None
-        rect = None
-        if box and len(box) >= 4:
-            try:
-                rect = [int(box[0]), int(box[1]), int(box[2]) - int(box[0]), int(box[3]) - int(box[1])]
-            except Exception:
-                rect = None
-            if rect is not None and (rect[2] <= 0 or rect[3] <= 0):
-                rect = None
-            # 2026-12-13（fix-3 / lead m01064，实测纠错）：这里原来又乘了一次 scale，是**双重换算**。
-            # 证据：靶窗 --pos 1500,80,600,480，DPI-aware 的 GetWindowRect = [1500,80,600,480]，
-            # 而 坐标.window_rect 就是 GetWindowRect（脊髓进程本身 DPI-aware），本来就是物理像素；
-            # 再乘 1.5 变成 [2250,120,900,720] —— 框比窗口大 1.5 倍还整体偏出去，正是「框套偏」。
-            # 现在 rect 直接就是物理像素，不再乘。
-        return hw, rect
+        return hw, _ev_rect_of(hw)
     except Exception:
         return None, None
 
@@ -683,42 +793,12 @@ def trace_end(rc, blob):
         except Exception:
             _pt_ev = None
         _g_ev = _EV_GATE[0] if isinstance(_EV_GATE[0], dict) else None
-        # layer：回执里「哪一层认出来的」（verb / web / name / template / ocr / tier …）。
-        # 2026-12-13（节点 ce405c93）纯追加：回执没这个键就写 null，HUD 照实画「层级 无」，
-        # 不拿 verb 冒充（verb 是动作名，不是层）。
-        # fix-1/C4：_receipt_wrap 给每条回执补的 layer="verb" 是**回执形状**的默认值，不是动作
-        # 真给过的层。它现在会同时打 layer_default 标记，带这个标记的层一律当 null——否则 HUD 上
-        # 每条都显示「层级 verb」，和上面这句自相矛盾。
-        _lay = None
-        try:
-            if isinstance(data, dict):
-                _lay = data.get("layer")
-                # 默认值只认「带标记 + 值就是默认的 verb」这一种；动词后来真算出的
-                # template / ocr 等**真层名**带着标记也一样如实写，不许一刀切抹平。
-                if _lay in (None, ""):
-                    _lay = None
-                elif isinstance(_lay, str) and _lay.strip().lower() in ("none", "null"):
-                    # "none"/"null" 是字符串形式的「没有层」（目标.py:143 会这么补），
-                    # 账本口径一律 null，免得 HUD 上出现「层级 none」这种读数
-                    _lay = None
-                elif data.get("layer_default") and _lay == "verb":
-                    _lay = None
-                elif isinstance(_lay, str) and _lay.strip().lower() in _VERB_NAME_SET:
-                    # 2026-12-13（fix-3，review-3 C2）：动词名被塞进 layer 的写法不止字面
-                    # "verb" 一种 —— act 的回执直接写 layer="act"（脊髓统.py:10833），旧条件
-                    # 只堵了字面 "verb"，这一族照样漏到 HUD 上当「层级 act」。层的位置只放
-                    # 层名，所以凡是落在动词名集合里的值一律置空。集合取自 _VERB_TABLE，
-                    # 不手抄第二份清单。
-                    _lay = None
-        except Exception:
-            _lay = None
         _ev_emit("end", _T.get("verb"), at=_ev_at(_pt_ev),
                  state=_ev_state_of(data, rc), ms=line.get("ms"), why=why,
-                 trace=_T.get("id"), layer=_lay,
+                 trace=_T.get("id"),
                  gate=({"verdict": _g_ev.get("verdict"), "ms": _g_ev.get("ms"),
-                        "us": _g_ev.get("us"),
                         "target": _g_ev.get("target")} if _g_ev else
-                       {"verdict": "n/a", "ms": None, "us": None, "target": "none"}))
+                       {"verdict": "n/a", "ms": None, "target": "none"}))
         _EV_GATE[0] = None
     except Exception:
         pass
@@ -1613,9 +1693,6 @@ _STOP_VERBS = frozenset(_verbs_where(stop=True))
 _RULE_MAP = {v: s["rule"] for v, s in _VERB_TABLE.items() if s.get("rule")}
 _VERBS_QUICK = [v for v, s in _VERB_TABLE.items() if s.get("quick")]
 _VERB_DISPATCH = frozenset(_verbs_where(dispatch=True))
-# 2026-12-13（fix-3 / review-3 C2）：动词名集合 = 动词表的键。事件流 end 行折 layer 时用
-# 它判「这个层值其实是动词名」，所以这里必须是**同一份表**派生的，不许手抄第二份清单。
-_VERB_NAME_SET = frozenset(_VERB_TABLE)
 
 
 def stop_exists():
@@ -1965,7 +2042,7 @@ def run_motor(*args, timeout=120):
       定位不到目标就**拒绝并报 need_user**，一个键都不发（判不了就不动）。
     """
     _act = _motor_action(args)
-    _gt0 = time.perf_counter()   # fix-1/C3：闸计时用单调高精度钟，us 才有分辨率
+    _gt0 = time.time()
     _g, _g_target = gate_decision(_act, args)
     # 事件流 gate：这是「闸出结论」的唯一处。拒没拒、判的是谁、判了多久，只在这记一笔。
     try:
@@ -2060,8 +2137,8 @@ _VERB_ARGS = {
     "dbl": ("x", "y", "window", "dry", "rel", "allow-covering", "handle", "owner",
             "wait-effect-ms"),
     "drag": ("from", "to", "x", "y", "x2", "y2", "window", "dry", "rel", "allow-covering", "handle"),
-    "elements": ("window", "timeout-ms", "depth"),
-    "find": ("name", "text", "window", "by", "type", "cls", "nth", "dry", "no-write", "fuzzy", "uia-timeout", "text-timeout", "careful", "fast", "tpl", "min-score", "no-snap", "full", "pick", "deadline-ms", "timeout-find"),
+    "elements": ("window", "hwnd", "timeout-ms", "depth"),
+    "find": ("name", "text", "window", "hwnd", "by", "type", "cls", "nth", "dry", "no-write", "fuzzy", "uia-timeout", "text-timeout", "careful", "fast", "tpl", "min-score", "no-snap", "full", "pick", "deadline-ms", "timeout-find"),
     "focus": ("window", "name"),
     "gate": (),
     "go": ("page", "learn"),
@@ -8267,7 +8344,6 @@ _RECEIPT_KEEP = frozenset({"ok", "state", "contract", "layer", "verb", "api_vers
                  # 2026-12-12（节点 613c2fe1）：让位闸的判据来源不许被折叠吃掉——
                  # 回执要么说清「钩子在用」还是「退回 GetLastInputInfo」，要么如实空着。
                  "gate_source",
-                 "layer_default",  # 2026-12-13 节点 ce405c93 复审 m3（fix-1/C4）：默认补的 layer 是判据，折叠吃掉它就漏
                  "target_hwnd", "moved",
                  "evidence_path", "n", "count", "ok_n", "failed_steps", "state_why",
                  # 2026-12-10 fix-4（m4）：被拦时 n=null，计划几步只能看 planned_n；
@@ -8701,20 +8777,7 @@ def _receipt_wrap(rc, blob, cmd=None, elapsed_ms=None):
     d.setdefault("api_version", _receipt_api_version())
     if not d.get("verb"):
         d["verb"] = cmd
-    if not d.get("layer"):
-        # 25.36 的回执契约要求每条回执都有 layer 键；2026-12-13（fix-2 / review-2 m4）：
-        # 键要在，**值不许再拿 verb 填**。fix-1 的写法（layer="verb" + layer_default=True）
-        # 只解决了「自己人认得出」，对外看回执、看账本的人仍然读到一条凭空多出来的
-        # 「层级 verb」——账本里于是出现填充出来的 verb 层，m4 判据当场不成立。
-        # 现在：对外就是 null（JSON 里明确是「没有」）；「这条是补的」只留成内部标记，
-        # 不写进回执、不进账本。HUD 端读到 null 照实画「层级 无」。
-        d["layer"] = None
-        globals()["_RECEIPT_LAYER_DEFAULTED"] = True
-    if isinstance(d.get("layer"), str) and d["layer"].strip().lower() in ("none", "null", ""):
-        # 2026-12-13（fix-2 / review-2 m4 续）：目标.py:142-143 的契约补全会把「没有层」
-        # 写成字符串 "none"（`d["layer"] = d.get("tier") or str(d.get("source")) or "none"`）。
-        # 对外口径是「缺就 null」——"none" 也是填充值，一样不许过。
-        d["layer"] = None
+    d.setdefault("layer", "verb")
     # 2026-11-29.61：每个回执都带 ms（这次调用的总耗时）。以前只有给了 --budget-ms 才落 actual_ms，
     # 结果「迅捷」这条只能靠感觉说。有了 ms，bench 和任何调用方都能直接算 p50/p95。
     if isinstance(elapsed_ms, int) and "ms" not in d:
@@ -9639,13 +9702,11 @@ def task_cmd():
     # ── 2026-12-10（节点 18c1995f）：start / step / list / close ──────────────────
     # ── 2026-12-10（节点 069e1114）：--hud 只多起一个独立浮标进程，不碰任务簿与回执 ──
     def _spawn_hud(tid):
-        """拉起 eye-test\\hud_frame.py（pythonw、DETACHED、不占控制台）。
+        """拉起 eye-test\\hud_cursor.py（pythonw、DETACHED、不占控制台）。
 
         只起进程：不写回执、不改任务簿、不和任务共命运 —— HUD 被 taskkill 掉，任务照跑。
         2026-12-10（节点 069e1114，v3+v4+v5）：目标从 hud\\hud.py（已弃用）换成
         eye-test\\hud_cursor.py。hud.py 留在原地不删、也不许被这里拉起。
-        2026-12-13（节点 62c9d1e7）：「只要一套」——hud_cursor.py 不再由这里拉起，
-        生产链路只起 hud_frame.py（理由见下面元组上方那段注释）。
         """
         try:
             import 任务簿 as _B
@@ -9662,22 +9723,14 @@ def task_cmd():
         # 文件不存在，_spawn_hud 每次静默 return None：--hud 拉了等于没拉（验收里 hid=0 全挂在这）。
         # 2026-12-12：两个浮标一起挂（cursor 画光标、frame 画窗口边框）。各自 try/except——
         # 一个起不来不连累另一个，两个都起不来也只是没有浮标，task 照跑。
-        #
-        # 2026-12-13（节点 62c9d1e7）：「只要一套」，只留 frame。
-        # hud_cursor.py 当 HUD 用的那条路已退役：它读 运行\任务\<tid>\progress.jsonl，
-        # 而生产链路（序列.py）写出的行没有 phase / ts，被判 legacy 后 draw_scene 直接
-        # return，出框率是 0 —— 起了也画不出来，只剩一个白占的进程，还多一套可能被误开
-        # 的旧视觉。hud_frame.py 从 运行\事件流.jsonl 画窗口边框 + 贴框下沿胶囊，那才是
-        # 唯一形态基线（交付\脊髓-可视化-边框-ok-20261212.png）。
-        # 注意：hud_cursor.py 文件本身还活着 —— 动作_本地.py / 提示.py 靠它写
-        # hud_on.txt / hud_beat.txt 亮「我在操作」，不许删文件、不许动那两个路径。
         exe = sys.executable
         cand = os.path.join(os.path.dirname(exe), "pythonw.exe")
         if os.path.exists(cand):
             exe = cand                      # python.exe 会闪一下控制台
         pids = {}
         for _key, _fname, _extra in (
-                ("frame", "hud_frame.py", []),):
+                ("cursor", "hud_cursor.py", ["--root", root, "--task-id", tid]),
+                ("frame", "hud_frame.py", [])):
             _pid = None
             try:
                 _f = os.path.abspath(os.path.join(HERE, "..", "..", "eye-test", _fname))
@@ -10674,7 +10727,24 @@ def _main_impl():
         # 这里给死预算：先让 语义.py 自己按 --timeout-ms 收口（有 truncated/degraded），
         # 外层再加一道进程超时；真超时就退回 Win32 子窗列表（毫秒级、没有语义），绝不无限等。
         win = arg("--window", "")
-        if not win: return 2, "elements 需要 --window <窗口名>"
+        # 2026-12-13（节点 f8156242）：elements 收 --hwnd，与 find 同一套归一（GA_ROOT → 标题）。
+        # 语义.py 只认标题，所以这里仍然交出标题；取不到就 rc=2，不猜。
+        if not str(win or "").strip() or str(win).strip().lower() in ("@fg", "fg"):
+            _hwe = arg("--hwnd", None)
+            if _hwe is not None and str(_hwe).strip() not in ("", "0"):
+                try:
+                    _hi_e = int(str(_hwe).strip().lstrip("+"))
+                except (TypeError, ValueError):
+                    _hi_e = 0
+                if _hi_e > 0:
+                    _ht_e = _title_of_window(_ev_root(_hi_e))
+                    if _ht_e:
+                        win = _ht_e
+                    else:
+                        return 2, json.dumps({"ok": False, "reason": "bad_hwnd",
+                                              "why": "--hwnd=%s 归一顶层后取不到标题" % _hwe,
+                                              "next": "换 --window <标题片段>"}, ensure_ascii=False)
+        if not win: return 2, "elements 需要 --window <窗口名> 或 --hwnd <句柄>"
         if win.lower() in ("@fg", "fg"):
             win = fg_title() or win          # review-5 C2：同上，@fg 不能原样透传给 语义.py
         _budget_ms = int(arg("--timeout-ms", "8000") or 8000)
@@ -10923,7 +10993,7 @@ def _main_impl():
         # 不带 --by 时与以前完全一样（仍走 手眼.py 模板）；--by auto|uia 才走三级链。
         # 以前 arg() 不校验多余参数，--by auto 会被静默吞掉（Lead 2026-11-25 指出的坑），
         # 所以这里先做白名单：认不出的 --xxx 直接 rc=2，不静默继续。
-        _FIND_FLAGS = {"--name", "--text", "--window", "--by", "--type", "--cls", "--nth", "--dry",
+        _FIND_FLAGS = {"--name", "--text", "--window", "--hwnd", "--by", "--type", "--cls", "--nth", "--dry",
                        "--no-write", "--fuzzy", "--uia-timeout", "--text-timeout", "--careful", "--fast", "--tpl", "--min-score",
                        "--no-snap", "--full", "--pick", "--deadline-ms", "--timeout-find",
                        # 2026-11-29（T5）：回执折叠时会提示「全量加 --full」，但 find 过去不认它
@@ -10973,6 +11043,27 @@ def _main_impl():
                                   "why": "--text 为空：空串不当通配",
                                   "next": "给一个真实可见字，如 --text 保存；找控件树用 --by uia"}, ensure_ascii=False)
         _w = arg("--window", "")
+        # 2026-12-13（节点 f8156242）：find 收 --hwnd —— 手上只有句柄（自建靶窗、windows 回执
+        # 里的 hwnd）时不必先反记标题。句柄归一 GA_ROOT 后取标题，下游仍旧只认标题；取不到
+        # 标题就明说 rc=2，不静默换成「当前前台窗」（那会框错目标）。
+        if not str(_w or "").strip() or str(_w).strip().lower() in ("@fg", "fg"):
+            _hwf = arg("--hwnd", None)
+            if _hwf is not None and str(_hwf).strip() not in ("", "0"):
+                try:
+                    _hi = int(str(_hwf).strip().lstrip("+"))
+                except (TypeError, ValueError):
+                    _hi = 0
+                if _hi > 0:
+                    _hi = _ev_root(_hi)
+                    _ht = _title_of_window(_hi)
+                    if _ht:
+                        _w = _ht
+                    else:
+                        return 2, json.dumps({"ok": False, "reason": "bad_hwnd",
+                                              "why": "--hwnd=%s 归一顶层后取不到标题" % _hwf,
+                                              "next": "换 --window <标题片段>，或确认该句柄还有效"},
+                                             ensure_ascii=False)
+
         _by = (arg("--by", "") or "").lower()
         if _by:
             if _by not in ("auto", "uia", "web", "vision", "template", "tpl", "text", "ocr"):
