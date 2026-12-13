@@ -34,6 +34,9 @@ import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+import 名字匹配 as _名字   # 名字判据唯一实现（债 locate-name-match-scatter）
 PY = sys.executable
 HELPER = os.path.join(HERE, "uia_helper.exe")
 LEARNED = os.path.join(HERE, "学习到的元素.json")
@@ -2798,9 +2801,7 @@ def validate_point(x, y, want=None, level="strict", sources=None, receipt=None, 
             # explorer.exe 崩溃对话框盖住，落点其实属于 explorer.exe）。
             return False, "落点属于另一个进程（pid %d，目标是 pid %d）——目标被遮挡或挪走" % (np_, ep), "none"
 
-        def _nn(v):
-            # UIA 名字常带装饰：落点回读可能是「/确定」而缓存是「确定」。
-            return (v or "").strip().strip("/\\|·•-—_ ").strip()
+        _nn = _名字.norm   # 判据本体在 名字匹配.py（债 locate-name-match-scatter）
 
         def _agree(a, b):
             # 点出来的元素常常读不到 class/type；一边为空就当「不知道」，不拿它判否。
@@ -2925,7 +2926,7 @@ def _l0_put(win, name, cls_opt, type_opt, nth, fuzzy, rect, center, source, iden
     if _nm_want:
         if not _nm_got:
             return None
-        if _nm_want not in _nm_got and _nm_got not in _nm_want:
+        if not _名字.loose(_nm_want, _nm_got):
             return None
     _l0_load()
     st = _l0_store()
@@ -5052,7 +5053,7 @@ def resolve(opt):
                                                                           int(_r0[1] + _r0[3] / 2)],
                              "why": "元素库按 class 借线索命中，但无名，仅供人工确认"})
                         n2 = []
-                    elif _w0 and _w0 not in _nm and _nm not in _w0:
+                    elif _w0 and not _名字.loose(_w0, _nm):
                         why.append("L1(uia): class=%s 唯一命中叫「%s」，和目标「%s」不是一个——这条线索不用"
                                    % (hint.get("class"), _nm, _w0))
                         base["lib_hint_rejected"] = {"class": hint.get("class"), "name": _nm,
