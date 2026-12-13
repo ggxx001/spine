@@ -27,14 +27,19 @@ _api_version_cache = {}
 
 # 2026-12-08（节点 e4bdc0d8）：感官总线的两条指标由 感官.py 自己报（它才知道事件计数与缓存字节）。
 # 这里只做「问一句、把行接过来」，不复制它的状态——两份计数迟早会分叉。
-# 导入失败不吞：/metrics 里留一行 # sense_metrics_error，同时照常给出 0 值序列（口径对账仍能对上
-# 字段名，但错误一行就能看见，不静默假绿）。感官.py 模块级只 import 标准库，不起线程。
+# 导入失败不吞：/metrics 里留一行 # sense_metrics_error，同时给 **-1（未知）** 的六 kind 序列 +
+# spine_sense_metrics_up=0（2026-12-13 债 observability-sample-failure-reports-healthy：以前给 0 值
+# 序列＝「真的一个事件都没有」，看板一片绿；注释不是指标，告警抓不到）。感官.py 模块级只 import 标准库，不起线程。
 try:
     import 感官 as _SENSE
     _SENSE_ERR = ""
 except Exception as _e:            # pragma: no cover - 只在文件缺失/语法错时发生
     _SENSE = None
     _SENSE_ERR = repr(_e)[:300]
+
+# 2026-12-13：感官指标渲染失败的累计次数（只增；模块整体未加载不计入——那种情况看 up=0 与注释）。
+# 口径文档 交接\脊髓-指标口径.md 里已有 spine_sense_metrics_error_total 这个名，这里补上，别让文档空指。
+_SENSE_ERR_STATE = {"n": 0, "last": ""}
 
 
 def receipt_api_version():
@@ -297,32 +302,98 @@ def psutil_calls():
 
 # ==== 视觉栈状态 ====
 _VISION_CACHE = {"t": -1e9, "pid": None, "v": None}
+_VISION_TIER = {"t": -1e9, "v": ""}      # 视觉档位.json 的 mtime/内容缓存（只存 "inproc"/"worker"/""）
+
+
+def _vision_mode_hint():
+    """inproc 的「明确依据」只有两处：环境变量 SPINE_VISION_MODE，或 视觉档位.json 的 mode。
+
+    解析顺序与 反射服务._resolve_vision_mode 一致（env > 文件）。两处都没有明确值时返回 ""，
+    那时**不许**当成 inproc——没有依据就是 unknown（探不到）。
+    """
+    try:
+        env = str(os.environ.get("SPINE_VISION_MODE") or "").strip().lower()
+    except Exception:
+        env = ""
+    if env in ("inproc", "worker"):
+        return env
+    path = os.path.join(HERE, "视觉档位.json")
+    try:
+        mt = os.path.getmtime(path)
+    except OSError:
+        return ""
+    if _VISION_TIER.get("t") == mt:
+        return str(_VISION_TIER.get("v") or "")
+    v = ""
+    try:
+        with open(path, encoding="utf-8") as f:
+            m = str(json.load(f).get("mode") or "").strip().lower()
+        if m in ("inproc", "worker"):
+            v = m
+    except Exception:
+        v = ""
+    _VISION_TIER.update({"t": mt, "v": v})
+    return v
 
 
 def vision_state():
-    """inproc = 视觉模型就在服务进程里；worker = 独立视觉进程（SPINE_VISION_WORKER_PID）。
+    """worker = 独立视觉进程（SPINE_VISION_WORKER_PID）；inproc = 有明确依据的进程内档；unknown = 探不到。
 
-    worker 的存活与 RSS 每次最多查一次（0.5s TTL），当前没有 worker 时如实回 0/0。
+    2026-12-13（债 observability-sample-failure-reports-healthy）：旧实现探不到时回
+    `mode="inproc" / up=0`，把「没有依据」显示成「进程内档」，看板一片绿。现在三值口径
+    （与 交接\\脊髓-指标口径.md 的 -1=未知 一致）：
+
+      · mode="worker"   up=1   rss>=0  probe_ok=1  pid 在跑且非僵尸（真活着）
+      · mode="worker"   up=0   rss=0   probe_ok=1  NoSuchProcess／僵尸／已退出（**明确不在**）
+      · mode="inproc"   up=0   rss=0   probe_ok=1  env 或 视觉档位.json 明确写 inproc（回滚档）
+      · mode="unknown"  up=-1  rss=-1  probe_ok=0  其余全部：缺 PID、psutil 不可用、PID 参数坏、
+                                                  权限不足——**探不到，不是 inproc，也不是「没 worker」**
+
+    worker 的存活与 RSS 每次最多查一次（0.5s TTL）；缓存键含档位提示，env/文件变了立刻重探。
     """
     try:
         pid_s = str(os.environ.get("SPINE_VISION_WORKER_PID") or "").strip()
     except Exception:
         pid_s = ""
+    hint = _vision_mode_hint()
+    key = pid_s + "|" + hint
     now = time.monotonic()
     with _PS_LOCK:
-        if _VISION_CACHE["v"] is not None and _VISION_CACHE["pid"] == pid_s and (now - _VISION_CACHE["t"]) < PSUTIL_TTL_S:
+        if _VISION_CACHE["v"] is not None and _VISION_CACHE["pid"] == key and (now - _VISION_CACHE["t"]) < PSUTIL_TTL_S:
             return dict(_VISION_CACHE["v"])
-        v = {"mode": "inproc", "up": 0, "rss_bytes": 0}
-        if pid_s:
+        v = {"mode": "unknown", "up": -1, "rss_bytes": -1, "probe_ok": 0, "why": "no_evidence"}
+        if hint == "inproc":
+            v = {"mode": "inproc", "up": 0, "rss_bytes": 0, "probe_ok": 1, "why": "mode_inproc"}
+        elif pid_s:
+            _ps = None
             try:
-                import psutil
-                pid = int(pid_s)
-                p = psutil.Process(pid)
-                if p.is_running() and p.status() != "zombie":
-                    v = {"mode": "worker", "up": 1, "rss_bytes": int(p.memory_info().rss)}
+                import psutil as _ps
             except Exception:
-                v = {"mode": "inproc", "up": 0, "rss_bytes": 0}
-        _VISION_CACHE.update({"t": time.monotonic(), "pid": pid_s, "v": v})
+                _ps = None
+            pid = None
+            if _ps is not None:
+                try:
+                    pid = int(pid_s)
+                except Exception:
+                    pid = None
+            if _ps is None:
+                v = {"mode": "unknown", "up": -1, "rss_bytes": -1, "probe_ok": 0, "why": "psutil_missing"}
+            elif pid is None:
+                v = {"mode": "unknown", "up": -1, "rss_bytes": -1, "probe_ok": 0, "why": "pid_bad"}
+            else:
+                try:
+                    p = _ps.Process(pid)
+                    if p.is_running() and p.status() != "zombie":
+                        v = {"mode": "worker", "up": 1, "rss_bytes": int(p.memory_info().rss),
+                             "probe_ok": 1, "why": "alive"}
+                    else:
+                        v = {"mode": "worker", "up": 0, "rss_bytes": 0, "probe_ok": 1, "why": "not_running"}
+                except _ps.NoSuchProcess:
+                    v = {"mode": "worker", "up": 0, "rss_bytes": 0, "probe_ok": 1, "why": "no_such_process"}
+                except Exception as e:      # AccessDenied / ZombieProcess / 其它探不了 → 未知
+                    v = {"mode": "unknown", "up": -1, "rss_bytes": -1, "probe_ok": 0,
+                         "why": repr(e)[:80]}
+        _VISION_CACHE.update({"t": time.monotonic(), "pid": key, "v": v})
         return dict(v)
 
 
@@ -586,14 +657,31 @@ def render(core, version="", pid=0, vision=None, spine=None, lease=None):
     for v in order:
         L.append('spine_verb_failures_total{verb="%s"} %d' % (_esc(v), int(fails.get(v, 0))))
 
-    L.append("# HELP spine_vision_mode 视觉栈形态：inproc=模型在服务进程内（回滚档），worker=独立视觉进程")
+    # 2026-12-13（债 observability-sample-failure-reports-healthy）：第三条 {mode="unknown"} 专表
+    # 「探不到」，并配 spine_vision_probe_ok（1=已确定为 inproc/worker，0=探不到）。unknown 时
+    # worker_up / rss 报 -1（未知），不再拿 0 冒充「真没占用」。
+    _vm = str(vs.get("mode") or "unknown")
+    L.append("# HELP spine_vision_mode 视觉栈形态：inproc=模型在服务进程内（有明确依据的回滚档），"
+             "worker=独立视觉进程，unknown=探不到（不是 inproc）")
     L.append("# TYPE spine_vision_mode gauge")
-    L.append('spine_vision_mode{mode="inproc"} %d' % (1 if vs.get("mode") == "inproc" else 0))
-    L.append('spine_vision_mode{mode="worker"} %d' % (1 if vs.get("mode") == "worker" else 0))
+    L.append('spine_vision_mode{mode="inproc"} %d' % (1 if _vm == "inproc" else 0))
+    L.append('spine_vision_mode{mode="worker"} %d' % (1 if _vm == "worker" else 0))
+    L.append('spine_vision_mode{mode="unknown"} %d' % (1 if _vm == "unknown" else 0))
 
-    L.append("# HELP spine_vision_worker_up 独立视觉 worker 是否存活（1/0；当前无 worker 时为 0）")
+    _probe = vs.get("probe_ok")
+    if _probe is None:
+        # 上游没给 probe_ok（如 反射服务._vision_metrics_state 的 dict）时按形态反推：
+        # 能报出 inproc/worker 就代表探测拿到了确定结论。
+        _probe = 1 if _vm in ("inproc", "worker") else 0
+    L.append("# HELP spine_vision_probe_ok 视觉档位探测是否拿到确定结论（1=已确定为 inproc 或 worker；"
+             "0=探不到，此时 vision_mode{mode=\"unknown\"}=1、worker_up 与 rss 报 -1）")
+    L.append("# TYPE spine_vision_probe_ok gauge")
+    L.append("spine_vision_probe_ok %d" % (1 if int(_probe or 0) else 0))
+
+    L.append("# HELP spine_vision_worker_up 独立视觉 worker 是否存活（1=活着；0=明确不在；-1=探不到（未知），"
+             "不等于「没 worker」）")
     L.append("# TYPE spine_vision_worker_up gauge")
-    L.append("spine_vision_worker_up %d" % int(vs.get("up") or 0))
+    L.append("spine_vision_worker_up %d" % int(vs.get("up") if vs.get("up") is not None else 0))
 
     # 2026-12-07 fix-5（review-3 C2）：rss 行的口径写清楚——它是 worker 自己的判据值
     # max(工作集, 私有提交)，源自 worker /metrics 的 spine_vision_rss_bytes，不是 /health.rss 工作集。
@@ -657,22 +745,40 @@ def render(core, version="", pid=0, vision=None, spine=None, lease=None):
     _step_lines(L)
 
     # 2026-12-08（节点 e4bdc0d8）：感官总线两条（事件计数 / 缓存字节），状态在 感官.py。
+    # 2026-12-13（债 observability-sample-failure-reports-healthy）：降级时六 kind 与 cache_bytes 一律
+    # **-1（未知）**、并出 spine_sense_metrics_up=0；# sense_metrics_error 注释保留，但不再作为唯一信号
+    # （注释进不了告警表达式，旧实现因此一直「绿」）。成功供数时 up=1。
+    _sense_ok = 0
+    _sense_why = ""
     if _SENSE is not None:
         try:
             L.extend(_SENSE.metrics_lines())
+            _sense_ok = 1
         except Exception as e:                     # pragma: no cover
-            L.append("# sense_metrics_error render 失败：%s" % repr(e)[:200])
+            _sense_why = "render 失败：%s" % repr(e)[:200]
+            _SENSE_ERR_STATE["n"] = int(_SENSE_ERR_STATE.get("n") or 0) + 1
+            _SENSE_ERR_STATE["last"] = _sense_why
     else:
-        L.append("# sense_metrics_error 感官模块未加载：%s" % _SENSE_ERR)
+        _sense_why = "感官模块未加载：%s" % _SENSE_ERR
+    if not _sense_ok:
+        L.append("# sense_metrics_error %s" % _sense_why)
         L.append("# HELP spine_sense_events_total 感官总线累计事件数（按 kind：win/uia/screen/clip/file/error；"
-                 "与 运行/感官/ring.jsonl 的行数同源，只增）")
+                 "与 运行/感官/ring.jsonl 的行数同源，只增；-1=未知（感官模块没供数），不是零）")
         L.append("# TYPE spine_sense_events_total counter")
         for _k in ("win", "uia", "screen", "clip", "file", "error"):
-            L.append('spine_sense_events_total{kind="%s"} 0' % _k)
+            L.append('spine_sense_events_total{kind="%s"} -1' % _k)
         L.append("# HELP spine_sense_cache_bytes 感官模块当前缓存字节数（事件历史＋当前快照的序列化字节估算；"
-                 "上限由 SPINE_SENSE_RING_MAX 与各源节点封顶共同决定）")
+                 "-1=未知（感官模块没供数），不是零）")
         L.append("# TYPE spine_sense_cache_bytes gauge")
-        L.append("spine_sense_cache_bytes 0")
+        L.append("spine_sense_cache_bytes -1")
+    L.append("# HELP spine_sense_metrics_up 感官总线指标是否由 感官.py 供数（1=供数；0=降级：六 kind 与 "
+             "cache_bytes 记 -1=未知，原因见 # sense_metrics_error 注释）")
+    L.append("# TYPE spine_sense_metrics_up gauge")
+    L.append("spine_sense_metrics_up %d" % (1 if _sense_ok else 0))
+    L.append("# HELP spine_sense_metrics_error_total 感官指标渲染失败的累计次数（只增；模块整体未加载不计入，"
+             "那种情况看 spine_sense_metrics_up=0 与 sense_metrics_error 注释）")
+    L.append("# TYPE spine_sense_metrics_error_total counter")
+    L.append("spine_sense_metrics_error_total %d" % int(_SENSE_ERR_STATE.get("n") or 0))
 
     # 2026-12-09（节点 1b13efe7）：会话租约两条。真值在 运行/租约.json，反射服务读好后经 lease= 传进来；
     # 不传（或读失败）就报 -1 + 注释说明，不拿 0 冒充「当前没人占窗」。
