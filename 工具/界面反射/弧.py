@@ -636,6 +636,31 @@ def blocker_after(st, kind):
     return "；".join(bad)
 
 
+_WARN = []          # 观测/归属失败留痕（_warn 写，warns() 读）
+_WARN_CAP = 50
+
+
+def _warn(where, e):
+    """观测/归属失败留痕。**不改控制流**——该降级还降级，只保证回执里看得见。
+
+    2026-12-14 债 arc-swallows-observability：弧里几十处 `except Exception` 是必要的兜底
+    （拿不到帧、记不上账都不该让整条弧崩），但它们吞的恰恰是「观测与归属」——
+    最需要留痕的地方。这里留一条：谁、在哪一步、什么错；回执带 warns 字段。
+    """
+    try:
+        item = {"where": str(where)[:40], "err": str(e)[:120]}
+        if len(_WARN) < _WARN_CAP:
+            _WARN.append(item)
+        return item
+    except Exception:
+        return None
+
+
+def warns():
+    """本次运行收集到的观测/归属失败（回执用，只读副本）。"""
+    return list(_WARN)
+
+
 def _state_ok(st):
     """这一步执行完之后应该成立的状态，现在还在不在？（只读）
 
@@ -650,7 +675,8 @@ def _state_ok(st):
             rv = subprocess.run([PY, os.path.join(HERE, "验.py"), exp, "--timeout", "0"],
                                 capture_output=True, text=True, encoding="utf-8", errors="replace",
                                 env=ENV, creationflags=NO_WIN, timeout=30)
-        except Exception:
+        except Exception as e:
+            _warn("state_ok/验.py", e)
             return None                      # 起不来/超时：不知道，不是「成立」
         if rv.returncode == 0:
             return True
@@ -664,8 +690,8 @@ def _state_ok(st):
             try:
                 if find_window(t):
                     return True
-            except Exception:
-                pass
+            except Exception as e:
+                _warn("state_ok/find_window", e)
         return False
     return True
 
@@ -780,7 +806,8 @@ def _grab_gray(box=None):
         from PIL import ImageGrab
         im = ImageGrab.grab(bbox=box, all_screens=True) if box else ImageGrab.grab(all_screens=True)
         return im.convert("L")
-    except Exception:
+    except Exception as e:
+        _warn("grab_gray", e)          # 拿不到帧 → 判据会降级，必须留痕
         return None
 
 
@@ -795,7 +822,8 @@ def _gray_diff(a, b):
         m = d.point(lambda v: 255 if v > 16 else 0)
         hist = m.histogram()
         return hist[255], d.size[0] * d.size[1]
-    except Exception:
+    except Exception as e:
+        _warn("gray_diff", e)          # 量不到 → (None,0)，别让判据静默成 unknown
         return None, 0
 
 
@@ -960,8 +988,8 @@ def _arc_body_pass(name, dry=False, start=1):
                                     {"step_kind": kind, "blocker": blocker_phase,
                                      "blocker_ok": okb, "note": det[:120]},
                                     None, False, note_stop[:160], 0.0)
-                except Exception:
-                    pass
+                except Exception as e:
+                    _warn("real_event/arc_break_stop", e)
                 # 2026-12-13 fix（问题 arc-stop-path-crashes ②）：这里原来是 `return 1`，
                 # 而本函数其余出口一律返回 {"rc":…}，上层 _run_arc_body 走 r.get("rc",1)
                 # 当场 AttributeError（int 没有 get）——安全刹车变成未捕获异常、弧表停在半途。
@@ -999,8 +1027,8 @@ def _arc_body_pass(name, dry=False, start=1):
                     卫生.record_launch(launched_pid, st["path"],
                                        title=(TMP_STEM + ".txt") if st.get("tmpfile") else "",
                                        run_id=os.environ.get("SPINE_RUN_ID", ""))
-                except Exception:
-                    pass
+                except Exception as e:
+                    _warn("record_launch/launch", e)
         elif kind == "wait_window":
             hits = None
             titles = st["title"] if isinstance(st.get("title"), list) else [st.get("title")]
@@ -1022,8 +1050,8 @@ def _arc_body_pass(name, dry=False, start=1):
                                 卫生.record_launch(_p, st.get("path") or "", title=_t[:80],
                                                    run_id=os.environ.get("SPINE_RUN_ID", ""))
                                 break
-                except Exception:
-                    pass
+                except Exception as e:
+                    _warn("record_launch/wait_window", e)
         elif kind == "wait_process":
             # 按 exe 名等「有可见窗口」的进程，并把真实标题学回来（记进 运行\弧学习.json，不写 弧.json）
             exe = st["exe"]
@@ -1350,8 +1378,8 @@ def _arc_body_pass(name, dry=False, start=1):
             真实事件.record("arc_step", str(arc.get("name", name)), st.get("x"), st.get("y"),
                             None, None, None, _i, None, bool(ok), str(note)[:200],
                             (time.time() - t0) * 1000.0)
-        except Exception:
-            pass
+        except Exception as e:
+            _warn("real_event/arc_step", e)
         if not ok:
             # 链断点单独一条：哪条弧、第几步断的、前面几步都成过（给「失败后能不能续」做统计）
             try:
@@ -1359,8 +1387,8 @@ def _arc_body_pass(name, dry=False, start=1):
                 真实事件.record("arc_break", arc.get("name", name), None, None, None, None, None,
                                 {"step_kind": kind, "note": str(note)[:120]}, None, False,
                                 str(note)[:200], (time.time() - t0) * 1000.0)
-            except Exception:
-                pass
+            except Exception as e:
+                _warn("real_event/arc_break", e)
             _recover_log({"ok": False, "why": str(note), "effect": effect}, kind,
                          json.dumps(st, ensure_ascii=False), str(note), target=None, step=i)
             return {"rc": 1, "step": i, "kind": kind, "st": st, "note": str(note), "effect": effect}
@@ -1487,6 +1515,31 @@ def record_arc(name, ok, ms, steps):
         with open(p, "a", encoding="utf-8") as f: f.write(json.dumps(rec, ensure_ascii=False) + "\n")
     except Exception: pass
 
+def _flush_warns(who=""):
+    """把本次运行收集到的观测/归属失败落盘 + 报一行。**不改退出码**（这是留痕，不是判据）。
+
+    落点 `运行\\弧告警.jsonl`：一行一条 {ts, arc, where, err}，方便事后数「哪类观测在烂」。
+    """
+    if not _WARN:
+        return 0
+    n = len(_WARN)
+    try:
+        path = os.path.join(BASE, "运行", "弧告警.jsonl")
+        d = os.path.dirname(path)
+        if d and not os.path.isdir(d):
+            os.makedirs(d, exist_ok=True)
+        ts = time.strftime("%Y-%m-%dT%H:%M:%S+08:00")
+        with open(path, "a", encoding="utf-8") as f:
+            for it in _WARN:
+                f.write(json.dumps({"ts": ts, "arc": who, "where": it.get("where"),
+                                    "err": it.get("err")}, ensure_ascii=False) + "\n")
+    except Exception as e:
+        log("  观测告警：落盘失败 %r（%d 条留在内存）" % (e, n))
+    log("  观测告警 %d 条（观测/归属失败，不影响 rc）：%s" % (
+        n, "；".join("%s: %s" % (x.get("where"), x.get("err")) for x in _WARN[:6])))
+    return n
+
+
 def main():
     if len(sys.argv) < 2 or sys.argv[1] == "--list":
         with open(ARCS, encoding="utf-8") as f: d = json.load(f)
@@ -1502,6 +1555,7 @@ def main():
     except Exception:
         cnt = 0
     record_arc(sys.argv[1], rc == 0, (time.time() - t0) * 1000, cnt)
+    _flush_warns(sys.argv[1])
     return rc
 
 if __name__ == "__main__": sys.exit(main())
