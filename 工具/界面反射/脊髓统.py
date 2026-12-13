@@ -3718,6 +3718,33 @@ _UIA_SKIP_CLASSES = ("Engine", "UnityWndClass")   # Unity 游戏没有 UIA 树�
 _CUR_WIN_CLASS = ""   # guard_common 每次都写：这次操作落在什么类的窗口上
 
 
+def _pick_inner(best, x, y):
+    """在一层子控件里挑「包含该点、面积最小」的那个；挑不到（或读不到子控件）返回 None。
+
+    债 core-control-hit-loop-duplicate（2026-12-14）：原来 `_ctrl_at_deepest` 与
+    `control_chain_at` 各写一遍这段循环，两处都要各自维护「跳过哪些类/面积怎么比」。
+    现在这里只回答「这一层挑谁」——跳过类由调用方在入口判（_UIA_SKIP_CLASSES），
+    深度由调用方的 range(depth) 管。
+    """
+    try:
+        kids = best.GetChildren() or []
+    except Exception:
+        return None
+    pick = None
+    pick_area = None
+    for k in kids:
+        r = _ctrl_rect(k)
+        if not r:
+            continue
+        l, t, rr, b = r
+        if not (l <= x <= rr and t <= y <= b):
+            continue
+        area = max(1, (rr - l) * (b - t))
+        if pick_area is None or area < pick_area:
+            pick, pick_area = k, area
+    return pick
+
+
 def _ctrl_at_deepest(x, y, depth=6):
     """从 ControlFromPoint 的控件往下钻到「包含该点、面积最小」的那一层。
     2026-11-22（#cddedc 剪辑线实测）：ControlFromPoint 在资源管理器详细列表里返回的是
@@ -3732,22 +3759,7 @@ def _ctrl_at_deepest(x, y, depth=6):
         return None
     best = c
     for _ in range(depth):
-        try:
-            kids = best.GetChildren() or []
-        except Exception:
-            break
-        pick = None
-        pick_area = None
-        for k in kids:
-            r = _ctrl_rect(k)
-            if not r:
-                continue
-            l, t, rr, b = r
-            if not (l <= x <= rr and t <= y <= b):
-                continue
-            area = max(1, (rr - l) * (b - t))
-            if pick_area is None or area < pick_area:
-                pick, pick_area = k, area
+        pick = _pick_inner(best, x, y)
         if pick is None:
             break
         best = pick
@@ -3770,22 +3782,7 @@ def control_chain_at(x, y, depth=6):
         best = c
         for _ in range(depth):
             chain.append("%s:%s" % (best.ControlTypeName, (best.Name or "")[:24]))
-            try:
-                kids = best.GetChildren() or []
-            except Exception:
-                break
-            pick = None
-            pick_area = None
-            for k in kids:
-                r = _ctrl_rect(k)
-                if not r:
-                    continue
-                l, t, rr, b = r
-                if not (l <= x <= rr and t <= y <= b):
-                    continue
-                area = max(1, (rr - l) * (b - t))
-                if pick_area is None or area < pick_area:
-                    pick, pick_area = k, area
+            pick = _pick_inner(best, x, y)
             if pick is None:
                 break
             best = pick
