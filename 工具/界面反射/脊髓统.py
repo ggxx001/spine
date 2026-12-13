@@ -13191,17 +13191,42 @@ def _main_impl():
         # 2026-11-28（状态差）：落点像素没变，但窗口整幅或界面状态变了，也算这次动作有落地证据。
         _changed_any = bool(pixel_changed or window_changed or state_changed)
         d6["changed_any"] = _changed_any
-        # 2026-11-23（t7 F1）：改成关键字实参——历史上这里位置参数对调过一次（M12），
-        # 关键字下再对调会直接写错名字；验收 G8 还会跑主流程 5 个场景钉住映射。
-        d6["ok"] = bool(rc6 == 0 and click_verdict(
-            pixel_changed=_changed_any, ident_changed=ident_changed, focus_only=focus_only,
-            into_typed=_into_typed, focus_is_at_point=_focus_is_at_point))
+        # 2026-12-14 债 core-verdict-helpers-bypassed：**顺序固定成「先 effect 再一次 ok」**。
+        # 原来这里是「click_verdict 赋一次 ok → 80 行后用 _点击ok 覆盖」，而中间那段 why 文案
+        # 读的是被覆盖前的值——同一份「点成没点成」算两遍，前一次的 why 直接丢了。
+        # effect 只做观察记录（screen>ident>focus>none），不参与 ok 判定（原注释保留在这里）。
+        # 起因：按名字点 DSH 侧栏，坐标对、CDP 也真投递了，但点击被一层 overlay 吃掉——
+        # 只有 changed/focus 这些观察值，读回执的人分不出「点中了但界面本来就这状态」和
+        # 「点空了/被挡住」。
+        if pixel_changed:
+            d6["effect"] = "screen"
+        elif window_changed:
+            d6["effect"] = "screen_elsewhere"
+        elif state_changed:
+            d6["effect"] = "state"
+        elif ident_changed:
+            d6["effect"] = "ident"
+        elif _focus_is_at_point or _into_typed:
+            d6["effect"] = "focus"
+        else:
+            d6["effect"] = "none"
+        d6["ident_changed"] = bool(ident_changed)
+        # **唯一判决入口**：click / rclick / dbl 一律走 _点击ok（verb 自带的补充证据经 extra_ok 传进来）。
+        d6["ok"] = _点击ok(d6, rc6, pixel_changed=_changed_any, ident_changed=ident_changed,
+                           focus_only=focus_only, into_typed=_into_typed,
+                           focus_is_at_point=_focus_is_at_point)
         # 2026-11-26：前台落到了点前就存在的另一个窗口 → 明确判失败（她截图那次的真因）
         if d6.get("clicked_other_window") and d6.get("ok"):
             d6["ok"] = False
             d6["why"] = ("点完前台变成了另一个已存在的窗口（hwnd %s，目标 %s）：很可能点到了叠在上面的窗口，"
                           "不是目标窗口吃了这次点击") % (d6.get("fg_after"), d6.get("window_hwnd"))
-        if rc6 == 0 and not d6["ok"]:
+        # 2026-12-05 fix-4（指挥者裁定 1/2）：effect=none 的说明必须排在失败文案之前——
+        # _点击ok 在 effect=none 时给 True（画布/背景点击常态），落到下面的「画面没变…」分支就写错了。
+        if rc6 == 0 and d6.get("effect") == "none" and d6.get("ok"):
+            d6["why"] = ("点了，画面/控件身份/焦点都没变（effect=none）。画布/背景点击本来就这样，"
+                         "ok 保持 True；要证明「确实不该变」请传 --expect none，由判据自己抓帧判"
+                         "绿/未验证（不传＝未验证，不是失败）")
+        elif rc6 == 0 and not d6["ok"]:
             if _focus_is_typed and not _point_in_focus:
                 d6["why"] = "焦点在可输入控件上，但落点不在它的矩形内（点在边框/空白上）：不算点中输入框"
             else:
@@ -13218,69 +13243,6 @@ def _main_impl():
             d6["why"] = ("点中了：画面有变化（pixel_changed=%s，ident_changed=%s）。落点上点前是 %s，"
                           "点后焦点在 %s——不是输入框，别按输入框读这条回执"
                           % (bool(pixel_changed), bool(ident_changed), _before or "-", _fi or "-"))
-        d6["ident_changed"] = bool(ident_changed)
-        # 2026-11-26（25.17）：把「到底什么变了」单独写成 effect，别只看 ok。
-        # 起因：按名字点 DSH 侧栏，坐标对、CDP 也真投递了，但点击被一层 overlay 吃掉——
-        # 只有 changed/focus 这些观察值，读回执的人分不出「点中了但界面本来就这状态」和
-        # 「点空了/被挡住」。effect 只做观察记录（screen>ident>focus>none），不参与 ok 判定。
-        if pixel_changed:
-            d6["effect"] = "screen"
-        elif window_changed:
-            d6["effect"] = "screen_elsewhere"
-        elif state_changed:
-            d6["effect"] = "state"
-        elif ident_changed:
-            d6["effect"] = "ident"
-        elif _focus_is_at_point or _into_typed:
-            d6["effect"] = "focus"
-        else:
-            d6["effect"] = "none"
-        if d6["effect"] == "none" and globals().get("_RES_CLICK"):
-            d6["effect_hint"] = ("按名字点：界面、控件身份、焦点都没动。可能①本来就处于这个状态，"
-                                 "②点击被浮层吃掉（resolve 里 hit_check/occluded 会先报），"
-                                 "③目标不响应。别只凭 ok 判成功。")
-        # 2026-12-05（节点 4182 C3）：effect=none 不是恒定的「红」。
-        # 画布/背景点击本来就不该改变画面；「命中 + 稳定 N 帧无 diff」是这类动作的成功终态。
-        # 这里只采证据（判据那边由 验点击 的 _无变化证据 决定绿红），并给出可核对的读数：
-        #   hit          落点上点前点后都是同一个可点控件（说明这一枪打在了控件上）
-        #   stable_frames 动作后再看 N 帧，与稳定末帧逐帧一致的有几帧
-        #   max_diff     这几帧里有几帧和末帧不一致（0 = 无 diff）
-        if d6.get("effect") in (None, "none") and not d6.get("window_gone"):
-            _nc_need = 3
-            try:
-                _nc_need = max(1, int(str(arg("--no-change-frames", "3")) or 3))
-            except Exception:
-                _nc_need = 3
-            _nc_hit = bool(_type_ok and _before)
-            try:
-                if isinstance(_before, dict) and isinstance(_after, dict) and _before.get("hwnd") and _after.get("hwnd"):
-                    _nc_hit = bool(_nc_hit and int(_before["hwnd"]) == int(_after["hwnd"]))
-            except Exception:
-                pass
-            _nc_frames, _nc_flips = 0, 0
-            try:
-                _nc_base = _ph1 if _ph1 else _hash_region(_box)[0]
-                for _i_nc in range(_nc_need):
-                    time.sleep(0.04)
-                    _nc_h = _hash_region(_box)[0]
-                    if _nc_h and _nc_base and _nc_h == _nc_base:
-                        _nc_frames += 1
-                    else:
-                        _nc_flips += 1
-            except Exception as _enc:
-                _nc_flips += 1
-                d6["no_change_error"] = str(_enc)[:100]
-            d6["no_change"] = {"hit": bool(_nc_hit), "stable_frames": _nc_frames,
-                               "need": _nc_need, "max_diff": _nc_flips}
-        # 2026-12-05 fix-4（指挥者裁定 1/2）：ok 归位。上面那行 click_verdict 在 effect=none 时
-        # 恒 False —— 画布/背景点击这类正常动作被新判据打成红（复审 C1/C2）。三态交给 关卡 判。
-        d6["ok"] = _点击ok(d6, rc6, pixel_changed=_changed_any, ident_changed=ident_changed,
-                           focus_only=focus_only, into_typed=_into_typed,
-                           focus_is_at_point=_focus_is_at_point)
-        if d6.get("effect") == "none" and rc6 == 0 and d6.get("ok"):
-            d6["why"] = ("点了，画面/控件身份/焦点都没变（effect=none）。画布/背景点击本来就这样，"
-                         "ok 保持 True；要证明「确实不该变」请传 --expect none，由判据自己抓帧判"
-                         "绿/未验证（不传＝未验证，不是失败）")
         if d6["effect"] == "none" and str(d6.get("control_type") or "").lower() in ("menuitem", "menu", "menubaritem"):
             # 2026-12-01 实测：旧版 Win32 记事本「编辑」展开后点「查找」，mouse_event 与 SendInput
             # 都点不动、菜单既不触发也不关；键盘（Alt+E 再按 F）能响应。已展开的菜单由 Windows
