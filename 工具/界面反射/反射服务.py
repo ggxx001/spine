@@ -4738,6 +4738,12 @@ _JL = {"conns": 0, "waiting": 0, "refused": 0, "abandoned": 0,
        "max_conn": JSONLINE_MAX_CONN}
 
 
+# 2026-12-14（service-events-jsonline-waiter-per-conn）：等终态的两个数原来是字面量 0.1 / 300，
+# 收成具名常量并允许 env 覆盖——吐量大的客户端可以调大上限，压测时可以调小让弃等更快发生。
+JSONLINE_POLL_S = float(os.environ.get("SPINE_JSONLINE_POLL_S") or 0.1)
+JSONLINE_WAIT_MAX_S = float(os.environ.get("SPINE_JSONLINE_WAIT_S") or 300.0)
+
+
 def _jl_stats():
     """长连接面的计数：当前连接数 / 正在等终态的行数 / 超额拒过几次 / 弃等过几次。"""
     with _JL_LOCK:
@@ -4800,17 +4806,18 @@ def _jl_run(owner, verb, args, window="", conn=None):
             _JL["waiting"] += 1
         try:
             while True:
-                if ev.wait(timeout=0.1):
+                if ev.wait(timeout=JSONLINE_POLL_S):
                     break
                 if JSONLINE_PEER_CHECK and conn is not None and _jl_peer_gone(conn):
                     with _JL_LOCK:
                         _JL["abandoned"] += 1
                     log("JSONLINE-ABANDON 客户端已断开，弃等（task=%s verb=%s）" % (tid, verb))
                     break
-                if time.time() - t0 > 300:
+                if time.time() - t0 > JSONLINE_WAIT_MAX_S:
                     with _JL_LOCK:
                         _JL["abandoned"] += 1
-                    log("JSONLINE-TIMEOUT 等满 300s 仍未终态，放弃等待（task=%s verb=%s）" % (tid, verb))
+                    log("JSONLINE-TIMEOUT 等满 %.0fs 仍未终态，放弃等待（task=%s verb=%s）"
+                        % (JSONLINE_WAIT_MAX_S, tid, verb))
                     break
         finally:
             with _JL_LOCK:
