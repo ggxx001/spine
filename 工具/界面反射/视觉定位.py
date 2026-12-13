@@ -146,7 +146,12 @@ def _grab(l, t, r, b):
     return 抓屏.抓成PIL((l, t, r, b))
 
 
-def _norm(s):
+def _norm_loose(s):
+    """宽松归一化：去标点/空白后 lower，只用于相似度比较。
+
+    不返回下标映射（要映射去用 识屏._norm_with_index）——两者原本同名不同义，
+    2026-12-14 改名分开（债 locate-ocr-grab-norm-duplicate）。
+    """
     s = str(s or "")
     for ch in " \t\r\n　:：·.,，。-—_|/\\()（）[]【】'\"“”‘’":
         s = s.replace(ch, "")
@@ -154,7 +159,7 @@ def _norm(s):
 
 
 def _sim(want, text):
-    a, b = _norm(want), _norm(text)
+    a, b = _norm_loose(want), _norm_loose(text)
     if not a or not b:
         return 0.0
     if a == b:
