@@ -709,12 +709,32 @@ def stop_requested():
 
 def gate_allows(wait_seconds=12):
     """通用让位闸：她在动键鼠就等一会儿，仍不让就返回 False（整条弧停）。
-    2026-11-22：原来只有 click 走 点到位 才带闸，key/type/scroll 那些没统一问闸门。"""
+    2026-11-22：原来只有 click 走 点到位 才带闸，key/type/scroll 那些没统一问闸门。
+
+    2026-12-14（债 arc-own-yield-gate-spawn）：原来**每一轮**都 `subprocess.run([PY,
+    闸门.py, check])` 冷启一次解释器——一步 200~400ms，等位最多 12 轮就是 ~5s，全花在
+    起进程上。闸门.py 是叶子模块（只用 ctypes + 锁回执，不拉 uiautomation），进程内直调
+    `check()` 与 spawn 判的是同一个函数、同一份读数；判据一行没改，只是不再起进程。
+    import 失败（缺模块/被裁剪）才退回 spawn，行为照旧。"""
+    g = None
+    try:
+        import 闸门 as _G
+        g = _G
+    except Exception as _e:
+        log("  让位闸直调不可用（%r），退回 spawn" % (_e,))
     for i in range(max(1, int(wait_seconds))):
-        r = subprocess.run([PY, os.path.join(HERE, "闸门.py"), "check"],
-                           capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           env=ENV, creationflags=NO_WIN, timeout=20)
-        if r.returncode == 0:
+        if g is not None:
+            try:
+                rc, _why = g.check()
+            except Exception as _e:
+                log("  让位闸判定异常（%r），按拒绝处理" % (_e,))
+                return False
+        else:
+            r = subprocess.run([PY, os.path.join(HERE, "闸门.py"), "check"],
+                               capture_output=True, text=True, encoding="utf-8", errors="replace",
+                               env=ENV, creationflags=NO_WIN, timeout=20)
+            rc = r.returncode
+        if rc == 0:
             return True
         if i == 0:
             log("  让位：她正在用键鼠，等一等（最多 %ds）" % wait_seconds)
