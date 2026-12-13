@@ -19,6 +19,15 @@
 import argparse, hashlib, hmac, io, itertools, json, os, queue, re, secrets, socket, subprocess, sys, threading, time
 import urllib.error, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+# 2026-12-14 债 core-start-target-test-fixed-screen-coords 连带发现：本模块 import 同目录模块
+# （日志/落盘/回执…）。被 `spec_from_file_location` 加载（测试_反射服务_鉴权回执.py 起服务就是这样）
+# 或从别的 cwd 起时，脚本目录不在 sys.path 上 → `ModuleNotFoundError: No module named '日志'`。
+# 这里显式补一次，只影响本进程。
+_HERE0 = os.path.dirname(os.path.abspath(__file__))
+if _HERE0 not in sys.path:
+    sys.path.insert(0, _HERE0)
+
 import 日志  # 2026-12-14
 import 落盘 as _落盘  # 2026-12-14 债 core-jsonl-writer-two-impls：一行 JSON 原子落盘只在 落盘.py 实现一次（core-log-file-two-writers-no-rotation）：反射日志.txt 唯一写入口（带轮转、认 SPINE_LOG_FILE）
 
@@ -947,11 +956,15 @@ def log(m):
         日志.append(m, p=LOG)
     except Exception:
         pass
+    # 2026-12-14：这里原来写的 `line` 没有定义（stdout 那半永远 NameError 被吞掉），
+    # 于是「日志只进文件、不进 stdout」——测试_反射服务_鉴权回执 的 A6 就是靠 stdout 找
+    # AUTH-ESCAPE/AUTH-ENFORCE 留痕的，一直红。先取一次字符串，文件/stdout/stderr 三处同源。
+    _line = m if isinstance(m, str) else str(m)
     try:
-        print(line, flush=True)
+        print(_line, flush=True)
     except Exception as _e:
         try:
-            sys.stderr.write("[log-degraded] " + line + "  (" + repr(_e) + ")\n")
+            sys.stderr.write("[log-degraded] " + _line + "  (" + repr(_e) + ")\n")
             sys.stderr.flush()
         except Exception:
             pass

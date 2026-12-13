@@ -23,7 +23,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 BASE = os.path.dirname(os.path.dirname(HERE))
 RECEIPT_SCHEMA = os.path.join(BASE, "交接", "脊髓-回执schema-v1.json")
-_api_version_cache = {}
+# 2026-12-14：路径真源在 回执.DEFAULT_SCHEMA；这里保留常量只为「有个可读的默认路径」，读取统一走 回执.load_schema。
 
 # 2026-12-08（节点 e4bdc0d8）：感官总线的两条指标由 感官.py 自己报（它才知道事件计数与缓存字节）。
 # 这里只做「问一句、把行接过来」，不复制它的状态——两份计数迟早会分叉。
@@ -43,22 +43,17 @@ _SENSE_ERR_STATE = {"n": 0, "last": ""}
 
 
 def receipt_api_version():
-    """读 schema 的 api_version；按 mtime 缓存。读不到返回空串（/metrics 如实报 0 并给 error 标签）。"""
+    """读 schema 的 api_version；读不到返回空串（/metrics 如实报 0 并给 error 标签）。
+
+    2026-12-14（core-schema-reader-triplicate）：读取与缓存都归 回执.load_schema（路径+mtime 一份实现），
+    这里只做「问一句、把值接过来」——原来是**第二份**按 mtime 自己实现的读法。
+    回执.py 只 import json/os/sys，不拉 uiautomation，符合本模块「不能被拖住」的约束。
+    """
     try:
-        mt = os.path.getmtime(RECEIPT_SCHEMA)
-    except OSError:
-        return ""
-    hit = _api_version_cache.get("v")
-    if hit and hit[0] == mt:
-        return hit[1]
-    try:
-        import json
-        with open(RECEIPT_SCHEMA, encoding="utf-8") as f:
-            v = str(json.load(f).get("api_version") or "")
+        import 回执 as _R
+        return str(_R.api_version() or "")
     except Exception:
-        v = ""
-    _api_version_cache["v"] = (mt, v)
-    return v
+        return ""
 
 
 # 动词权威清单：与 脊髓统.py 的 _VERBS_QUICK 逐字一致（按变量名找，别按行号——会漂）。
@@ -539,6 +534,45 @@ def _step_lines(L):
 
 
 
+def _event_spill_lines(L):
+    """emit 的落盘开销（2026-12-14 债 events-emit-fsync-unmeasured）。
+
+    为什么单独报：emit 是点击/打字/定位热路径的必经出口，一行一 fsync；它慢下来时
+    「动作慢」和「盘慢」在别的指标里长得一样。这里给三个数：写了几行、累计/最坏耗时、
+    失败与 noflush(变异档) 各几次——noflush 被谁打开也就能查了。
+    """
+    try:
+        import 事件流 as _ev
+        st = _ev.spill_stats()
+    except Exception as e:
+        L.append("# event_spill_error %s" % repr(e)[:200])
+        return
+    L.append("# HELP spine_events_spill_total 事件流落盘次数（emit 一行一写；含 fsync 与 noflush 两档）")
+    L.append("# TYPE spine_events_spill_total counter")
+    L.append("spine_events_spill_total %d" % int(st.get("n") or 0))
+    L.append("# HELP spine_events_spill_fsync_total 其中走 fsync 的次数（动作账本硬要求）")
+    L.append("# TYPE spine_events_spill_fsync_total counter")
+    L.append("spine_events_spill_fsync_total %d" % int(st.get("fsync_n") or 0))
+    L.append("# HELP spine_events_spill_noflush_total 其中 noflush 档（SPINE_EV_MUT=noflush）的次数；"
+             ">0 说明有一行没落盘，续跑会看到断号")
+    L.append("# TYPE spine_events_spill_noflush_total counter")
+    L.append("spine_events_spill_noflush_total %d" % int(st.get("noflush_n") or 0))
+    L.append("# HELP spine_events_spill_fail_total 落盘失败次数（写不进/盘满；事件流吞异常，只在这里看得见）")
+    L.append("# TYPE spine_events_spill_fail_total counter")
+    L.append("spine_events_spill_fail_total %d" % int(st.get("fail_n") or 0))
+    L.append("# HELP spine_events_spill_ms_sum_total 落盘累计耗时（毫秒，含 os.write+fsync+close）")
+    L.append("# TYPE spine_events_spill_ms_sum_total counter")
+    L.append("spine_events_spill_ms_sum_total %.3f" % float(st.get("ms_sum") or 0.0))
+    L.append("# HELP spine_events_spill_ms_max 单次落盘最坏耗时（毫秒，进程内最大值）")
+    L.append("# TYPE spine_events_spill_ms_max gauge")
+    L.append("spine_events_spill_ms_max %.3f" % float(st.get("ms_max") or 0.0))
+    L.append("# HELP spine_events_spill_bytes_total 已写进盘的事件字节数")
+    L.append("# TYPE spine_events_spill_bytes_total counter")
+    L.append("spine_events_spill_bytes_total %d" % int(st.get("bytes") or 0))
+    if st.get("mut"):
+        L.append("# event_spill_mut %s" % st["mut"])
+
+
 def render(core, version="", pid=0, vision=None, spine=None, lease=None):
     """生成 /metrics 文本。core 由反射服务._core_snap() 提供：uptime_s/queue/tasks_total/tasks_active。
 
@@ -743,6 +777,7 @@ def render(core, version="", pid=0, vision=None, spine=None, lease=None):
     L.append("# TYPE spine_pwsh_daemon_restarts_total counter")
     L.append("spine_pwsh_daemon_restarts_total %d" % int(_sp.get("restarts") or 0))
     _step_lines(L)
+    _event_spill_lines(L)
 
     # 2026-12-08（节点 e4bdc0d8）：感官总线两条（事件计数 / 缓存字节），状态在 感官.py。
     # 2026-12-13（债 observability-sample-failure-reports-healthy）：降级时六 kind 与 cache_bytes 一律

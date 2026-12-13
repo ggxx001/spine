@@ -184,6 +184,23 @@ def inject(receipt, verb, schema=None):
 _UNSET = object()
 
 
+def norm_ms(v):
+    """耗时的唯一口径（毫秒整数，非负）。
+
+    2026-12-14 债 events-emit-fields-vs-receipt：`事件流._ms` 与 `回执.build` 原来各写一份
+    ——一边 None/bool→None、负数→None、`int(float(v))`；另一边只要不是 None 就 `int(ms)`
+    （负数留着、True 变 1、字符串直接抛）。同一次调用在事件流里报 0、在回执里报 -5，
+    HUD 与 /metrics 就对不上。现在两处都走这里。
+    """
+    try:
+        if v is None or isinstance(v, bool):
+            return None
+        n = int(float(v))
+        return n if n >= 0 else None
+    except (TypeError, ValueError):
+        return None
+
+
 def build(verb, layer, ok, why="", state=_UNSET, ms=None, **extra):
     """动作层回执的唯一构造点（2026-12-14 债 act-receipt-missing-layer-contract-state）。
 
@@ -198,8 +215,9 @@ def build(verb, layer, ok, why="", state=_UNSET, ms=None, **extra):
          "state": (bool(ok) if state is _UNSET else state)}
     if why:
         d["why"] = why
-    if ms is not None:
-        d["ms"] = int(ms)
+    _m = norm_ms(ms)
+    if _m is not None:
+        d["ms"] = _m
     d.update(extra)
     return d
 

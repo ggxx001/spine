@@ -117,6 +117,42 @@ def _unlock_file():
         pass
 
 
+# 2026-12-14 债 events-emit-fsync-unmeasured：emit 是点击/打字/定位热路径的必经出口，一行一 fsync，
+# 但「每行 fsync 到底花了多少」以前一个数都没有——动作变慢时没法判断是不是它拖的，
+# SPINE_EV_MUT=noflush 被谁打开也无从查。这里只记计数与耗时（不记内容、不加锁竞争：
+# 全是 +1/+累加，用 _LOCK 已有的线程锁就够）。
+_SPILL = {"n": 0, "fsync_n": 0, "fail_n": 0, "noflush_n": 0,
+          "ms_sum": 0.0, "ms_max": 0.0, "bytes": 0}
+
+
+def spill_stats():
+    """落盘计数快照（指标出口用）。noflush 档命中次数单列，便于回答「noflush 是谁打开的」。"""
+    with _WRITE_LOCK:            # 已持锁时 RLock 可重入，不会自锁
+        d = dict(_SPILL)
+    d["mut"] = _mut() or ""
+    return d
+
+
+def _spill_count(ok, ms, nbytes, do_fsync):
+    """落盘记账：两个档都走这里（正常档 append_jsonl、noflush 档 _spill）。
+
+    只做 +1/累加，不碰文件、不抛（emit 早已吞异常，记账更不该让动作失败）。
+    """
+    with _WRITE_LOCK:
+        _SPILL["n"] += 1
+        if do_fsync:
+            _SPILL["fsync_n"] += 1
+        else:
+            _SPILL["noflush_n"] += 1
+        _SPILL["ms_sum"] += ms
+        if ms > _SPILL["ms_max"]:
+            _SPILL["ms_max"] = ms
+        if ok:
+            _SPILL["bytes"] += nbytes
+        else:
+            _SPILL["fail_n"] += 1
+
+
 def _spill(path, do_fsync=True):
     """把 _BUF 里的字节真正写到盘上。do_fsync=True 时再 fsync 一次（taskkill /F 也不丢）。
 
@@ -127,10 +163,13 @@ def _spill(path, do_fsync=True):
     data = _BUF.get("data") or b""
     if not data:
         return True
+    _t0 = time.perf_counter()
     try:
         ok = _落盘.append_bytes(path, data, bool(do_fsync))
     except BaseException:
         ok = False
+    _ms = (time.perf_counter() - _t0) * 1000.0
+    _spill_count(bool(ok), _ms, len(data) if ok else 0, bool(do_fsync))
     if not ok:
         return False
     _BUF["data"] = b""
@@ -153,14 +192,13 @@ def _now_ts():
 
 
 def _ms(v):
-    """闸耗时：只收非负整数毫秒/秒以外的怪值一律 None（不编）。"""
-    try:
-        if v is None or isinstance(v, bool):
-            return None
-        n = int(float(v))
-        return n if n >= 0 else None
-    except (TypeError, ValueError):
-        return None
+    """闸耗时：只收非负整数毫秒/秒以外的怪值一律 None（不编）。
+
+    2026-12-14 债 events-emit-fields-vs-receipt：规则本体搬到 `回执.norm_ms`（回执同口径），
+    这里只转发。名字留着：模块内 6 处调用点与外部探针都按 `_ms` 找。
+    """
+    import 回执 as _R
+    return _R.norm_ms(v)
 
 
 def _num(v):
@@ -563,8 +601,14 @@ def _put(rec):
             # 正常档：一行一次 append_jsonl。锁已经在外层持着（跨进程 .lock），所以 lock=False；
             # **fsync=True 是动作账本的硬要求**——被 taskkill /F 打断后，这一行仍必须在盘上。
             # 不轮转：账本是增量读的游标，切成 .1 会让读端漏读（谁 fsync、谁轮转是业务口径）。
+            _t0 = time.perf_counter()
             res = _落盘.append_jsonl(path, out, seq=seq, fsync=True, lock=False,
                                      tail_bytes=_TAIL_BYTES, skip_kinds=_SKIP_KINDS)
+            # 2026-12-14 债 events-emit-fsync-unmeasured：正常档这里是真正的热路径
+            # （点击/打字/定位每次 emit 都过），计时与计数都落在一处。
+            _spill_count(res.get("seq") is not None,
+                         (time.perf_counter() - _t0) * 1000.0,
+                         len(line.encode("utf-8")), True)
             if res.get("seq") is None:
                 # 落盘失败：字节按旧行为留在 _BUF，下一次 _spill 一起冲出去（旧实现同样不丢）。
                 _BUF["data"] = (_BUF.get("data") or b"") + line.encode("utf-8")

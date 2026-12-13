@@ -29,6 +29,16 @@ EV = r"D:\嘎嘎大鱼\运行\事件流.jsonl"
 TITLE = "spine-starttarget-selftest"
 CREATE_NO_WINDOW = 0x08000000
 u32 = ctypes.WinDLL("user32", use_last_error=True)
+# 2026-12-14 债 core-start-target-test-fixed-screen-coords：本档要按屏幕尺寸摆靶窗、
+# 还要用 WindowFromPoint 判「这个点压在哪个顶层窗上」，而脊髓统那边是 per-monitor-v2 aware。
+# 本进程不设的话，150% 缩放下这里报的是虚拟化坐标、对面报物理像素，同一个 (x,y) 指的不是一个地方。
+try:
+    ctypes.windll.shcore.SetProcessDpiAwareness(2)
+except Exception:
+    try:
+        u32.SetProcessDPIAware()
+    except Exception:
+        pass
 
 ENV = {k: v for k, v in os.environ.items() if k != "SPINE_EV_PATH"}
 ENV.update({"PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"})
@@ -150,7 +160,10 @@ def main():
     root = tk.Tk()
     try:
         root.title(TITLE)
-        root.geometry("200x90+2280+1230")
+        # 靶窗放在主屏右下、留边。原来写死 +2280+1230，换小屏 / 多屏 / 缩放一变就跑到屏外，
+        # 后面 (c) 的 WindowFromPoint 也就压不到它（那是假红）。
+        _cx, _cy = int(u32.GetSystemMetrics(0)), int(u32.GetSystemMetrics(1))
+        root.geometry("200x90+%d+%d" % (max(0, _cx - 280), max(0, _cy - 220)))
         root.update()
         root.lift()
         hwnd_tk = root_hwnd(root)
@@ -180,7 +193,10 @@ def main():
         # (c) 给屏幕坐标压在某个窗口上：目标来自 window_at 反查。
         #     期望值用独立实现算（WindowFromPoint + GA_ROOT），不用「我以为的那个窗」——
         #     因为靶窗可能被别的窗口压住，规则是「坐标压在哪就是哪」。
-        x, y = 2288, 1240
+        # 取靶窗自己的中心（原来写死 2288,1240 = 「+2280+1230 再 +8/+10」的算术）。
+        _r = W.RECT()
+        u32.GetWindowRect(ctypes.c_void_p(hwnd_tk), ctypes.byref(_r))
+        x, y = (int(_r.left) + int(_r.right)) // 2, (int(_r.top) + int(_r.bottom)) // 2
         pt = W.POINT(int(x), int(y))
         under = int(u32.WindowFromPoint(pt) or 0)
         under = int(u32.GetAncestor(ctypes.c_void_p(under), 2) or under) if under else 0

@@ -9,6 +9,7 @@
 #
 #   python 测试_核心视觉.py            # 全跑
 #   python 测试_核心视觉.py -k T19     # 只跑名字含 T19 的
+import io
 import json
 import os
 import sys
@@ -146,6 +147,47 @@ def start_mock():
     return _PORT
 
 
+_CLAIM_BACKUP = {}
+
+
+def _claim_seed(port, pid):
+    """按实现的格式写一份 worker 归属记录（temp/spine_vw_owner_<port>.json）。
+
+    2026-12-13 的 fix-worker-ownership 之后，`反射服务._vw_owns_worker()` 判「这是本服务拉起的
+    worker」要读这份记录：没有记录一律 not_mine、up=0。假 worker 当然没有，于是 T19/T19b/T19d
+    全红（债 core-test-corevision-out-of-sync）。这里补的是**测试造场景**的部分，不是改判据：
+    port<=1（T19c 故意让端口上没人）要删掉记录，别让上一轮的记录借给下一例。
+    """
+    q = core._vw_claim_path(port)
+    if q not in _CLAIM_BACKUP:
+        try:
+            _CLAIM_BACKUP[q] = io.open(q, encoding="utf-8").read()
+        except OSError:
+            _CLAIM_BACKUP[q] = None
+    if int(port or 0) <= 1:
+        try:
+            os.remove(q)
+        except OSError:
+            pass
+        return
+    with io.open(q, "w", encoding="utf-8") as f:
+        json.dump({"worker_pid": int(pid), "base": core.BASE, "port": int(port),
+                   "core_pid": os.getpid(), "at": time.time(), "mode": "spawned"},
+                  f, ensure_ascii=False)
+
+
+def _claim_restore():
+    for q, old_txt in _CLAIM_BACKUP.items():
+        try:
+            if old_txt is None:
+                os.remove(q)
+            else:
+                io.open(q, "w", encoding="utf-8").write(old_txt)
+        except OSError:
+            pass
+    _CLAIM_BACKUP.clear()
+
+
 def reset_core(port):
     """把核心的 worker 端口指到假服务，并清掉 /metrics 的 1s 快照。"""
     core._VW["port"] = port
@@ -154,6 +196,7 @@ def reset_core(port):
     core._VW["restarts"] = 0
     core._VMS.update({"at": 0.0, "j": None, "m": None})
     core._VISION_PREWARM["done"] = True     # 免得 /vision 先等 12s 的锁
+    _claim_seed(port, _MOCK["pid"])        # 归属记录：判据要它才认这只 worker
 
 
 def fresh(**kw):
@@ -316,6 +359,7 @@ def main(argv):
             fail += 1
             print("  FAIL  " + fn.__name__)
             print("        " + (traceback.format_exc().strip().replace("\n", "\n        ")))
+    _claim_restore()
     print("\n%d 用例：%d 通过，%d 失败，耗时 %.2fs" % (ok + fail, ok, fail, time.time() - t0))
     return 0 if fail == 0 else 1
 
