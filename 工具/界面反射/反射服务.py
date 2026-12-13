@@ -532,7 +532,11 @@ def _own_stats(windows=None):
     names |= {str((_JOBS.get(t) or {}).get("owner") or "?") for t in jobs}
     return {"total": len(w) + len(jobs), "live": len(live) + len(jobs),
             "claims_live": len(live), "jobs_live": len(jobs),
-            "file": OWNF, "owners": sorted(names)}
+            "file": OWNF, "owners": sorted(names),
+            # 2026-12-14（债 act-owner-table-vs-lease）：点名这张表问的是**哪个维度**，
+            # 并把另一张表指出来——两套「谁在用」并存，看指标的人得知道该查哪个。
+            "table": "归属", "ttl_kind": "window-registry",
+            "see_also": "运行\\租约.json：短租（lease_id 维度、干活期间 renew、动作结束 release）"}
 
 
 def _fg_hwnd():

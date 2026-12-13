@@ -12,6 +12,16 @@
 本模块只依赖标准库 + 租约.py（`_file_lock_acquire/_file_lock_release` 带 `lease_file` 参数的那版），
 **不 import 脊髓统 / 反射服务 / 反射表**，因此谁都能 import 它，不会成环。
 
+与 `运行\租约.json`（租约.py）的分工（2026-12-14 债 act-owner-table-vs-lease）：
+  两张表都答「谁在用某个资源」，但**维度不同、寿命不同**，不能互相续期——
+  · 本表（归属）：**窗口维度**的长期注册。key=hwnd，值=owner/task/at/ttl(默认 120s)，
+    过期=空闲谁都能抢。回答「这扇窗现在归谁看」，不需要持有者一直续。
+  · 租约表（租约.py）：**干活维度**的短租。key=lease_id，值=owner/window/expires_at，
+    干活期间靠 `renew()` 续，拿不到锁时降级（lease_degraded，不发牌）。
+    回答「这次动作有没有牌」，动作结束就 release。
+  一条任务通常「先 claim 窗口归属，再 acquire 租约」；只续一边不会让另一条失效，
+  但两边都会各自过期——判「还是不是我的」时按你要问的那个维度查，别混。
+
 设计口径：
   · 互斥：进程内 RLock（同进程多线程，反射服务是 ThreadingHTTPServer）+ 跨进程锁文件
     `<归属表>.lock`（复用租约那套 O_EXCL 建锁 / 判活接管 / token 校验释放）。
