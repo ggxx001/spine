@@ -1035,7 +1035,15 @@ def _fail(results, i, r, name, st, tr, evidence_path=""):
     log(json.dumps(r, ensure_ascii=False))
     return results, i
 
-def changed_coarse_paths(a_path, b_path, pixel_thresh=12, ratio_thresh=0.01):
+# 2026-12-14（flow-diff-judges-divergent-thresholds）：两组阈值的**唯一**出处。
+# PIXEL_THR 用于「逐通道最大差」类判据（占比口径），EDGE_PX_THR 用于灰度差类（计数口径）。
+# 它们不是同一个量：12 是 RGB 通道差阈值、16 是灰度差阈值，换算关系不成立，别合并成一个数。
+PIXEL_THR = 12
+EDGE_PX_THR = 16
+
+
+    # 用谁：老流程「路径版有没有变」（1%）。要判点对了用 点到位.py --expect；内存版见 _shot_changed。
+def changed_coarse_paths(a_path, b_path, pixel_thresh=PIXEL_THR, ratio_thresh=0.01):
     """路径版「有没有变」：桌面上一直有别的窗口在动，静止两帧也有 ~0.28% 差别，阈值取 1%。
        要判「点对了」请用 点到位.py --expect，别用这个。
 
@@ -1055,7 +1063,8 @@ def changed_coarse_paths(a_path, b_path, pixel_thresh=12, ratio_thresh=0.01):
     return bool((d > pixel_thresh).mean() > ratio_thresh)
 
 
-def changed_coarse(a, b, pixel_thresh=12, ratio_thresh=0.002, min_pixels=24):
+    # 用谁：内存版粗判，0.2% 或 ≥24px——比 _shot_changed 敏感，抓小目标用它；判定「点对了」别用。
+def changed_coarse(a, b, pixel_thresh=PIXEL_THR, ratio_thresh=0.002, min_pixels=24):
     """粗判「有没有变」：占比过阈 或 变化的像素数≥24（小目标也能被抓到）。
        注意这是**粗信号**，要判定「点对了」请用 点到位.py --expect。
 
@@ -1124,7 +1133,8 @@ def _pt_box(pt, half_w=80, half_h=60):
     return (x - half_w, y - half_h, x + half_w, y + half_h)
 
 
-def _diff_px(a, b, box=None, pixel_thresh=16):
+    # 用谁：要「变了多少像素」这个量（灰度差 >16），不是「变没变」的结论。
+def _diff_px(a, b, box=None, pixel_thresh=EDGE_PX_THR):
     """两张图的灰度差 >pixel_thresh 的像素个数；box=(l,t,r,b) 区域，None=整图。
        任一张读不出、尺寸不一致 → None（unknown，不当成失败）"""
     if a is None or b is None:
@@ -1187,7 +1197,7 @@ def ahash(p):
         _prof_add("hash", (time.time() - t) * 1000.0)
 
 
-def _shot_changed(a, b, ratio_thresh=0.01):
+def _shot_changed(a, b, ratio_thresh=0.01, pixel_thresh=PIXEL_THR):
     """内存版 changed_coarse_paths：口径逐字保持（灰度?不，逐通道最大差 >12 的占比 >1%）。
 
     保持 1%：桌面静止两帧本身也有 ~0.28% 差别，阈值降了就变成「永远 changed=True」。
@@ -1208,7 +1218,7 @@ def _shot_changed(a, b, ratio_thresh=0.01):
             d = cv2.absdiff(a, b).max(axis=2)
         if d is None:
             d = np.abs(a.astype(np.int16) - b.astype(np.int16)).max(axis=2)
-        return bool((d > 12).mean() > float(ratio_thresh))
+        return bool((d > pixel_thresh).mean() > float(ratio_thresh))
     except Exception:
         return None
 
