@@ -649,7 +649,9 @@ def name_dfs(win, needle, cap_nodes=140, budget_ms=120):
     # limit 说明「没扫完」是预算到点(budget)还是节点上限(cap)；blocked 是哪支子树 GetChildren 不返回。
     diag.update(ms=int((time.perf_counter() - t0) * 1000),
                 nodes_seen=stat.get("nodes") or 0,
+                nodes_scanned=stat.get("nodes") or 0,
                 truncated=bool(stat.get("truncated")),
+                truncated_by=stat.get("limit"),
                 limit=stat.get("limit"), blocked=stat.get("blocked"),
                 named=stat.get("named"))
     if hit is None:
@@ -1092,13 +1094,14 @@ def win32_children(hwnd, budget_ms=None, diag=None):
     「只枚举了一部分」这个事实原先随返回值一起丢了，调用方只能按「没有」处理。
     传 diag（dict）进来就把这件事写进去：truncated=True / nodes_scanned=已枚举数；
     不传就与旧行为完全一致（老调用方一行都不用改）。"""
+    import 遍历预算 as _预算
     rows = []
-    t0 = time.perf_counter()
+    _b = _预算.预算(budget_ms=budget_ms, mode="hwnd-enum")
 
     def cb(h, lp):
-        if budget_ms and (time.perf_counter() - t0) * 1000.0 > budget_ms:
+        if not _b.tick():
             if isinstance(diag, dict):
-                diag.update(truncated=True, nodes_scanned=len(rows), budget_ms=budget_ms)
+                diag.update(_b.diag(nodes_scanned=len(rows)))
             return False
         c = ctypes.create_unicode_buffer(256)
         u32.GetClassNameW(h, c, 256)
@@ -1113,9 +1116,8 @@ def win32_children(hwnd, budget_ms=None, diag=None):
 
     u32.EnumChildWindows(wt.HWND(hwnd), EnumProc(cb), 0)
     if isinstance(diag, dict):
-        diag.setdefault("truncated", False)
-        diag.setdefault("nodes_scanned", len(rows))
-        diag.setdefault("budget_ms", budget_ms)
+        for _k, _v in _b.diag(nodes_scanned=len(rows)).items():
+            diag.setdefault(_k, _v)
     return rows
 
 
@@ -3524,6 +3526,10 @@ def _text_probe(win, needle, timeout_ms=TEXT_TIMEOUT_MS, cap=TEXT_CAP_NODES, ign
     if walk_stop:
         out["walk_truncated"] = True
         out["walk_stop"] = walk_stop
+        # 统一口径（债 locate-dfs-budget-skeleton）：别处用 truncated/truncated_by，这里同义
+        out["truncated"] = True
+        out["truncated_by"] = {"deadline": "budget", "cap": "cap"}.get(walk_stop, walk_stop)
+        out["nodes_scanned"] = seen
     if root is None:
         if walk_stop == "deadline":
             out.update(kind="unsupported",
@@ -3748,24 +3754,17 @@ def _scan_named_nodes(win, *, budget_ms=TEXT_RESCAN_BUDGET_MS, cap=TEXT_CAP_NODE
 
     返回 (nodes, diag, err)；diag: ms / nodes_seen / named / truncated / cap / budget_ms。
     """
-    t0 = time.perf_counter()
-    diag = {"ms": 0, "nodes_seen": 0, "named": 0, "truncated": False,
-            "cap": cap, "budget_ms": budget_ms}
+    import 遍历预算 as _预算
+    _b = _预算.预算(budget_ms=budget_ms, cap=cap, mode="uia-bfs")
     try:
         root = _ctrl_of(win)
     except Exception as e:
-        diag["ms"] = int((time.perf_counter() - t0) * 1000)
-        return [], diag, "拿不到窗口控件：%s: %s" % (type(e).__name__, e)
-    out, q, seen = [], [root], 0
+        return [], _b.diag(nodes_seen=0, named=0), "拿不到窗口控件：%s: %s" % (type(e).__name__, e)
+    out, q = [], [root]
     while q:
-        if seen >= cap:
-            diag["truncated"] = True
-            break
-        if (time.perf_counter() - t0) * 1000.0 > budget_ms:
-            diag["truncated"] = True
+        if not _b.tick():
             break
         c = q.pop(0)
-        seen += 1
         try:
             nm = c.Name or ""
         except Exception:
@@ -3777,10 +3776,7 @@ def _scan_named_nodes(win, *, budget_ms=TEXT_RESCAN_BUDGET_MS, cap=TEXT_CAP_NODE
             q.extend(c.GetChildren() or [])
         except Exception:
             pass
-    diag["ms"] = int((time.perf_counter() - t0) * 1000)
-    diag["nodes_seen"] = seen
-    diag["named"] = len(out)
-    return out, diag, None
+    return out, _b.diag(nodes_seen=_b.n, named=len(out)), None
 
 
 def _name_controls(win, needle, deadline_ms=220, cap=TEXT_CAP_NODES + 200):
@@ -3792,7 +3788,9 @@ def _name_controls(win, needle, deadline_ms=220, cap=TEXT_CAP_NODES + 200):
     t0 = time.perf_counter()
     rows, d, err = _scan_named_nodes(win, budget_ms=deadline_ms, cap=cap)
     diag = {"ms": int((time.perf_counter() - t0) * 1000), "nodes_seen": d.get("nodes_seen", 0),
-            "named": d.get("named", 0), "truncated": bool(d.get("truncated"))}
+            "nodes_scanned": d.get("nodes_scanned", d.get("nodes_seen", 0)),
+            "named": d.get("named", 0), "truncated": bool(d.get("truncated")),
+            "truncated_by": d.get("truncated_by")}
     if err:
         diag["ms"] = int((time.perf_counter() - t0) * 1000)
         return [], diag, err
