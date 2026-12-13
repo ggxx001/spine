@@ -7665,10 +7665,17 @@ def _target_mod():
     代价：改了 目标.py 要重启服务或设 SPINE_TARGET_RELOAD=1 才生效。
     """
     key = "_spine_target_mod_v1"
-    m = sys.modules.get(key)
+    # 2026-12-14（债 core-target-module-two-paths）：本文件里既有 `import 目标` 也有
+    # `_target_mod()`，两条路原来各拿一个模块对象——`sys.modules` 里躺着「目标」与
+    # 「_spine_target_mod_v1」两份，模块级状态（`_LOCATE_DRY` 只读闸、L0 存储、语义
+    # 初始化）互不可见：`import 目标` 那边设的只读，热载这份看不见，反之亦然。
+    # 现在两条路共用同一个对象：先看「目标」（真 import 过的），再看旧 key，
+    # 载入后两边都登记。
+    m = sys.modules.get("目标") or sys.modules.get(key)
     if m is not None and not os.environ.get("SPINE_TARGET_RELOAD"):
         return m
     m = _load_sibling("目标.py", "spine_target")
+    sys.modules["目标"] = m
     sys.modules[key] = m
     return m
 
