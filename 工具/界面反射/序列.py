@@ -19,6 +19,7 @@ from PIL import ImageGrab
 import 抓屏  # 2026-12-13（sense-screenshot-three-impls）：抓屏唯一实现（叶子模块）
 import 锁回执 as _锁  # 2026-12-13（core-lock-blocked-receipt-clones）：锁被占/闸门拒回执的唯一构造器
 import 落盘 as _落盘  # 2026-12-14 债 flow-sequence-scattered-append-logs：追加统一走这里
+import 落地  # 2026-12-14 债 act-type-proof-two-standards：「字落没落」只认这一处判据
 
 # —— Win32 结构体：唯一一份（债 flow-ctypes-struct-inline-redef，2026-12-14）——
 # 以前 _fg_focus 与 _caret_point 各在函数体里写一遍逐字相同的 _GTI（12 字段），
@@ -772,13 +773,16 @@ def _caret_point(hwnd):
 
 
 def _wait_text(win, base, secs=0.6, every=0.1):
-    """等窗口文本离开 base（最多 secs 秒）；离开就返回新文本，没变返回 None。"""
+    """等窗口文本离开 base（最多 secs 秒）；离开就返回新文本，没变返回 None。
+
+    「离没离开」的判据在 落地.变了（读空不算变）；这里只管轮询节奏。
+    """
     try:
         _t = time.time() + float(secs)
         while time.time() < _t:
             time.sleep(every)
             _b = window_text(win)
-            if _b and _b != base:
+            if 落地.变了(base, _b):
                 return _b
     except Exception:
         pass

@@ -5,6 +5,7 @@
 # 口径：动作.ps1 仍是后备（SPINE_MOTOR=ps），两边输出同形：一行 JSON。
 import os, sys, json, time, ctypes, functools
 import 回执
+import 落地
 from ctypes import wintypes
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -703,8 +704,14 @@ def _clip_set(text):
 
 
 @_entry_gate("type", keyboard=True)
-def human_type(text):
-    """走剪贴板粘贴（中文/特殊字符安全），存→贴→尽力恢复，与 输入序列.ps1 一致。"""
+def human_type(text, verify_hwnd=0):
+    """走剪贴板粘贴（中文/特殊字符安全），存→贴→尽力恢复，与 输入序列.ps1 一致。
+
+    2026-12-14（债 act-type-proof-two-standards）：本函数自己只证明「剪贴板写进去了、^v 发出去了」。
+    「字有没有真进窗口」的判据在 落地.py：给了 verify_hwnd 就当场读前后文本并写 landed，
+    没给就 landed=None（＝**没验**，不是绿）。以前回执只有 ok:True，调用方分不清「发了」和「落了」。
+    """
+    before = 落地.读窗口文本(verify_hwnd) if verify_hwnd else ""
     saved, saved_ok = None, False
     try:
         saved = _clip_get()
@@ -723,8 +730,18 @@ def human_type(text):
             restored = True
     except Exception:
         pass
-    _log_i("TYPE %d chars (clipboard); saved=%s restored=%s" % (len(text), saved_ok, restored))
-    return {"chars": len(text), "clipboard_saved": saved_ok, "clipboard_restored": restored}
+    landed, after = (None, "")
+    if verify_hwnd:
+        landed, after = 落地.等落定(verify_hwnd, before, text, 0.6)
+    _log_i("TYPE %d chars (clipboard); saved=%s restored=%s verified=%s landed=%s"
+           % (len(text), saved_ok, restored, bool(verify_hwnd), landed))
+    out = {"chars": len(text), "clipboard_saved": saved_ok,
+           "clipboard_restored": restored, "verified": bool(verify_hwnd), "landed": landed}
+    if verify_hwnd:
+        out["text_before_len"] = len(before or "")
+        out["text_after_len"] = len(after or "")
+        out["want_n"] = 落地.WANT_N
+    return out
 
 
 def probe():
@@ -834,7 +851,7 @@ def run_cli(argv):
         elif action == "key":
             out = human_key(g("-Keys", ""))
         elif action == "type":
-            out = human_type(g("-Text", ""))
+            out = human_type(g("-Text", ""), int(g("-VerifyHwnd", "0") or 0))
         else:
             return 2, json.dumps(回执.build(action, "action", False,
                                             why="未知动作：%s" % action), ensure_ascii=False)
