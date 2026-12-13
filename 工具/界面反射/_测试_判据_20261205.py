@@ -43,6 +43,14 @@ def case(fn):
 
 
 # ---------------------------------------------------------------- 变化判据：diff_mask
+# 诊断文案片段（**不是契约**）：判据/找控件给的 why 是给人看的，改文案不该让测试假红，
+# 但也不能完全不验——这里只钉「是哪一类失败」的特征片段，改文案时改这三个常量一处即可。
+# 2026-12-14（tst-judge-assert-by-name-rest）：原先三处直接写中文字面量在断言里。
+MSG_NOT_FOUND = "没找到"
+MSG_OVER_BUDGET = "超预算"
+MSG_NA = "不适用"
+
+
 @case
 def diff_mask_floor_exact():
     """差值正好等于 floor(8) 不算变化：8 > 8 为假。"""
@@ -383,7 +391,7 @@ def find_control_missing():
         c, why = E.find_control(1, "不存在")
     finally:
         E._uia_safe = old
-    assert c is None and "没找到" in why, (c, why)
+    assert c is None and MSG_NOT_FOUND in why, (c, why)
 
 
 @case
@@ -422,7 +430,7 @@ def find_control_budget_boundary():
         c, why = E.find_control(1, "目标")
     finally:
         E._uia_safe = old
-    assert c is None and "超预算" in why, (c, why)
+    assert c is None and MSG_OVER_BUDGET in why, (c, why)
 
 
 # ---------------------------------------------------------------- 回执：_type_ok
@@ -729,8 +737,11 @@ def 关卡_click_只信settle自报不算稳定绿_缺帧记未验证():
     与 判无变化 同一构造的裁定一致（那边同样记未验证），口径统一在 _三帧稳定。"""
     r = Y.关卡("click", _点击(target_rect=None))
     assert r["pass"] is True and r["gate_pass"] is False and r["级别"] == "未验证", r
-    assert "稳定绿" in r["拒因"] and "未验证" in r["拒因"], r
-    _c = [c for c in r["checks"] if c["判据"].startswith("稳定绿")][0]
+    # 2026-12-14（债 tst-judge-assert-by-name）：这里原来断言「拒因」里含中文子串「稳定绿」「未验证」。
+    # 判据层的契约键是 ASCII id（判据验收.判据键），「拒因」只是拼给人看的显示文案——
+    # 改一个字就假红，文案里恰好含这词又假绿。改成按 id 取 check、看它的三态字段。
+    _c = [c for c in r["checks"] if c.get("id") == "stable_green"][0]
+    assert _c["绿"] is None and _c["允许未验证"] is True, _c
     assert "settle_confirmed=True" in _c["why"] and "自抓 0/0" in _c["why"], _c
     assert "缺的是" in _c["why"], _c
 
@@ -966,7 +977,7 @@ def 关卡_type_纯按键输入不适用终态匹配():
         r = Y.关卡("type", _打字(), 输入="{ENTER}", 后文本="", 稳定=True, 轮询=2)
     assert r["pass"] is True, r
     why = [c for c in r["checks"] if c["判据"].startswith("终态匹配")][0]["why"]
-    assert "不适用" in why, r
+    assert MSG_NA in why, r
 
 
 @case
