@@ -1318,8 +1318,7 @@ def _run_verb_subproc(verb, args, dry, parent, timeout):
     if parent:
         cmd += ["--trace-parent", str(parent)]
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           env=ENV, creationflags=NO_WIN, timeout=timeout)
+        p = _run_argv(cmd, timeout=timeout, raise_timeout=True)
         blob = ((p.stdout or "") + (p.stderr or "")).strip()
         rc = p.returncode
     except Exception as e:
@@ -1691,18 +1690,38 @@ def plan_cmd():
     return 2, json.dumps({"ok": False, "why": "未知 plan 子命令：%s（list/show/save/run/step）" % sub}, ensure_ascii=False)
 
 
+def _run_argv(argv, timeout=None, raise_timeout=False):
+    """跑一个外部命令的唯一出口：编码 / errors / env / creationflags 只在这里定一次。
+
+    债 core-subprocess-inline-runs（2026-12-14）：`run_py` / `run_ps` 之外还有三处内联
+    `subprocess.run`（步执行、查规则、隔离单步），参数看着像但各写一遍——以后要改
+    encoding 或 creationflags，得记得改四处。现在全部走这里。
+
+    raise_timeout=False（默认）时超时不抛，回一个 rc=1 + "timeout" 的 CompletedProcess，
+    省得每个调用方都要写一层 try；需要按「超时」给不同回执的调用方传 True，自己 catch。
+    """
+    kw = dict(capture_output=True, text=True, encoding="utf-8", errors="replace",
+              env=ENV, creationflags=NO_WIN)
+    if timeout is not None:
+        kw["timeout"] = timeout
+    try:
+        return subprocess.run(argv, **kw)
+    except subprocess.TimeoutExpired:
+        if raise_timeout:
+            raise
+        return subprocess.CompletedProcess(argv, 1, "", "timeout")
+
+
 def run_py(script, *args, timeout=300):
     # review-13：调用方把 arg() 的 None 直接拼进来时，list2cmdline 会抛 TypeError
     # （learn --dry 就是这条）。统一在唯一出口滤掉 None，调用方不必各自记得。
     _argv = [str(a) for a in args if a is not None]
-    r = subprocess.run([PY, os.path.join(HERE, script)] + _argv, capture_output=True, text=True,
-                       encoding="utf-8", errors="replace", env=ENV, creationflags=NO_WIN, timeout=timeout)
+    r = _run_argv([PY, os.path.join(HERE, script)] + _argv, timeout=timeout)
     return r.returncode, ((r.stdout or "") + (r.stderr or "")).strip()
 
 def run_ps(*args, timeout=120):
-    r = subprocess.run(["pwsh", "-NoProfile", "-STA", "-File", os.path.join(HERE, "动作.ps1")] + list(args),
-                       capture_output=True, text=True, encoding="utf-8", errors="replace",
-                       env=ENV, creationflags=NO_WIN, timeout=timeout)
+    r = _run_argv(["pwsh", "-NoProfile", "-STA", "-File", os.path.join(HERE, "动作.ps1")] + list(args),
+                  timeout=timeout)
     return r.returncode, ((r.stdout or "") + (r.stderr or "")).strip()
 
 # 2026-11-24：动作层本地化。动作.ps1 每次要起 pwsh(≈370ms) + Add-Type 编译 C#(≈700ms) + 两次 python(≈210ms)，
@@ -4383,8 +4402,7 @@ def check_rules(action, interface=""):
     args = [PY, os.path.join(HERE, "查规则.py"), "--action", action]
     if interface: args += ["--interface", interface]
     if action == "click" and not (has("--tpl") or has("--kind")): args.append("--no-target")
-    r = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                       env=ENV, creationflags=NO_WIN, timeout=60)
+    r = _run_argv(args, timeout=60)
     try: return json.loads((r.stdout or "").strip().splitlines()[-1])
     except Exception: return {"count": 0, "rules": [], "blocked": False}
 
@@ -8201,10 +8219,8 @@ def _run_op_isolated(verb, argv, timeout_ms):
     下一次请求可能踩到；子进程被杀只影响这一条回执。
     """
     try:
-        p = subprocess.run([PY, os.path.join(HERE, "脊髓统.py")] + list(argv[1:]),
-                           capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           env=ENV, creationflags=NO_WIN,
-                           timeout=max(0.05, float(timeout_ms) / 1000.0))
+        p = _run_argv([PY, os.path.join(HERE, "脊髓统.py")] + list(argv[1:]),
+                      timeout=max(0.05, float(timeout_ms) / 1000.0), raise_timeout=True)
         return p.returncode, ((p.stdout or "") + (p.stderr or "")).strip(), False
     except subprocess.TimeoutExpired:
         d = {"ok": False, "reason": "timeout", "timeout_ms": timeout_ms,
