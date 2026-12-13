@@ -143,11 +143,6 @@ def _engine_choice():
     return "windows" if _win_engine() is not None else "rapid"
 
 
-def _grab(box):
-    """屏幕一块 → PIL.Image（实现见 抓屏.py）；抓不到返回 None，原因见 抓屏.抓 的 kind。"""
-    return 抓屏.抓成PIL(tuple(box))
-
-
 def capture_window(hwnd):
     """把窗口画到内存里再识别，而不是截屏幕 —— 走 PrintWindow，被遮挡的窗口也能拿到自己的画面。
 
@@ -270,7 +265,9 @@ def ocr_box(box, min_score=0.45, hwnd=None, engine=None, image=None):
         w, h = box[2] - box[0], box[3] - box[1]
         if w < 8 or h < 8:
             return [], "区域太小"
-        im = _grab(box)
+        # 2026-12-14 债 locate-ocr-grab-norm-duplicate：原来这里是本文件的 _grab 薄壳，
+        # 与 视觉定位._grab 各一份、都只转发 抓屏.抓成PIL。薄壳去掉，直接调唯一实现。
+        im = 抓屏.抓成PIL(tuple(box))
         imeta = {"via": "screen", "rect": box}
     t0 = time.time()
     choice = engine if engine in ("windows", "rapid") else _engine_choice()

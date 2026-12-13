@@ -1845,7 +1845,7 @@ def main(argv):
         _real_find = P.find_text
         _seen_min = []
 
-        def _fake_ocr_box(box, min_score=None, engine=None, hwnd=None):
+        def _fake_ocr_box(box, min_score=None, engine=None, hwnd=None, image=None):
             """按 min_score 真过滤（模拟引擎侧门槛），并记下收到的门槛值。"""
             _seen_min.append(min_score)
             _thr = 0.0 if min_score is None else float(min_score)
@@ -1853,7 +1853,7 @@ def main(argv):
             items = [item] if item["score"] >= _thr else []
             return items, {"ok": True, "engine": "fake", "n": len(items), "ms": 1}
 
-        def _mid_ocr_box(box, min_score=None, engine=None, hwnd=None):
+        def _mid_ocr_box(box, min_score=None, engine=None, hwnd=None, image=None):
             _thr = 0.0 if min_score is None else float(min_score)
             item = {"text": "低分字", "box": [10, 10, 20, 20], "center": [20, 20], "score": 0.72}
             items = [item] if item["score"] >= _thr else []
