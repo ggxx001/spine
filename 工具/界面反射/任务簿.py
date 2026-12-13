@@ -40,6 +40,7 @@
 `sys.argv` 换成 `[脊髓统.py, verb, *args]` 再调 `脊髓统.main()`，即复用脊髓统自己的动词
 执行路径（STOP 闸 / 租约预检 / 归属守卫 / 规则检查 / 统一回执全都在那条路上）。
 """
+import threading
 import hashlib
 import json
 import os
@@ -469,12 +470,24 @@ def _args_to_argv(args):
     return out
 
 
-def run_verb(verb, args=None, timeout_s=None):
-    """默认执行器：进程内复用脊髓统的动词执行路径。
+_ARGV_LOCK = threading.Lock()
 
-    换 sys.argv 再调 `脊髓统.main()`——STOP 闸、租约预检、归属守卫、规则检查、统一回执
-    全在 main→_main_impl 那条既有路上，任务簿这里一个都不重写。
-    返回 (rc, receipt_dict, meta)。
+
+def run_verb(verb, args=None, timeout_s=None):
+    """默认执行器：进程内复用脊髓统的动词执行路径。返回 (rc, receipt_dict, meta)。
+
+    **为什么让「簿记模块」反向依赖最上层 CLI**（债 act-taskbook-runverb-mutates-argv 问的就是这个）：
+    一步动作要过的关——STOP 闸、`--help` 出口、参数闸、句柄/租约/归属守卫、规则检查、统一回执
+    ——全在 `脊髓统.main()→_main_impl()` 那条既有路上。任务簿要是自己再实现一遍，就是第二份
+    闸门；改造它们、或者只抄其中几段，都会让「task step 走的关」与「她手动敲命令走的关」分叉。
+    分层的代价比不上闸门分叉的代价，所以这里刻意倒置，并且只在这一处倒置。
+
+    **并发**：`_main_impl()` 读 `sys.argv`，所以换 argv 这一段必须独占——`_ARGV_LOCK` 把
+    「换 argv → 调 main → 还原」整段框起来。以前没有这把锁，同一进程里两个 step 并发时，
+    后一个的 argv 会在前一个 `_main_impl()` 跑到一半时把它换掉，于是两个 step 各自拿到对方
+    的动词/参数（回执里的 verb 与 step 对不上，且不报错）。跨进程不用锁：各自一份 sys.argv。
+
+    **argv 一定还原**：`finally` 里无条件 `sys.argv = old`（异常路径也走这条）。
     """
     verb = str(verb or "").strip()
     if not verb:
@@ -483,13 +496,14 @@ def run_verb(verb, args=None, timeout_s=None):
         raise 簿错("bad_step_verb", "步骤 verb=%r 会让任务驱动自己" % verb)
     argv = ["脊髓统.py", verb] + _args_to_argv(args)
     import 脊髓统 as S          # 延迟导入：任务簿被别的工具 import 时不拖 600KB 进来
-    old = sys.argv
     t0 = time.time()
-    sys.argv = argv
-    try:
-        rc, blob = S.main()
-    finally:
-        sys.argv = old
+    with _ARGV_LOCK:
+        old = sys.argv
+        sys.argv = argv
+        try:
+            rc, blob = S.main()
+        finally:
+            sys.argv = old
     ms = int((time.time() - t0) * 1000)
     try:
         rec = json.loads(blob) if isinstance(blob, str) else blob
