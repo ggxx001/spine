@@ -647,13 +647,7 @@ def lesson_hint(verb, window=None):
     缓存 60 秒，读不到就静默返回 None——教训不该影响动作本身。"""
     try:
         if _LESSON["data"] is None or (time.time() - _LESSON["at"]) > 60:
-            import importlib.util as _iu
-            _p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "脊髓教训.py")
-            if not os.path.exists(_p):
-                return None
-            _spec = _iu.spec_from_file_location("_spine_lesson", _p)
-            _m = _iu.module_from_spec(_spec)
-            _spec.loader.exec_module(_m)
+            _m = _load_sibling("脊髓教训.py", "_spine_lesson")
             _LESSON["mod"] = _m
             _LESSON["data"] = True
             _LESSON["at"] = time.time()
@@ -666,11 +660,7 @@ def lessons_cmd():
     """2026-11-24：把 教训.json 重新聚合一次并汇报——她问「你学到什么了」时用这个。
     只读 trace.jsonl，不动键鼠。"""
     try:
-        import importlib.util as _iu
-        _p = os.path.join(HERE, "脊髓教训.py")
-        _spec = _iu.spec_from_file_location("_spine_lessons_cmd", _p)
-        _m = _iu.module_from_spec(_spec)
-        _spec.loader.exec_module(_m)
+        _m = _load_sibling("脊髓教训.py", "_spine_lessons_cmd")
         rows = _m.load()
         d = _m.build(rows)
         with open(_m.OUT_JSON, "w", encoding="utf-8") as _f:
@@ -2249,10 +2239,7 @@ def _run_motor_raw(*args, timeout=120):
     global _SPINE_MOTOR
     if _SPINE_MOTOR is None:
         try:
-            import importlib.util as _ilm
-            _spm = _ilm.spec_from_file_location("spine_motor", os.path.join(HERE, "动作_本地.py"))
-            _m = _ilm.module_from_spec(_spm)
-            _spm.loader.exec_module(_m)
+            _m = _load_sibling("动作_本地.py", "spine_motor")
             _SPINE_MOTOR = _m
         except Exception as _e:
             _SPINE_MOTOR = False
@@ -2282,6 +2269,27 @@ MODE = "careful" if _VP.有("careful") else ("fast" if _VP.有("fast") else "fas
 # would_type="--json" chars=6 且 folded=false），一个 token 被解释两次。
 # 现在一律问 _VP（动词参数.py）：一次扫描成一个视图，`--k=v` 也认，标记过 -- 之后不再当旗标。
 # 调用签名一字未改（`arg("--window", "")` / `has("--dry")`），所以 196+106 个调用点不动。
+def _load_sibling(rel, mod_name=None):
+    """动态加载同目录兄弟模块——**唯一实现**（2026-12-14 债 core-dynamic-sibling-loads）。
+
+    原先本文件里这段样板出现 11 次（spec_from_file_location + module_from_spec +
+    exec_module），各处 mod_name、异常处理、是否缓存都不一样，改一处忘一处。
+    现在只留这一个函数：`rel` 是相对 HERE 的文件名（也可传绝对路径），`mod_name`
+    只是给 traceback 看的（默认由文件名派生）。**缓存不在这里做**——需要缓存/热载的
+    调用方（脊髓教训 60s、动作_本地 一次、判据验收 按 mtime、目标 sys.modules）各自
+    保留原来的那份缓存判断，这里只管「把文件变成模块」。
+    """
+    import importlib.util as _iu
+    fp = rel if os.path.isabs(rel) else os.path.join(HERE, rel)
+    name = mod_name or ("_spine_" + os.path.basename(fp).replace(".", "_"))
+    spec = _iu.spec_from_file_location(name, fp)
+    if spec is None or spec.loader is None:
+        raise ImportError("加载不了兄弟模块：%s" % fp)
+    m = _iu.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
 def _argname(name):
     return name[2:] if isinstance(name, str) and name.startswith("--") else name
 
@@ -2607,10 +2615,7 @@ def status():
         # 2026-11-23.7：status 直接带「最近的变更」，只看版本号不知道改了什么（她 23:53 要的）
         # 规则复用 发布.py，避免两套解析；读不到就算了，不能因为状态行拖挂 status
         try:
-            import importlib.util as _ilu
-            _sp = _ilu.spec_from_file_location("spine_release", os.path.join(HERE, "发布.py"))
-            _m = _ilu.module_from_spec(_sp)
-            _sp.loader.exec_module(_m)
+            _m = _load_sibling("发布.py", "spine_release")
             _head, _date = _m.latest_entry()
             if _head:
                 out["spine_latest"] = _head[:100]
@@ -4299,9 +4304,7 @@ def see():
         # 2026-11-20 敏化（这条才是真路径）：模板命中后、点击前，用该模板的历史成功率降权
         if box and tpl:
             try:
-                import importlib.util as _il5
-                _sp5 = _il5.spec_from_file_location("elem_fb4", os.path.join(HERE, "元素反馈.py"))
-                _fb5 = _il5.module_from_spec(_sp5); _sp5.loader.exec_module(_fb5)
+                _fb5 = _load_sibling("元素反馈.py")
                 _score5 = 0.0
                 if isinstance(_whole, dict):
                     _score5 = float(_whole.get("score") or 0)
@@ -4337,9 +4340,7 @@ def see():
                     except Exception:
                         pass
                     try:
-                        import importlib.util as _il
-                        _spec = _il.spec_from_file_location("probe_m", os.path.join(HERE, "探针.py"))
-                        _pm = _il.module_from_spec(_spec); _spec.loader.exec_module(_pm)
+                        _pm = _load_sibling("探针.py")
                         _wr = _pm.win_rect(_win)
                         if _wr:
                             rc0.left, rc0.top, rc0.right, rc0.bottom = _wr[0], _wr[1], _wr[0] + _wr[2], _wr[1] + _wr[3]
@@ -4381,9 +4382,7 @@ def see():
                 note = note + " | " + _unverified[:60]
             # 2026-11-20：把「用上了没有」回写进元素库 —— 没有这条，遗忘和敏化都没有数据
             try:
-                import importlib.util as _il2
-                _sp2 = _il2.spec_from_file_location("elem_fb", os.path.join(HERE, "元素反馈.py"))
-                _fb = _il2.module_from_spec(_sp2); _sp2.loader.exec_module(_fb)
+                _fb = _load_sibling("元素反馈.py")
                 _key = tpl or kind or ""
                 _ok = (rc2 == 0) and ("未验" not in _unverified)
                 _r = _fb.record(_key, _ok, "see+click" + ("" if _ok else "(unverified)"))
@@ -6425,10 +6424,7 @@ def _click_samples(cx, cy, d6, img, box):
     """
     out = {"saved": None, "near": 0}
     try:
-        import importlib.util as _il
-        _sp = _il.spec_from_file_location("elem_fb_click", os.path.join(HERE, "元素反馈.py"))
-        _fb = _il.module_from_spec(_sp)
-        _sp.loader.exec_module(_fb)
+        _fb = _load_sibling("元素反馈.py")
         try:
             lib = json.load(open(os.path.join(HERE, "学习到的元素.json"), encoding="utf-8"))
             near = []
@@ -7142,12 +7138,7 @@ def _判据模块():
     if mt is None:
         return None, "判据验收.py 不存在：%s" % p
     try:
-        import importlib.util
-        spec = importlib.util.spec_from_file_location("判据验收_生产", p)
-        if spec is None or spec.loader is None:
-            return None, "判据验收.py 加载不了 spec：%s" % p
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
+        mod = _load_sibling(p, "判据验收_生产")
         _判据缓存.update({"path": p, "mtime": mt, "mod": mod})
         return mod, None
     except Exception as _ehl:
@@ -7677,10 +7668,7 @@ def _target_mod():
     m = sys.modules.get(key)
     if m is not None and not os.environ.get("SPINE_TARGET_RELOAD"):
         return m
-    import importlib.util as _ilu
-    spec = _ilu.spec_from_file_location("spine_target", os.path.join(HERE, "目标.py"))
-    m = _ilu.module_from_spec(spec)
-    spec.loader.exec_module(m)
+    m = _load_sibling("目标.py", "spine_target")
     sys.modules[key] = m
     return m
 
@@ -11241,9 +11229,7 @@ def _main_impl():
             return 1, json.dumps({"ok": False, "why": "OCR 没找到该文字"}, ensure_ascii=False)
         # 2026-11-20 敏化（修）：这里在 main() 的 OCR 分支，没有 kind；键要用 OCR 出来的文字
         try:
-            import importlib.util as _il3
-            _sp3 = _il3.spec_from_file_location("elem_fb2", os.path.join(HERE, "元素反馈.py"))
-            _fb2 = _il3.module_from_spec(_sp3); _sp3.loader.exec_module(_fb2)
+            _fb2 = _load_sibling("元素反馈.py")
             _tkey = str(_cands[0].get("text") or "")
             _pen = _fb2.penalty(_tkey) if _tkey else 1.0
             _raw = float(_cands[0].get("score") or 0)
