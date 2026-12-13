@@ -5920,6 +5920,28 @@ def _hit_belongs_to_target(hit, tgt):
     return False
 
 
+def _ev_mirror(d, src_prefix="spot"):
+    """把「屏幕像素三件套」在 spot_* 与 pixel_* 两套键名下都写一份（同值）。
+
+    2026-12-14（core-click-dual-evidence-chain）：web/CDP 路（act/click 走 CDP 那支）历史键名是
+    `spot_changed_raw` / `spot_area_trusted` / `spot_owners`，win32 主路是 `pixel_changed_raw` /
+    `pixel_area_trusted` / `pixel_owners`——**同一个东西两个名字**，下游读回执得记住自己走的是哪条路。
+
+    这里只做「补键」：从 `src_prefix` 那套读，往另一套补，缺的才补、已有的不覆盖，判定一律不动。
+    没有对应值的键（比如没有目标窗口时根本没写 owners）就不补——不凭空造 null 冒充「测过」。
+    """
+    if not isinstance(d, dict):
+        return d
+    other = "pixel" if src_prefix == "spot" else "spot"
+    pairs = ("changed_raw", "area_trusted", "owners", "knobs")
+    for k in pairs:
+        src = "%s_%s" % (src_prefix, k)
+        dst = "%s_%s" % (other, k)
+        if src in d and dst not in d:
+            d[dst] = d[src]
+    return d
+
+
 def _pixel_area_verdict(im0, im1, rect, hwnd, cap=None, thr=None):
     """变化的这些像素，最顶层分别是谁？→ {trusted, points, hit_rate, owners, knobs, ...}
 
@@ -12531,6 +12553,7 @@ def _main_impl():
                                                 else (_spot_own3.get("trusted") is True))
                     _d3["spot_owners"] = _spot_own3
                     _d3["pixel_knobs"] = (_spot_own3 or {}).get("knobs")
+                    _ev_mirror(_d3, "spot")
                     _d3["effect"] = ("screen" if (_spot_raw3 and
                                                   _spot_own3.get("trusted") is True) else "none")
                     if _spot_raw3 and _spot_trunc3:
@@ -13082,6 +13105,7 @@ def _main_impl():
                                             % str(_box_own.get("why") or _box_own.get("verdict"))[:160])
         d6["pixel_changed"] = pixel_changed
         d6["pixel_changed_raw"] = pixel_changed_raw
+        _ev_mirror(d6, "pixel")
         # 2026-11-28（状态差当证据）：落点像素之外，再看「界面结构」和「窗口整幅」变没变。
         # 起因：静区动作（点画布/点空白但远处面板更新）只比 160×120，被判 no_effect；
         # 反过来，光标闪烁又会让整幅比较误报——所以整幅要过 _img_diff 的双判据。
