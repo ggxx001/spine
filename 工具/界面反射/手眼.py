@@ -36,19 +36,10 @@ PY = r"C:\Users\28579\AppData\Local\Programs\Python\Python311\python.exe"
 sys.path.insert(0, HERE)
 import 视觉契约 as VC   # 2026-12-13：模板通道的超时/回执形状/失败分类收口（叶子模块）
 import 抓屏  # 2026-12-13（sense-screenshot-three-impls）：抓屏唯一实现（叶子模块）
+import 图哈希  # 债 flow-phash-duplicated-from-spine：hash 唯一实现在 图哈希.py
 VIA = "template"        # 三出口统一用 via 区分：ocr-cli / worker / template
 
 def log(m): print(m, flush=True)
-
-def diff_ratio(a, b, pixel_thresh=12):
-    """两张图的变化像素占比（0..1）。任一张读不到返回 1.0（保守：算变了，让人再看一眼）"""
-    if a is None or b is None:
-        return 1.0
-    if getattr(a, "shape", None) != getattr(b, "shape", None):
-        return 1.0
-    d = np.abs(a.astype(np.int16) - b.astype(np.int16)).max(axis=2)
-    return float((d > pixel_thresh).mean())
-
 
 def changed_coarse_paths(a_path, b_path, pixel_thresh=12, ratio_thresh=0.01):
     """路径版「有没有变」：桌面上一直有桌宠/别的窗口在动，实测静止两帧也有 ~0.28% 像素差，
@@ -264,17 +255,7 @@ def ahash(path):
     现在就地算，算法与 脊髓.ahash 逐字一致：灰度 → 8x8 INTER_AREA → 与自身均值比 →
     行主序拼 0/1。输出格式与原来 `json["hash"]` 完全相同（同一张图给同一串）。
     """
-    try:
-        import cv2
-        buf = np.fromfile(path, dtype=np.uint8)
-        img = cv2.imdecode(buf, cv2.IMREAD_GRAYSCALE)
-        if img is None:
-            return None
-        small = cv2.resize(img, (8, 8), interpolation=cv2.INTER_AREA)
-        bits = small > small.mean()
-        return "".join("1" if x else "0" for x in bits.flatten())
-    except Exception:
-        return None
+    return 图哈希.path_bits(path)
 
 def _finish(r, t0, **extra):
     """模板通道回执收口：不删 score/box/thresh/mode/tpl_std 等旧字段，只补 ok 之外的 ms/via/boxes
@@ -505,6 +486,17 @@ def _learned_path():
     """库路径**每次现读** env：import 时锁定的话，换了 SPINE_LEARNED_PATH 也指不走（回归要能隔离真库）。"""
     return (os.environ.get("SPINE_LEARNED_PATH") or os.environ.get("SPINE_LEARNED")
             or os.path.join(HERE, "学习到的元素.json"))
+
+
+def _learned_warn_file():
+    """元素库告警日志的落点。**每次现读** env（回归要能把告警指到副本，别污染生产那本）。
+
+    2026-12-14（act-learned-store-forward-contract）：测试_元素库原子写 一直按这个名字取「生产告警
+    日志」记窗口起点 offset，但生产这边没有这个函数——前向契约缺一条。补上后由调用方决定拿它干什么，
+    这里只回答「路径是哪本」，不判存在、不建文件。
+    """
+    return (os.environ.get("SPINE_WARN_FILE")
+            or os.path.join(BASE, "运行", "spine-warn.jsonl"))
 
 
 def _res(ok, **kw):
