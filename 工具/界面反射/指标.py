@@ -420,6 +420,84 @@ def _num(x):
     return ("%.6f" % f).rstrip("0").rstrip(".") or "0"
 
 
+PROM_TYPES = ("counter", "gauge", "histogram", "summary")
+_SAMPLE_RE = r'^([a-zA-Z_:][a-zA-Z0-9_:]*)(\{[^}]*\})?\s+\S+$'
+
+
+def _m(L, name, typ, help_text, value=None, labels=None):
+    """一条 gauge/counter 的完整三行（HELP / TYPE / 值）。**新代码一律走它**。
+
+    2026-12-14（observability-handrolled-prometheus）：本文件有 53 处手写
+    `L.append("# HELP ...")` + `L.append("# TYPE ...")` + 值行，写错一个（少了 TYPE、HELP 名与
+    metric 名不一致、值里带空格）Prometheus 侧只是**静默不收**，本地看不出。这函数只管新代码；
+    旧的手写三行不动（一次改 53 处风险高于收益），由 check_prom_shape() 事后兜。
+    `labels` 给 {名: 值}，与 name 一起拼成 `name{k="v"}`。
+    """
+    if typ not in PROM_TYPES:
+        raise ValueError("未知 metric 类型：%r" % (typ,))
+    labels = dict(labels or {})
+    series = name
+    if labels:
+        series += "{" + ",".join('%s="%s"' % (k, v) for k, v in labels.items()) + "}"
+    L.append("# HELP %s %s" % (name, help_text))
+    L.append("# TYPE %s %s" % (name, typ))
+    if value is not None:
+        L.append("%s %s" % (series, _bnum(value)))
+    return series
+
+
+def check_prom_shape(text):
+    """校验一段 Prometheus 文本的形状。返回 dict，`ok` 为真表示没毛病。
+
+    查五件事：①每条样本名都有 # HELP；②都有 # TYPE；③TYPE 是 counter/gauge/histogram/summary；
+    ④# HELP 名与 # TYPE 名一致；⑤没有「有 HELP 却一条样本都没有」的孤儿声明。
+    刻意**不**查语义（单位、量纲、单调性），只查「Prometheus 会不会静默丢掉这一行」。
+    """
+    import re as _re
+    helps, types, samples = {}, {}, []
+    for ln in text.split("\n"):
+        t = ln.strip()
+        if not t or t.startswith("# !") or t.startswith("# step_"):
+            continue
+        if t.startswith("# HELP "):
+            ps = t[7:].split(" ", 1)
+            helps[ps[0]] = ps[1] if len(ps) > 1 else ""
+        elif t.startswith("# TYPE "):
+            ps = t[7:].split(" ", 1)
+            types[ps[0]] = (ps[1].strip() if len(ps) > 1 else "")
+        elif t.startswith("#"):
+            continue
+        else:
+            m = _re.match(_SAMPLE_RE, t)
+            if m:
+                name = m.group(1)
+                # 直方图派生名（_bucket/_sum/_count）算作基名的一条样本：
+                # TYPE 行在样本行之前（Prometheus 要求），所以此刻 types 里已有基名。
+                cand = _re.sub(r"_(bucket|sum|count)$", "", name)
+                base = cand if (cand != name and types.get(cand) == "histogram") else name
+                samples.append((name, base))
+    miss_help, miss_type, bad_type, orphan = [], [], [], []
+    for name, base in samples:
+        if name not in helps and base not in helps:
+            miss_help.append(name)
+        if name not in types and base not in types:
+            miss_type.append(name)
+    for name, typ in types.items():
+        if typ not in PROM_TYPES:
+            bad_type.append("%s=%s" % (name, typ))
+        if name not in helps:
+            orphan.append(name + "(TYPE 无 HELP)")
+    for name in helps:
+        if name not in types:
+            orphan.append(name + "(HELP 无 TYPE)")
+    uniq = lambda xs: sorted(set(xs))
+    res = {"ok": False, "samples": len(samples), "help": len(helps), "type": len(types),
+           "no_help": uniq(miss_help), "no_type": uniq(miss_type),
+           "bad_type": uniq(bad_type), "orphan": uniq(orphan), "note": ""}
+    res["ok"] = not (res["no_help"] or res["no_type"] or res["bad_type"] or res["orphan"])
+    return res
+
+
 def _hist_lines(L, name, help_text, buckets, counts, total_sum, count):
     L.append("# HELP %s %s" % (name, help_text))
     L.append("# TYPE %s histogram" % name)
