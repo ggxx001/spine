@@ -11726,9 +11726,10 @@ def _main_impl():
             if not _d_tpl.get("ok"):
                 mark("查找", False, target=_tpl_only, src="template")
                 return 2, json.dumps(_d_tpl, ensure_ascii=False)
-            _d_tpl = _验收关卡("find", _d_tpl, 期望模板=_tpl_only)
-            mark("查找", bool(_d_tpl.get("ok")), target=_tpl_only, src="template")
-            return (0 if _d_tpl.get("ok") else 9), json.dumps(_d_tpl, ensure_ascii=False)
+            # 2026-12-14 债 core-find-gate-twice：**这里不判**——main() 出口 `if _cmd0 == "find"`
+            # 会用同一个 --tpl 再判一次（期望模板 = --tpl），判两遍只多跑一遍副作用。
+            # 上面已排除手眼自身失败（ok=False 直接 return 2），所以这条路的 rc 恒 0；
+            # 关卡判红与 rc=9 的归一都在出口做。
         # 2026-11-28（A3 core）：默认判层。网页壳先问名字层（CDP），本地窗口默认也先走名字层
         # （resolve --by auto：UIA/文本 → Win32 → L3 模板兜底），模板只在名字层无果时兜底，
         # 修复「79 条失效坐标」被模板 top-1 误用的根因。回退：设 SPINE_FIND_TEMPLATE_FIRST=1
@@ -11976,16 +11977,12 @@ def _main_impl():
         if _skipped:
             _d_last["skipped"] = _skipped
         mark("查找", _rc_last == 0, target=nm)
-        # 2026-12-05 fix-4（复审 C1/C5）：find 的主路以前在这里直接 return，绕过了 main() 末尾
-        # 那个统一出口——于是「ok:true 但 items 为空」的回执压根没有判据看过（注入② 打进来的正是这条）。
-        # 这里补一次 关卡("find")：命中证据拿不出来就翻红，rc 同步成 9。
-        # 2026-12-05 fix-6（节点 4182 C1）：期望名只从请求来——这里传的是调用方的 --name（nm），
-        # 不是回执里的 uia_name。fix-8（复审 m2）：请求没给 --name/--cls/--tpl 时只到「未验证」，不判红。
-        # 2026-12-05 fix-7（指挥者裁定 1）：期望按调用方给的类别判——--name 比名字、
-        # --cls 比类名、--tpl 比模板匹配度；三者都没给时判据写「无期望（未验证）」，不判红。
-        _d_last = _验收关卡("find", _d_last, 期望名=nm, 期望类=arg("--cls"), 期望模板=arg("--tpl"))
-        if _rc_last == 0 and not _d_last.get("ok"):
-            _rc_last = 9
+        # 2026-12-14 债 core-find-gate-twice：**这里不再判**。2026-12-05 fix-4 加这一道是因为
+        # 「find 主路直接 return，绕过 main() 末尾的统一出口」——但出口早就补上了（main() 里
+        # `if _cmd0 == "find"` 那段），于是同一份回执被判两遍、rc=9 的归一也写两份。
+        # 两份还不完全等价：这里读主路的 `nm`，出口读 `--name`（含 `--text` 别名）。
+        # 关卡本身有副作用（读窗口/抓帧/写证据），判两遍＝成本翻倍。
+        # 判决与翻红统一由出口做；主路只把回执原样交出去。
         return _rc_last, json.dumps(_d_last, ensure_ascii=False)
     if cmd == "see":
         _rc_s, _bs = see()
