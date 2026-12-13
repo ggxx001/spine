@@ -64,7 +64,12 @@ def diff_mask(a, b, sigma, flicker, k_sigma=3.0, floor=8):
     return mask
 
 def blob_info(mask):
-    """返回 (最大连通域面积, 质心 x, 质心 y, ROI 内相对坐标)"""
+    """返回 (最大连通域面积, 质心 x, 质心 y)。
+
+    **不膨胀**、cv2 8 连通。与 max_blob 不是一回事：那边先做 1px 4 邻域膨胀抗散点，
+    同一张 mask（36×32、密度 0.12）实测本函数给 227、max_blob 给 97。别互换。
+    口径表见 交接\\画面变没变-判据表.md。
+    """
     import cv2
     m = mask.astype(np.uint8)
     if m.sum() == 0:
@@ -80,7 +85,13 @@ def blob_info(mask):
 
 
 def max_blob(mask):
-    # 1px 膨胀（4 邻域）后取最大连通域面积，避免散点噪声
+    """最大连通域面积，**先做 1px 4 邻域膨胀**（把相距 1px 的散点并成一块，抗噪）。
+
+    膨胀后走 4 邻域 flood fill（纯 Python）。与 blob_info（不膨胀、cv2 8 连通）不是一回事：
+    同一张 mask 实测本函数 97、blob_info 227，别互换，阈值 --min-blob 16 只对这个口径成立。
+    2026-12-14 试过换成 cv2（膨胀后 4/8 连通各试一遍），40 例随机 mask 有 13 例面积不等，
+    没拿到等价证据，因此保持原实现——要换必须先逐例证等面积。口径表见 交接\\画面变没变-判据表.md。
+    """
     m = mask.copy()
     g = m | np.roll(m, 1, 0) | np.roll(m, -1, 0) | np.roll(m, 1, 1) | np.roll(m, -1, 1)
     lab = np.zeros(g.shape, dtype=np.int32)

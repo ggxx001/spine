@@ -224,7 +224,12 @@ def box_view(atoms, box):
 
 
 def diff_against(snap, sc):
-    """上次快照 vs 现在：元素按 名字+类型 配，中心偏 >3px 算挪；区块按 名字 配，矩形偏 >4px 算变。"""
+    """上次快照 vs 现在：元素按 名字+类型 配，中心偏 >3px 算挪；区块按 名字 配，矩形偏 >4px 算变。
+
+    这是**结构级**判据（控件/区块），和像素级的 diff_ratio / changed_coarse / region_judge /
+    变化判据.diff_mask 不是一回事：像素变了但元素没动（纯重绘）这里看不见，像素没变但控件挪了这里看得见。
+    口径表见 交接\\画面变没变-判据表.md。
+    """
     t0 = time.perf_counter()
     now_items = atoms_of(sc)
     if snap is None:
