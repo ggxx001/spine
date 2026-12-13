@@ -136,6 +136,13 @@ def _rank(vals, q):
 
 
 class QuantileWindow(object):
+    """最近 cap 个样本的环形窗，quantile 走 `_rank`（nearest-rank）。
+
+    2026-12-14（observability-handrolled-prometheus）：**与 Prometheus Summary 不是同一件事**——
+    库的 Summary 是「按时间滑动的分位数」，这里是「最近 cap 次」的固定样本窗；样本稀疏时两者
+    会给出不同的 p50/p95，别把一个的读数套到另一个的语义上。cap 默认 256 是压测实测的折中
+    （再大内存涨、再小抖动大），改它等于改这条指标的口径，要连口径文档一起改。
+    """
     """有界滑动窗口：保留最近 cap 次观察，nearest-rank 取分位（升序第 ceil(q*n) 个，1 起算）。"""
 
     def __init__(self, cap=WINDOW):
@@ -449,8 +456,11 @@ def _m(L, name, typ, help_text, value=None, labels=None):
 def check_prom_shape(text):
     """校验一段 Prometheus 文本的形状。返回 dict，`ok` 为真表示没毛病。
 
-    查五件事：①每条样本名都有 # HELP；②都有 # TYPE；③TYPE 是 counter/gauge/histogram/summary；
-    ④# HELP 名与 # TYPE 名一致；⑤没有「有 HELP 却一条样本都没有」的孤儿声明。
+    查六件事：①每条样本名都有 # HELP；②都有 # TYPE；③TYPE 是 counter/gauge/histogram/summary；
+    ④# HELP 名与 # TYPE 名一致；⑤没有「有 HELP 却一条样本都没有」的孤儿声明；
+    ⑥histogram 的 `le` 桶在文本里必须单调递增、且 `+Inf` 在最后（乱序或漏 +Inf 时 Prometheus
+    会把整个直方图判无效——这是「静默丢」里最贵的一种，2026-12-14 补上）。
+
     刻意**不**查语义（单位、量纲、单调性），只查「Prometheus 会不会静默丢掉这一行」。
     """
     import re as _re
@@ -490,11 +500,54 @@ def check_prom_shape(text):
     for name in helps:
         if name not in types:
             orphan.append(name + "(HELP 无 TYPE)")
+    # ⑥ le 单调 + 末项 +Inf（只查 TYPE 声明为 histogram 的基名）
+    bad_le = []
+    for base, typ in types.items():
+        if typ != "histogram":
+            continue
+        # 同一基名可能有多组（不同 seg/verb 标签），每一组各自是一条直方图序列——
+        # 必须**按「除 le 以外的标签集」分组**分别检查，否则 A 组的 +Inf 后面接 B 组的 0.001
+        # 会被误判成乱序（2026-12-14 首版就是这么误报的）。
+        groups = {}
+        for ln in text.split("\n"):
+            t = ln.strip()
+            if not t or t.startswith("#"):
+                continue
+            mm = _re.match(_SAMPLE_RE, t)
+            if not mm or mm.group(1) != base + "_bucket":
+                continue
+            lm = _re.search(r'\ble="([^"]+)"', t)
+            if not lm:
+                continue
+            lb = t[mm.end(1):lm.start()]
+            key = _re.sub(r'\s*,\s*$', "", lb.replace("{", "").strip())
+            groups.setdefault(key, []).append(lm.group(1))
+        for key, les in groups.items():
+            nums = []
+            for v in les:
+                if v == "+Inf":
+                    nums.append(float("inf"))
+                else:
+                    try:
+                        nums.append(float(v))
+                    except ValueError:
+                        bad_le.append("%s{%s} 桶上界不是数：%s" % (base, key, v))
+                        nums = None
+                        break
+            if nums is None:
+                continue
+            if nums[-1] != float("inf"):
+                bad_le.append("%s{%s} 末桶不是 +Inf（实为 %s）" % (base, key, les[-1]))
+            for i in range(1, len(nums)):
+                if nums[i] <= nums[i - 1]:
+                    bad_le.append("%s{%s} le 非递增：%s 之后是 %s" % (base, key, les[i - 1], les[i]))
+                    break
     uniq = lambda xs: sorted(set(xs))
     res = {"ok": False, "samples": len(samples), "help": len(helps), "type": len(types),
            "no_help": uniq(miss_help), "no_type": uniq(miss_type),
-           "bad_type": uniq(bad_type), "orphan": uniq(orphan), "note": ""}
-    res["ok"] = not (res["no_help"] or res["no_type"] or res["bad_type"] or res["orphan"])
+           "bad_type": uniq(bad_type), "orphan": uniq(orphan), "bad_le": uniq(bad_le), "note": ""}
+    res["ok"] = not (res["no_help"] or res["no_type"] or res["bad_type"] or res["orphan"]
+                     or res["bad_le"])
     return res
 
 
