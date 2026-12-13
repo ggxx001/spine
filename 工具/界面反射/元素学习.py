@@ -35,10 +35,8 @@ def _learned_warn_file():
 
 
 def _res(ok, **kw):
-    """统一回执：dict + bool(回执) 跟随 ok（元素库.Result）。"""
-    r = 元素库.Result(ok=bool(ok))
-    r.update(kw)
-    return r
+    """统一回执：dict + bool(回执) 跟随 ok。真身在 元素库.result（回执类型自己的家），这里只是转发。"""
+    return 元素库.result(ok, **kw)
 
 
 def _learned_write_atomic(data, path=None):

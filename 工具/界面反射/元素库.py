@@ -289,6 +289,18 @@ class Result(dict):
         return bool(self.get("ok"))
 
 
+def result(ok, **kw):
+    """统一回执的**唯一构造点**：`Result(ok=bool(ok))` 再 update 其余键。
+
+    2026-12-14（act-handeye-god-module 第四刀残差）：这个函数原来叫 `_res`，被塞在
+    `元素学习.py` 里——一个「回执怎么造」的工具住进了「元素怎么学」的业务模块。它属于
+    回执类型本身，所以搬到这里；`元素学习._res` 与 `手眼._res` 都只是转发（名不改，调用点不动）。
+    """
+    r = Result(ok=bool(ok))
+    r.update(kw)
+    return r
+
+
 def _lock_holder(lock_file):
     """锁文件里写的是持锁者（pid 或 token），读出来给人看。读不出就说读不出，别编。"""
     try:
