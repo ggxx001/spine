@@ -742,7 +742,7 @@ def _event_spill_lines(L):
         L.append("# event_spill_mut %s" % st["mut"])
 
 
-def render(core, version="", pid=0, vision=None, spine=None, lease=None):
+def render(core, version="", pid=0, vision=None, spine=None, lease=None, jsonline=None):
     """生成 /metrics 文本。core 由反射服务._core_snap() 提供：uptime_s/queue/tasks_total/tasks_active。
 
     vision: 由调用方（反射服务）自己查的真实视觉栈状态 {mode,up,rss_bytes,peak_bytes,dev,restarts}；
@@ -985,6 +985,26 @@ def render(core, version="", pid=0, vision=None, spine=None, lease=None):
              "那种情况看 spine_sense_metrics_up=0 与 sense_metrics_error 注释）")
     L.append("# TYPE spine_sense_metrics_error_total counter")
     L.append("spine_sense_metrics_error_total %d" % int(_SENSE_ERR_STATE.get("n") or 0))
+
+    # 2026-12-14（service-events-jsonline-waiter-per-conn）：长连接面三条。真值在反射服务 _JL，
+    # 经 jsonline= 传进来；传 None（老调用方）就整段不输出——不凭空报 0 冒充「没有连接」。
+    if jsonline is not None:
+        _j = jsonline or {}
+        _j_known = "conns" in _j
+        L.append("# HELP spine_jsonline_conns 当前长连接（8814 JSON-lines）连接数")
+        L.append("# TYPE spine_jsonline_conns gauge")
+        L.append("spine_jsonline_conns %d" % (int(_j.get("conns") or 0) if _j_known else -1))
+        L.append("# HELP spine_jsonline_waiting 正在阻塞等终态的请求数（每行一个，等待期间占一条线程）")
+        L.append("# TYPE spine_jsonline_waiting gauge")
+        L.append("spine_jsonline_waiting %d" % (int(_j.get("waiting") or 0) if _j_known else -1))
+        L.append("# HELP spine_jsonline_refused_total 因连接数到上限被 503 拒掉的次数（SPINE_JSONLINE_MAX_CONN 可调）")
+        L.append("# TYPE spine_jsonline_refused_total counter")
+        L.append("spine_jsonline_refused_total %d" % (int(_j.get("refused") or 0) if _j_known else -1))
+        L.append("# HELP spine_jsonline_abandoned_total 客户端中途断开后弃等的次数（任务仍在队列里跑完）")
+        L.append("# TYPE spine_jsonline_abandoned_total counter")
+        L.append("spine_jsonline_abandoned_total %d" % (int(_j.get("abandoned") or 0) if _j_known else -1))
+        if _j.get("max_conn"):
+            L.append("# jsonline_max_conn %d" % int(_j.get("max_conn")))
 
     # 2026-12-09（节点 1b13efe7）：会话租约两条。真值在 运行/租约.json，反射服务读好后经 lease= 传进来；
     # 不传（或读失败）就报 -1 + 注释说明，不拿 0 冒充「当前没人占窗」。

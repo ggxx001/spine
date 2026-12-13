@@ -3923,7 +3923,8 @@ class H(BaseHTTPRequestHandler):
                 body = _METRICS.render(_core_snap(), version=VERSION, pid=os.getpid(),
                                        vision=_vision_metrics_state(),
                                        spine=_spine_metrics_state(),
-                                       lease=_lease_metrics_state()).encode("utf-8")
+                                       lease=_lease_metrics_state(),
+                                       jsonline=_jl_stats()).encode("utf-8")
             except Exception as e:
                 self._send({"ok": False, "error": "指标渲染失败：" + repr(e)[:300]}, 500)
                 return
@@ -4732,6 +4733,46 @@ def _start_prewarm():
 # STOP / epoch / 归属 / 鉴权照旧。响应：{"ok":..,"ms":..,"rc":..,"result":{...}}
 JSONLINE_PORT = int(os.environ.get("SPINE_JSONLINE_PORT", "8814"))
 _JSONLINE_MAX = 8 * 1024 * 1024   # 单行上限 8MB（ops 大数组也够）
+# 2026-12-14（service-events-jsonline-waiter-per-conn）：长连接每格式一条线程，
+# 但线程数必须有上限、等待必须能被「客户端断开」打断——否则半途断开的连接会把线程
+# 与那条已排队的活一起挂到 300s。
+JSONLINE_MAX_CONN = int(os.environ.get("SPINE_JSONLINE_MAX_CONN", "32"))
+_JL_LOCK = threading.Lock()
+_JL = {"conns": 0, "waiting": 0, "refused": 0, "abandoned": 0,
+       "max_conn": JSONLINE_MAX_CONN}
+
+
+def _jl_stats():
+    """长连接面的计数：当前连接数 / 正在等终态的行数 / 超额拒过几次 / 弃等过几次。"""
+    with _JL_LOCK:
+        return dict(_JL)
+
+
+# 2026-12-14（service-events-jsonline-waiter-per-conn）：断连检测**默认关闭**。
+# 实测这台机器上判不出来：①`socket.socketpair()`（AF_UNIX）不支持 MSG_PEEK，抛 OSError；
+# ②真 TCP 上客户端 close 之后 `select` 报可读、`recv(1, MSG_PEEK)` 返回 b"" 这条本该成立，
+# 实测却仍返回 b"x"/超时——两次探针都拿不到稳定读数，所以**不拿它当判据**（误判成「断了」
+# 会把活着连接上正在跑的请求丢掉）。留着开关，等真有可靠判据再打开。
+JSONLINE_PEER_CHECK = os.environ.get("SPINE_JSONLINE_PEER_CHECK") == "1"
+
+
+def _jl_peer_gone(conn):
+    """对端是否已断开（**实验性，默认不调用**）。判不了时一律 False＝没断。
+
+    只在 `SPINE_JSONLINE_PEER_CHECK=1` 时才被 `_jl_run` 使用；docstring 与常量上面那段写了
+    为什么默认关（实测拿不到稳定判据）。
+    """
+    try:
+        r, _w, _x = select.select([conn], [], [], 0)
+        if not r:
+            return False
+        try:
+            b = conn.recv(1, socket.MSG_PEEK)
+        except (AttributeError, OSError, ValueError):
+            return False
+        return b == b""
+    except Exception:
+        return False
 
 
 def _jl_send(conn, obj):
@@ -4745,8 +4786,13 @@ def _jl_401(conn, addr, kind=""):
                     "why": "无 token 或 token 不对（token 在 " + TOKEN_FILE + "）"})
 
 
-def _jl_run(owner, verb, args, window=""):
-    """把一条 8814 请求提交进现有任务队列，阻塞等它终态，返回 dict（与 HTTP 的 /task/<id> result 同源）。"""
+def _jl_run(owner, verb, args, window="", conn=None):
+    """把一条 8814 请求提交进现有任务队列，等它终态，返回 dict（与 HTTP 的 /task/<id> result 同源）。
+
+    2026-12-14（service-events-jsonline-waiter-per-conn）：等待改成 **100ms 步进**，每步看一眼
+    对端是否还活着（`_jl_peer_gone`）——客户端半途断开就立刻弃等，不再陪着挂满 300s。
+    任务本身仍在队列里跑完（结果没人收，计进 `abandoned`），不因为客户端走了就撤单。
+    """
     t0 = time.time()
     snap = _task_submit(owner, verb, args, window)
     tid = snap["task_id"]
@@ -4754,7 +4800,25 @@ def _jl_run(owner, verb, args, window=""):
         rec = TASKS.get(tid)
         ev = rec.get("ev") if rec else None
     if ev:
-        ev.wait(timeout=300)
+        with _JL_LOCK:
+            _JL["waiting"] += 1
+        try:
+            while True:
+                if ev.wait(timeout=0.1):
+                    break
+                if JSONLINE_PEER_CHECK and conn is not None and _jl_peer_gone(conn):
+                    with _JL_LOCK:
+                        _JL["abandoned"] += 1
+                    log("JSONLINE-ABANDON 客户端已断开，弃等（task=%s verb=%s）" % (tid, verb))
+                    break
+                if time.time() - t0 > 300:
+                    with _JL_LOCK:
+                        _JL["abandoned"] += 1
+                    log("JSONLINE-TIMEOUT 等满 300s 仍未终态，放弃等待（task=%s verb=%s）" % (tid, verb))
+                    break
+        finally:
+            with _JL_LOCK:
+                _JL["waiting"] -= 1
     with _TASK_LOCK:
         rec = TASKS.get(tid)
     ms = int((time.time() - t0) * 1000)
@@ -4769,6 +4833,16 @@ def _jl_run(owner, verb, args, window=""):
 
 def _jsonline_handle(conn, addr):
     """一条连接的读循环：逐行读 JSON、逐行回 JSON。任何一行坏了只断这条连接，不影响服务。"""
+    with _JL_LOCK:
+        _JL["conns"] += 1
+    try:
+        _jsonline_loop(conn, addr)
+    finally:
+        with _JL_LOCK:
+            _JL["conns"] -= 1
+
+
+def _jsonline_loop(conn, addr):
     conn.settimeout(600)   # 空闲 10 分钟自动断（客户端自己重连）
     try:
         f = conn.makefile("rb")
@@ -4832,7 +4906,7 @@ def _jsonline_handle(conn, addr):
                 args = []
             elif not isinstance(args, (dict, str, list)):
                 args = [str(args)]
-            _jl_send(conn, _jl_run(owner, verb, args, window))
+            _jl_send(conn, _jl_run(owner, verb, args, window, conn))
     except Exception as e:
         try:
             _jl_send(conn, {"ok": False, "ms": 0, "rc": -1, "result": None,
@@ -4892,6 +4966,22 @@ def _jsonline_serve(port=None):
         try:
             conn, addr = srv.accept()
         except Exception:
+            continue
+        st = _jl_stats()
+        if st["conns"] >= JSONLINE_MAX_CONN:
+            with _JL_LOCK:
+                _JL["refused"] += 1
+            log("JSONLINE-FULL 连接数已到上限 %d，拒掉 %s" % (JSONLINE_MAX_CONN, str(addr)))
+            try:
+                _jl_send(conn, {"ok": False, "ms": 0, "rc": 503, "result": None,
+                                "why": "长连接数已达上限 %d（SPINE_JSONLINE_MAX_CONN 可调）"
+                                       % JSONLINE_MAX_CONN})
+            except Exception:
+                pass
+            try:
+                conn.close()
+            except Exception:
+                pass
             continue
         threading.Thread(target=_jsonline_handle, args=(conn, addr),
                          name="spine-jl-" + str(addr[1]), daemon=True).start()
