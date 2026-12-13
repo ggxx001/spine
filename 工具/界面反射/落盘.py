@@ -6,6 +6,15 @@ r"""落盘.py —— jsonl 追加写与 seq 续接的唯一实现。
   事件流.py   `_put` / `_tail_last_seq` / `_spill`  反读 1MB、每行 fsync、sidecar `.lock` 跨进程串行
   窗口事件.py `_record` / `_resume_seq`             反读 8KB、不 fsync、8MB 自轮转（保留 2 份）
 
+2026-12-13（issue events-two-seq-jsonl-writers / P1，decision=autofix）：**两处已经都调本模块**——
+`append_jsonl`（写）/ `next_seq` + `tail_seq`（续号）/ `lock_file`（锁）/ `rotate`（轮转）/
+`jsonl_line`（序列化）/ `append_bytes`（攒批落盘）。两个模块里不再各留一份规则；
+剩下的 override 只有三处，全部由调用方实参表达：
+
+                    | 谁 fsync | 轮转        | 反读窗口 | 坏行判据        | 锁
+  事件流.py         | 每行 fsync | 不轮转      | 1MB      | seq_bad/mut 跳过 | .lock + LK_LOCK，抢不到照写
+  窗口事件.py       | 不 fsync   | 8MB，保留 2 份 | 8KB    | 不跳（没有坏行概念）| 无（单 writer 线程）
+
 两边的差异都是业务口径，统一时用实参表达（谁 fsync、谁轮转、反读多大尾巴）；
 落盘语义由本模块保证，改这里之前先想清楚它同时服务两个数据文件：
 
@@ -26,10 +35,12 @@ import os
 import threading
 import time
 
-# 抢锁最多等多久（秒）：到点还没拿到就放弃这一行（返回 seq=None），绝不无锁落盘。
+# 抢锁最多等多久（秒）：到点还没拿到就放弃这一行（返回 seq=None），默认绝不无锁落盘。
 _LOCK_WAIT = 60.0
-# seq 捷径缓存：只在「真持有 .lock」的临界区里读写，所以多线程/多进程共用这一份也安全。
-_CACHE = {"path": None, "seq": 0, "size": -1}
+# seq 捷径缓存：**按路径分条**（2026-12-13 seq 收口）。只在「真持有 .lock」的临界区里读写。
+# 原来只存一条 {path,seq,size}，两个数据文件（事件流 / 窗口事件）交替写时会互相顶掉——
+# 语义不错但每次都白反读一次；分条后各自命中，行为不变。
+_CACHE = {}
 # 每线程一把：depth 记账 + 抢到的锁句柄（同线程重入，嵌套写共用一道锁）。
 _TLS = threading.local()
 DEFAULT_SKIP_KINDS = ("seq_bad", "mut")
@@ -43,10 +54,15 @@ def _st():
     return st
 
 
-def lock_file(path, timeout=_LOCK_WAIT):
+def lock_file(path, timeout=_LOCK_WAIT, blocking=False):
     """抢单文件锁（同**线程**可重入）。返回 True=拿到，False=没拿到。
 
     拿到锁才许写：没锁却落盘，两个写者就会拿到同一个 seq。
+
+    blocking=False（默认）  非阻塞 + 自己按 timeout 轮询（0.002s 一让），到点返回 False。
+    blocking=True           用 msvcrt.LK_LOCK：系统自己重试（约 10 次 × 1s）后抛 OSError，
+                            我们不另设上限。事件流.py 原来的 _lock_file 就是这个语义
+                            （写账本宁可多等，也不肯把一行挤到别人前面）。
     """
     st = _st()
     if st["depth"] > 0:
@@ -60,6 +76,19 @@ def lock_file(path, timeout=_LOCK_WAIT):
         f = open(path, "a+b")
     except Exception:
         return False
+    if blocking:
+        try:
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
+        except Exception:
+            try:
+                f.close()
+            except Exception:
+                pass
+            return False
+        st["depth"] = 1
+        st["f"] = f
+        return True
     deadline = time.monotonic() + timeout
     while True:
         try:
@@ -250,11 +279,20 @@ def _write_bytes(path, data, fsync=False, handle=None):
     return True
 
 
+def _cache_of(path):
+    """取这一条路径的 seq 捷径格（只在持锁临界区里读写）。"""
+    c = _CACHE.get(path)
+    if c is None:
+        c = {"seq": 0, "size": -1}
+        _CACHE[path] = c
+    return c
+
+
 def _next_seq_locked(path, tail_bytes, skip_kinds):
-    """锁内续号：缓存命中就不反读；文件变短/被换/换了路径就重算（并走 .1 兜底）。"""
+    """锁内续号：缓存命中就不反读；文件变短/被轮转就重算（并走 .1 兜底）。"""
     size0 = size_of(path)
-    same = _CACHE.get("path") == path
-    if not same or _CACHE.get("size") != size0 or size0 <= 0:
+    c = _cache_of(path)
+    if c.get("size") != size0 or size0 <= 0:
         last = 0
         if size0 > 0:
             try:
@@ -264,39 +302,67 @@ def _next_seq_locked(path, tail_bytes, skip_kinds):
                 last = 0
         if (last or 0) <= 0:
             last = next_seq(path, tail_bytes, skip_kinds)   # 轮转后主文件空 → 接 .1
-        prev = int(_CACHE.get("seq") or 0) if same else 0
-        _CACHE.update({"path": path, "seq": max(int(last or 0), prev), "size": size0})
-    return int(_CACHE.get("seq") or 0)
+        c["seq"] = max(int(last or 0), int(c.get("seq") or 0))
+        c["size"] = size0
+    return int(c.get("seq") or 0)
 
 
-def append_jsonl(path, rec, fsync=False, rotate_bytes=None, seq=None,
+def jsonl_line(rec):
+    """一条 jsonl 记录的字节形式（含末尾换行）。
+
+    序列化口径只放这一处：事件流.py 正常写、以及 noflush 档攒进 _BUF 的，都是这一份字节，
+    保证「屏上看到的行」和「盘上的行」逐字节相同（_done 里那份给命名管道投递的就是它）。
+    """
+    return (json.dumps(rec, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+def append_jsonl(path, rec, fsync=True, rotate_bytes=None, seq=None,
                  tail_bytes=65536, skip_kinds=DEFAULT_SKIP_KINDS,
-                 lock=True, write=True, handle=None, keep=2):
-    """追加一条 jsonl 记录，返回 {"seq", "bytes", "rotated", "handle"}。
+                 lock=True, write=True, handle=None, keep=2,
+                 lock_block=False, lock_giveup="skip"):
+    """追加一条 jsonl 记录，返回 {"seq", "bytes", "rotated", "handle", "line", "locked"}。
+
+    这条函数是两个写者唯一的落盘实现（事件流.py / 窗口事件.py）。**差异用实参表达，
+    不要在这里选边**：
 
     seq=None        按盘上最后一条真实 seq +1（跳过 skip_kinds 标记的坏行）
     seq=<int>       用调用方给的号（窗口事件.py 的 STATE["total"] 自己续号）
-    fsync           写后落盘（事件流.py 要；窗口事件.py 不要 —— 8MB 轮转扛得住丢尾巴）
+    fsync           写后 fdatasync 到盘。**默认 True**：账本必须 fsync，不 fsync 的账本是错的，
+                    不是一个选项（2026-12-13 债 events-two-seq-jsonl-writers）。明确可丢的流水
+                    （窗口事件.py：8MB 轮转、丢了尾巴不影响判据）必须显式传 False 并在调用处
+                    写清理由——这样「忘传」的默认落在安全侧。
     rotate_bytes    写这一行会超就先把 path 轮转成 .1（保留 keep 份）；不给就是不轮转
     write=False     只算号不落盘（事件流.py 的 noflush 变异档靠它，落盘语义不受影响）
     handle          常开追加句柄（加速）；返回的 handle 要回填给下一次调用，轮转后会换新
+    lock            True=按 path+".lock" 跨进程串行（默认）；False=调用方自己另有互斥
+                    （窗口事件.py 单 writer 线程，历史上就没有文件锁）
+    lock_block      交给 lock_file(blocking=)：True 用 LK_LOCK（事件流），False 按 timeout 轮询
+    lock_giveup     抢不到锁时怎么办：
+                      "skip"  —— 这一行不写，返回 seq=None（默认；少一行可以补）
+                      "write" —— 照写（事件流.py 刻意如此：丢事件比丢锁更糟，见该模块注释）
+    只有真落了盘才记账：write=False / 写失败时缓存里 size=-1，下一行会重算而不是凭空跳号。
     """
-    res = {"seq": None, "bytes": size_of(path), "rotated": False, "handle": handle}
+    res = {"seq": None, "bytes": size_of(path), "rotated": False,
+           "handle": handle, "line": b"", "locked": not lock}
     try:
         d = os.path.dirname(os.path.abspath(path))
         if d:
             os.makedirs(d, exist_ok=True)
     except Exception:
         pass
-    if lock and not lock_file(path + ".lock"):
-        # 抢不到锁就不写：少一行可以补，两个写者拿同一个 seq 会永久吃掉增量读的游标。
-        return res
+    if lock:
+        got = lock_file(path + ".lock", blocking=lock_block)
+        res["locked"] = got
+        if not got and lock_giveup != "write":
+            # 抢不到锁就不写：少一行可以补，两个写者拿同一个 seq 会永久吃掉增量读的游标。
+            return res
     try:
         if seq is None:
             seq = _next_seq_locked(path, tail_bytes, skip_kinds) + 1
         out = dict(rec)
         out["seq"] = int(seq)
-        line = (json.dumps(out, ensure_ascii=False) + "\n").encode("utf-8")
+        line = jsonl_line(out)
+        res["line"] = line
         if write:
             cur = size_of(path)
             if rotate_bytes and cur > 0 and (cur + len(line)) > int(rotate_bytes):
@@ -311,11 +377,15 @@ def append_jsonl(path, rec, fsync=False, rotate_bytes=None, seq=None,
                 cur = 0
             if not _write_bytes(path, line, fsync, res["handle"]):
                 res["seq"] = None
-                _CACHE.update({"path": path, "seq": int(seq), "size": -1})
+                c = _cache_of(path)
+                c["seq"] = int(seq)
+                c["size"] = -1
                 return res
             res["bytes"] = size_of(path)
             # 只有真落了盘才记账：write=False 只算号不占号（否则下一行会凭空跳一号）。
-            _CACHE.update({"path": path, "seq": int(seq), "size": size_of(path)})
+            c = _cache_of(path)
+            c["seq"] = int(seq)
+            c["size"] = size_of(path)
         res["seq"] = int(seq)
         return res
     except Exception:
@@ -324,6 +394,25 @@ def append_jsonl(path, rec, fsync=False, rotate_bytes=None, seq=None,
     finally:
         if lock:
             unlock_file()
+
+
+def append_bytes(path, data, fsync=False, handle=None):
+    """追加一段**已序列化**的字节（不碰 seq、不碰锁）。返回是否写上。
+
+    给事件流.py 的 `_BUF` 攒批用：正常档一次只有一行（写完就清空，等价于 append_jsonl），
+    noflush 变异档攒到 64KB 才写一次、且不 fsync —— 那是「没 flush 就不落盘」的真机制，
+    必须由调用方决定什么时候写、fsync 与否，所以这里只做最底层那一件事。
+    """
+    data = data or b""
+    if not data:
+        return True
+    try:
+        d = os.path.dirname(os.path.abspath(path))
+        if d:
+            os.makedirs(d, exist_ok=True)
+    except Exception:
+        pass
+    return _write_bytes(path, data, fsync, handle)
 
 
 # ---------------------------------------------------------------- 单文件（JSON / 文本）

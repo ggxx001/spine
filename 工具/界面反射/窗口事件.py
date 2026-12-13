@@ -62,6 +62,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from queue import Queue, Full
 from urllib.parse import urlparse, parse_qs
 
+# 2026-12-13（issue events-two-seq-jsonl-writers / P1，decision=autofix）：
+# 落盘 / 续号 / 轮转 / 序列化只留一份实现（落盘.py）。本模块原来自己写了 _tail_last_seq
+# （反读 8KB）、_rotate、_write（unbuffered write，不 fsync），与 事件流.py 的那三份规则不同；
+# 现在这里只剩「怎么用」：不 fsync（窗口流水不是账本）、8MB 轮转保留 2 份、无文件锁（单 writer）。
+try:
+    import 落盘 as _落盘
+except ImportError:                 # 被别的目录当脚本拉起时，按本文件位置兜底
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import 落盘 as _落盘
+
 VERSION = "2026-12-09.3"
 HERE = os.path.dirname(os.path.abspath(__file__))
 BASE = os.path.dirname(os.path.dirname(HERE))          # 工具\界面反射 -> 工作区根 D:\嘎嘎大鱼
@@ -69,6 +79,7 @@ PORT = 8815
 OUT_DIR = os.path.join(BASE, "运行", "事件")
 OUT_FILE = os.path.join(OUT_DIR, "窗口事件.jsonl")
 MAX_BYTES = 8 * 1024 * 1024
+TAIL_BYTES = 8192               # 续号时反读末尾多少字节（本文件的行短，8KB 够几十条）
 RING = 4096
 POPUP_RING = 1024
 
@@ -269,21 +280,18 @@ _CB = _WinEventProc(_on_event)
 
 
 def _tail_last_seq(path):
-    """从文件尾部 8KB 找最后一条能解析的 seq。取不到就 -1。"""
+    """从盘上找最后一条能解析的 seq。取不到就 -1（调用方用 max() 合并主文件与 .1）。
+
+    反读规则在 落盘.next_seq。本文件的 override 只有三个实参：
+      tail_bytes=TAIL_BYTES(8KB)  行短，8KB 够几十条
+      skip_kinds=()               本文件没有变异档，也就没有 seq_bad/mut 这种「坏样本」行
+      rotated=False               .1 由 _resume_seq 自己 max 进来（不是「主文件空才看 .1」）
+    """
     try:
-        with open(path, "rb") as f:
-            f.seek(0, os.SEEK_END)
-            n = min(8192, f.tell())
-            f.seek(-n, os.SEEK_END)
-            tail = f.read().decode("utf-8", "replace")
-        for ln in reversed([x for x in tail.splitlines() if x.strip().startswith("{")]):
-            try:
-                return int(json.loads(ln)["seq"])
-            except Exception:
-                continue
-    except Exception:
-        pass
-    return -1
+        n = int(_落盘.next_seq(path, TAIL_BYTES, (), rotated=False) or 0)
+    except BaseException:
+        return -1
+    return n if n > 0 else -1
 
 
 def _resume_seq():
@@ -297,27 +305,21 @@ def _resume_seq():
 
 
 def _open_out():
+    """打开/重开追加句柄（二进制无缓冲）。开不出来就抛——不许静默变成「只跑不记」。"""
     os.makedirs(OUT_DIR, exist_ok=True)
-    f = open(OUT_FILE, "ab", buffering=0)
-    try:
-        STATE["bytes"] = os.path.getsize(OUT_FILE)
-    except Exception:
-        STATE["bytes"] = 0
+    f = _落盘.open_append(OUT_FILE)
+    if f is None:
+        raise OSError("打不开追加句柄：%s" % OUT_FILE)
+    STATE["bytes"] = _落盘.size_of(OUT_FILE)
     _FH[0] = f
     return f
 
 
 def _rotate(f):
+    """轮转：窗口事件.jsonl → .1 → .2，最多保留 2 份（规则实现在 落盘.rotate）。"""
     f.close()
-    try:
-        if os.path.exists(OUT_FILE + ".2"):
-            os.remove(OUT_FILE + ".2")
-        if os.path.exists(OUT_FILE + ".1"):
-            os.replace(OUT_FILE + ".1", OUT_FILE + ".2")
-        if os.path.exists(OUT_FILE):
-            os.replace(OUT_FILE, OUT_FILE + ".1")
-    except Exception as e:
-        STATE["file_err"] = "%s: %s" % (type(e).__name__, e)
+    if not _落盘.rotate(OUT_FILE, 2):
+        STATE["file_err"] = "轮转失败（见 落盘.rotate）"
     return _open_out()
 
 
@@ -469,16 +471,30 @@ def _occ_update(rec):
 
 def _write(rec):
     """逐行直写（二进制无缓冲）：每行一次 WriteFile，进程被强杀时盘上不会留下半行；
-    比文本流 write+flush 少一层拷贝，事件洪水时（每秒几十条）省的是纯 syscall 开销。"""
+    比文本流 write+flush 少一层拷贝，事件洪水时（每秒几十条）省的是纯 syscall 开销。
+
+    落盘规则在 落盘.append_jsonl；本文件的 override 只有三个实参（都在这儿写明，别去改底层）：
+      fsync=False              窗口流水不是账本：8MB 轮转、丢最后几行不影响判据。
+                               （动作账本 事件流.py 才每行 fsync —— 那条是要事后追责的。）
+      rotate_bytes=MAX_BYTES   写这一行会超 8MB 就先轮转成 .1（保留 .1/.2 两份）
+      lock=False               单 writer 线程，同一工作区只跑一个实例，没有第二个写者
+    seq 由调用方（_record 里的 STATE["total"]）给，这里不续号。
+    """
     f = _FH[0]
     if f is None:
         return
     try:
-        data = (json.dumps(rec, ensure_ascii=False) + "\n").encode("utf-8")
-        if STATE["bytes"] + len(data) > MAX_BYTES:
-            f = _rotate(f)
-        f.write(data)
-        STATE["bytes"] += len(data)
+        # fsync=False 是显式声明：这是可轮转的窗口流水（8MB 一份、只留 2 份），丢尾巴不影响判据；
+        # 动作账本走 事件流.py，那边每行 fsync。落盘.append_jsonl 的默认是 True，这里刻意关掉。
+        res = _落盘.append_jsonl(OUT_FILE, rec, seq=rec.get("seq"), fsync=False,
+                                 rotate_bytes=MAX_BYTES, keep=2, lock=False,
+                                 handle=f, tail_bytes=TAIL_BYTES, skip_kinds=())
+        if res.get("rotated"):
+            _FH[0] = res.get("handle")      # 轮转：旧句柄已由落盘关掉，这里换成新的
+        if res.get("seq") is None:
+            STATE["file_err"] = "写入失败：%s" % (res.get("bytes"),)
+            return
+        STATE["bytes"] = int(res.get("bytes") or 0)
     except Exception as e:
         STATE["file_err"] = "%s: %s" % (type(e).__name__, e)
 

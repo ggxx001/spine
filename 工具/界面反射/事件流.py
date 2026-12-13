@@ -53,6 +53,18 @@ import sys
 import threading
 import time
 
+# 2026-12-13（issue events-two-seq-jsonl-writers / P1，decision=autofix）：
+# 落盘 / 续号 / 锁 / 序列化**只留一份实现**，在 落盘.py；本模块不再自带平行版本。
+# 原来 `_spill`（自己 os.open+fsync）、`_lock_file`（自己 msvcrt.LK_LOCK）、`_tail_last_seq`
+# （自己反读 1MB 跳 seq_bad）与 窗口事件.py 的那三份规则不同，改一处另一处不知道。
+# 现在这里只剩「怎么用」：每行 fsync=True（动作账本）、不轮转、尾巴 1MB、跳过 seq_bad/mut、
+# 锁用 LK_LOCK 且**抢不到也照写**（理由见 _lock_file）。
+try:
+    import 落盘 as _落盘
+except ImportError:                     # 被别的目录当脚本/模块拉起时，按本文件位置兜底
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import 落盘 as _落盘
+
 BASE = r"D:\嘎嘎大鱼"
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_PATH = os.path.join(BASE, "运行", "事件流.jsonl")
@@ -63,7 +75,10 @@ _CACHE = {"path": None, "seq": 0, "size": -1}
 # noflush 变异档下它才攒东西——那是「没 flush 就不落盘」的真机制，不是靠 stdio 的缓冲碰运气。
 _BUF = {"data": b""}
 _BUF_MAX = 65536
-_LOCK = {"f": None, "depth": 0}
+# 本账本的续号口径（只是实参；规则实现在 落盘.py）。改这两个数等于改账本语义：
+_TAIL_BYTES = 1048576                 # 反读末尾 1MB——一行一 fsync 的账本，1MB 足够覆盖
+_SKIP_KINDS = ("seq_bad", "mut")      # 变异档写下的样本行，不参与取 max
+_LOCK = {"f": None, "depth": 0}     # 2026-12-13 起不再自己用：锁交给 落盘.lock_file（保留旧名防外部引用）
 
 # 2026-12-13（issue events-emit-not-thread-safe / P1）：进程内**线程**写锁。
 # 它只管一件事：同一个进程里多个线程同时 emit 时，不许两个人一起进写入段。
@@ -80,72 +95,44 @@ _WRITE_LOCK = threading.RLock()
 
 
 def _lock_file(path):
-    """单文件可重入的文件锁（同一进程内嵌套 emit 不自杀）。拿不到锁也继续（宁可不锁，不卡死）。"""
-    if _LOCK["depth"] > 0:
-        _LOCK["depth"] += 1
-        return
-    _LOCK["depth"] = 1
+    """跨进程文件锁（同线程可重入）—— 实现与轮询策略在 落盘.lock_file。
+
+    **拿不到锁也继续写**（刻意如此，别"修"）：账本是「动作发生过」的唯一证据，
+    丢一行是永久缺口（HUD 从文件补偿、事后追责都靠它）；而少一次互斥最多让两行挤在一起，
+    seq 仍由 `_CACHE` + 反读兜（下一行会重算）。所以这里只**尽力**串行：
+    宁可两行抢锁失败叠在一起，也不要因为一个卡死的持锁进程让整条动作流停摆。
+    blocking=True → msvcrt.LK_LOCK：系统自己重试约 10 秒，等不到就返回 False（不是抛），
+    调用方照常往下写。
+    """
     try:
-        f = open(path, "a+b")
-    except Exception:
-        return
-    try:
-        import msvcrt
-        f.seek(0)
-        msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
-        _LOCK["f"] = f
-    except Exception:
-        try:
-            f.close()
-        except Exception:
-            pass
+        return _落盘.lock_file(path, blocking=True)
+    except BaseException:               # 锁这一层永远不许把 emit 打断
+        return False
 
 
 def _unlock_file():
-    if _LOCK["depth"] <= 0:
-        return
-    _LOCK["depth"] -= 1
-    if _LOCK["depth"] > 0:
-        return
-    f = _LOCK["f"]
-    _LOCK["f"] = None
-    if f is None:
-        return
     try:
-        import msvcrt
-        f.seek(0)
-        msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
-    except Exception:
-        pass
-    try:
-        f.close()
-    except Exception:
+        _落盘.unlock_file()
+    except BaseException:
         pass
 
 
 def _spill(path, do_fsync=True):
-    """把 _BUF 里的字节真正写到盘上。do_fsync=True 时再 fsync 一次（taskkill /F 也不丢）。"""
+    """把 _BUF 里的字节真正写到盘上。do_fsync=True 时再 fsync 一次（taskkill /F 也不丢）。
+
+    实现是 落盘.append_bytes（O_APPEND 打开、写、可选 fsync、关闭）——和 窗口事件.py 落行
+    走同一条底层路径，区别只有「谁决定什么时候写、fsync 不 fsync」：
+    本模块正常档一行一写一 fsync；noflush 变异档攒够 64KB 才写一次且不 fsync。
+    """
     data = _BUF.get("data") or b""
     if not data:
         return True
     try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0), 0o644)
-    except Exception:
+        ok = _落盘.append_bytes(path, data, bool(do_fsync))
+    except BaseException:
+        ok = False
+    if not ok:
         return False
-    try:
-        os.write(fd, data)
-        if do_fsync:
-            try:
-                os.fsync(fd)
-            except Exception:
-                pass
-    except Exception:
-        return False
-    finally:
-        try:
-            os.close(fd)
-        except Exception:
-            pass
     _BUF["data"] = b""
     return True
 
@@ -229,33 +216,17 @@ def at_of(point, scale=None):
 def _tail_last_seq(f, size):
     """从文件末尾反读，找最后一条能解析且带 int seq 的行。不假设「最后一行一定是好的」。
 
+    规则（反读多大尾巴、哪些行算坏样本）只在 落盘.tail_seq；本模块的 override 是
+    tail_bytes=1MB + skip_kinds=("seq_bad","mut")。
+
     变异档（--变异 seq1）故意把 seq 压成 1，那几行是本模块自己写下的「坏样本」，标了
     mut/seq_bad。续号只认真实动作的行：遇到 seq_bad 就跳过，否则一次变异会把后面的
     真实动作永久拖回 1、2、3……（2026-12-12 实测踩到过）。
     """
-    if size <= 0:
-        return 0
     try:
-        f.seek(max(0, size - 1048576))
-        tail = f.read()
-    except Exception:
+        return _落盘.tail_seq(f, size, _TAIL_BYTES, _SKIP_KINDS)
+    except BaseException:
         return 0
-    for raw in reversed(tail.split(b"\n")):
-        s = raw.strip()
-        if not s:
-            continue
-        try:
-            d = json.loads(s.decode("utf-8", "replace"))
-        except Exception:
-            continue
-        if not isinstance(d, dict):
-            continue
-        if d.get("seq_bad") or d.get("mut"):
-            continue
-        v = _num(d.get("seq"))
-        if v is not None:
-            return v
-    return 0
 
 
 # ── 命名管道：事件的加速通道（文件仍是唯一真相）──────────────────────────────
@@ -576,28 +547,35 @@ def _put(rec):
             seq = 1
         else:
             if _CACHE.get("path") != path or _CACHE.get("size") != size0 or size0 <= 0:
-                last = 0
-                if size0 > 0:
-                    try:
-                        with open(path, "rb") as rf:
-                            last = _tail_last_seq(rf, size0)
-                    except Exception:
-                        last = 0
+                # 反读口径（读多大尾巴、哪些行算坏样本）只在 落盘.next_seq；这里只留
+                # 「文件没变就信缓存」的捷径。rotated=False：本账本不轮转，没有 .1 可兜底
+                # ——轮转是窗口事件.py 的策略，不要在这里偷偷继承。
+                last = _落盘.next_seq(path, _TAIL_BYTES, _SKIP_KINDS, rotated=False)
                 # 反读到的和内存缓存取大：防别的写者刚写完、缓存还没更新
-                _CACHE.update({"path": path, "seq": max(last, int(_CACHE.get("seq") or 0)), "size": size0})
+                _CACHE.update({"path": path, "seq": max(int(last or 0), int(_CACHE.get("seq") or 0)), "size": size0})
             seq = int(_CACHE.get("seq") or 0) + 1
         out = dict(rec)
         out["seq"] = seq
-        line = json.dumps(out, ensure_ascii=False) + "\n"
-        _BUF["data"] = (_BUF.get("data") or b"") + line.encode("utf-8")
+        # 序列化口径只有 落盘.jsonl_line 一份：这里要的 str 和 append_jsonl 落的 bytes 同源，
+        # 所以管道投递出去的那份与盘上逐字节相同。
+        line = _落盘.jsonl_line(out).decode("utf-8")
         if _mut() != "noflush":
-            if not _spill(path, True):
+            # 正常档：一行一次 append_jsonl。锁已经在外层持着（跨进程 .lock），所以 lock=False；
+            # **fsync=True 是动作账本的硬要求**——被 taskkill /F 打断后，这一行仍必须在盘上。
+            # 不轮转：账本是增量读的游标，切成 .1 会让读端漏读（谁 fsync、谁轮转是业务口径）。
+            res = _落盘.append_jsonl(path, out, seq=seq, fsync=True, lock=False,
+                                     tail_bytes=_TAIL_BYTES, skip_kinds=_SKIP_KINDS)
+            if res.get("seq") is None:
+                # 落盘失败：字节按旧行为留在 _BUF，下一次 _spill 一起冲出去（旧实现同样不丢）。
+                _BUF["data"] = (_BUF.get("data") or b"") + line.encode("utf-8")
                 _CACHE.update({"path": path, "seq": seq, "size": -1})
                 return None
-        elif len(_BUF["data"]) >= _BUF_MAX:
-            # 变异档也要有个上限：攒到 64KB 才落盘，保证变异档本身不会把内存吃爆
-            if not _spill(path, False):
-                return None
+        else:
+            _BUF["data"] = (_BUF.get("data") or b"") + line.encode("utf-8")
+            if len(_BUF["data"]) >= _BUF_MAX:
+                # 变异档也要有个上限：攒到 64KB 才落盘，保证变异档本身不会把内存吃爆
+                if not _spill(path, False):
+                    return None
         try:
             _CACHE.update({"path": path, "seq": seq, "size": os.path.getsize(path)})
         except OSError:
