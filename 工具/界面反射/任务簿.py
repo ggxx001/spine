@@ -54,6 +54,7 @@ BASE = os.path.dirname(HERE)                     # D:\嘎嘎大鱼
 if HERE not in sys.path:
     sys.path.insert(0, HERE)                     # 被 spec 加载时同目录未必在 sys.path 上
 import 锁 as _文件锁
+import 账本 as _账本      # 追加 / 序号 / 坏行判据 / 修账的唯一实现（账本.py）
 
 # 测试把它整体替换成临时目录；函数内部一律走 _root()，不在导入期固化。
 ROOT = os.path.join(HERE, "任务")
@@ -295,183 +296,49 @@ def plan_digest(tid):
 # ─────────────────────────── 追加写与读回（steps / receipt） ───────────────────────────
 
 def _append_line(path, obj):
-    """一行一次 os.write：被 taskkill /F 打断时最多丢本行，绝不改到上一行。"""
-    data = (json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
-    try:
-        mv = memoryview(data)
-        while mv:
-            n = os.write(fd, mv)
-            if n <= 0:
-                break
-            mv = mv[n:]
-    finally:
-        os.close(fd)
+    """一行一次 os.write：被 taskkill /F 打断时最多丢本行，绝不改到上一行。
 
-
-def _seam_on(key):
-    """测试缝总闸：必须 `SPINE_TEST_MODE=1`，且当前进程不是服务进程。
-
-    复审 finding 8：`SPINE_TASKBOOK_CRASH_AT` 原来只要环境变量在就生效，而它是**服务链路里
-    可达**的开关——任何把环境变量带进服务进程的脚本都会让 `task step` 在那一步必死，死法正是
-    「回执已落、步行半条」。双闸之后：`SPINE_TEST_MODE` 不为 1、或 argv[0] 是 `反射服务.py`
-    （服务进程）时都不触发；触发时先往 stderr 打一行 `TEST SEAM …`，事后能分辨这是缝不是真故障。
+    实现收口到 `账本.append_row`（2026-12-13，债 flow-two-append-ledgers）；分隔符仍然是
+    紧凑的 `(",", ":")` —— 这是盘上字节格式，`任务.py` 那边用的是 json 默认（带空格），
+    两边不能互换，所以分隔符由调用方传。
     """
-    v = os.environ.get(key, "").strip()
-    if not v:
-        return ""
-    if os.environ.get("SPINE_TEST_MODE", "").strip() != "1":
-        return ""
-    me = os.path.basename(str(sys.argv[0] or "")).lower()
-    if "反射服务" in me or "reflect" in me:
-        return ""
-    return v
-
-
-def _crash_mid_line(path, obj, seq=""):
-    """测试缝：写第 N 行时只落半行就 abort，复现 `taskkill /F` 正好落在写盘中间那一刻。
-
-    只在 `SPINE_TEST_MODE=1` 且 `SPINE_TASKBOOK_CRASH_AT=<seq>` 命中时触发（见 `_seam_on`），
-    默认关闭；落盘形态与真被强杀一致（一行被截断、没有换行、JSON 不全）。
-    """
-    data = (json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
-    half = data[: max(1, len(data) // 2)]
-    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
-    try:
-        os.write(fd, half)
-    finally:
-        os.close(fd)
-    sys.stderr.write("TEST SEAM CRASH AT %s（半行已落 %d/%d 字节，非真故障）\n"
-                     % (seq, len(half), len(data)))
-    sys.stderr.flush()
-    os._exit(137)
-
-
-def _seam_half_write(path, obj, seq=""):
-    """测试缝（给「真 taskkill 打进去」用）：先落半行 + fsync，sleep，再落余下。
-
-    不是 abort：进程在 sleep 窗口里等外部 `taskkill /F`。这样截断是**真强杀**造成的，
-    但窗口是固定 6 秒、可复现的（复审 §三提的最小成本补法：真杀能落进 ~150 字节 os.write
-    中间的窗口几乎为 0）。只在 `SPINE_TEST_MODE=1` 下生效。
-    """
-    data = (json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
-    half = data[: max(1, len(data) // 2)]
-    try:
-        sleep_s = float(os.environ.get("SPINE_TASKBOOK_SEAM_SLEEP", "6") or 6)
-    except (TypeError, ValueError):
-        sleep_s = 6.0
-    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
-    try:
-        os.write(fd, half)
-        os.fsync(fd)
-        sys.stderr.write("TEST SEAM HALF WRITE AT %s（半行 %d/%d 字节已 fsync，等 %.1fs 真杀）\n"
-                         % (seq, len(half), len(data), sleep_s))
-        sys.stderr.flush()
-        time.sleep(sleep_s)
-        os.write(fd, data[len(half):])
-    finally:
-        os.close(fd)
+    # 行尾 CRLF：老实现是 os.open（没带 O_BINARY）＋ os.write，CRT 文本模式把 "\n" 翻成
+    # "\r\n"。这是盘上字节格式，不是风格。
+    return _账本.append_row(path, obj, separators=(",", ":"), eol="\r\n")
 
 
 def _append_raw(path, text):
-    data = text.encode("utf-8")
-    if not data.endswith(b"\n"):
-        data += b"\n"
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
-    try:
-        mv = memoryview(data)
-        while mv:
-            n = os.write(fd, mv)
-            if n <= 0:
-                break
-            mv = mv[n:]
-    finally:
-        os.close(fd)
+    """原样追加一段（坏行搬去 .bad 用；不做二次编码）。行尾同 _append_line（CRLF）。"""
+    return _账本.append_text(path, text, eol="\r\n")
 
 
 def _read_text(path):
     try:
-        with open(path, "rb") as f:
-            return f.read().decode("utf-8", "replace"), True
-    except FileNotFoundError:
+        return _账本.read_text(path)
+    except OSError:
         return "", False
 
 
 def _split_lines(text):
-    lines = text.split("\n")
-    tail_no_newline = bool(text) and not text.endswith("\n")
-    if lines and lines[-1] == "":
-        lines.pop()
-    return lines, tail_no_newline
+    return _账本.split_lines(text)
 
 
 def _rewrite_lines(path, rows):
-    """用「临时文件 + os.replace」把 steps.jsonl 收成好前缀。只在隔离坏行时走这里。"""
-    tmp = path + ".tmp"
-    with open(tmp, "wb") as f:
-        for r in rows:
-            f.write((json.dumps(r, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8"))
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
+    """整份重写（tmp + fsync + os.replace）：读者永远看到旧账或新账，不会看到半个文件。"""
+    return _账本.rewrite_rows(path, rows)
 
 
 def _count_lines(path):
-    text, _ok = _read_text(path)
-    if not text:
-        return 0
-    lines, tail = _split_lines(text)
-    return len(lines) + (1 if tail else 0)
+    return _账本.count_lines(path)
 
 
 def _parse_rows(tid):
-    """把 steps.jsonl 解析成 (好行, 坏行, meta)。纯读，不写盘。
+    """读 steps.jsonl → (rows, bad, meta)；只认 1..N 连续前缀，第一处坏行之后全判 after_break。
 
-    断点语义（复审 finding 5：文档承诺「不跳洞」，实现原先只是「expect 不前移」）：
-    **第一处坏行之后就不再尝试匹配**，余下每一行一律判 `after_break` 计入坏行。这样
-    「半行 4 + 一条 seq=4 的合法行」不会被采信成第 4 步——坏行之后的行是不是真的，读的人
-    没法判定，替它猜就是替人判断顺序。
+    判据与措辞都在 `账本.scan_seq`（"blank"/"json:…"/"missing:…"/"seq:%r!=%d"/"not_object"/
+    "after_break"）；`STEP_FIELDS` 是任务簿自己的必填字段表，账本不知道也不该知道。
     """
-    text, exists = _read_text(steps_path(tid))
-    lines, tail_no_newline = _split_lines(text)
-    rows, bad = [], []
-    expect = 1
-    broken = ""
-    for i, raw in enumerate(lines, 1):
-        s = raw.strip()
-        if broken:
-            bad.append({"line": i, "raw": s[:400], "why": "after_break"})
-            continue
-        why = ""
-        rec = None
-        if not s:
-            why = "blank"
-        else:
-            try:
-                obj = json.loads(s)
-            except Exception as e:
-                obj, why = None, "json:%s" % str(e)[:80]
-            if isinstance(obj, dict):
-                miss = [k for k in STEP_FIELDS if k not in obj]
-                if miss:
-                    why = "missing:" + ",".join(miss)
-                elif obj.get("seq") != expect:
-                    why = "seq:%r!=%d" % (obj.get("seq"), expect)
-                else:
-                    rec = obj
-            elif obj is not None:
-                why = "not_object"
-        if rec is None:
-            bad.append({"line": i, "raw": s[:400], "why": why})
-            broken = why or "bad"
-        else:
-            rows.append(rec)
-            expect += 1
-    meta = {"exists": exists, "lines": len(lines), "tail_no_newline": tail_no_newline,
-            "bytes": len(text.encode("utf-8")), "broken_at": broken}
-    return rows, bad, meta
+    return _账本.scan_seq(steps_path(tid), required=STEP_FIELDS, seq_field="seq", start=1)
 
 
 def _backfill_from_receipts(tid, rows, write=True):
@@ -533,9 +400,7 @@ def recover(tid, write=True):
         warnings.append("steps.jsonl: %d 行坏/断，已隔离到 %s（第一处 line=%d why=%s）"
                         % (len(bad), BAD_NAME, bad[0]["line"], bad[0]["why"]))
         if write:
-            for b in bad:
-                _append_raw(bad_path(tid), b["raw"])
-            _rewrite_lines(steps_path(tid), rows)
+            _账本.isolate(steps_path(tid), bad, bad_path(tid), rows)   # 先搬坏行，再重写好前缀
     elif meta.get("tail_no_newline"):
         warnings.append("steps.jsonl: 末行没有换行（可能被强杀截断），但内容完整、已按有效行读入")
     if write:

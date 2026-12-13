@@ -52,6 +52,8 @@ import 动词属性 as _词
 import 锁回执 as _锁
 # 2026-12-13（act-four-lock-and-pid-impls）：文件锁与判活的唯一实现。本文件不再自带 O_EXCL 循环。
 import 锁 as _文件锁
+# 2026-12-13（flow-two-append-ledgers）：追加账本的唯一实现（账本.py，叶子模块）。
+import 账本 as _账本
 
 DANGER_WORDS = _词.DANGER_WORDS            # 同一个 tuple 对象
 WRITE_KINDS = set(_词.write_kinds())       # 派生：会改世界的动词
@@ -336,28 +338,15 @@ def append_progress(tid, row, mark_done=False):
         # 失败即上抛（调用方 _after 已 try/except+log），不许静默吞——否则留「progress=done、
         # task.json=running」的孤儿行，续跑按 task.json 又重跑一遍。
         set_step_status(tid, rec["i"], "done")
-    os.makedirs(task_dir(tid), exist_ok=True)
-    with open(progress_path(tid), "a", encoding="utf-8") as f:
-        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-        f.flush()
+    # 写盘走 账本.append_row（一次 O_APPEND 写完整行，与 任务簿 同一套写函数）；
+    # 分隔符保持 json 默认（带空格）——这是 progress.jsonl 盘上的字节格式。
+    _账本.append_row(progress_path(tid), rec, eol="\r\n")   # 行尾 CRLF：老实现是文本模式 open("a")
     return rec
 
 
 def read_progress(tid):
-    p = progress_path(tid)
-    rows = []
-    if not os.path.exists(p):
-        return rows
-    with open(p, encoding="utf-8") as f:
-        for ln in f:
-            ln = ln.strip()
-            if not ln:
-                continue
-            try:
-                rows.append(json.loads(ln))
-            except Exception:
-                continue
-    return rows
+    """逐行读回（坏行跳过、不隔离）——实现在 账本.read_rows，与 任务簿 的宽松读同一套。"""
+    return _账本.read_rows(progress_path(tid))[0]
 
 
 def done_steps(tid):
@@ -683,34 +672,20 @@ _INDEX_LOCK = os.path.join(TASK_ROOT, ".index.lock")
 
 
 def _index_guard(timeout_s=5.0):
-    """审计索引的单写者。口径原样：**只看锁龄 >10s，从不看 pid**（老行为的另一种表达）。"""
-    h = _文件锁.acquire(_INDEX_LOCK, timeout_s=timeout_s, stale_s=10.0,
-                        check_pid=False, poll_s=0.02)
-    return bool(h)
+    """审计索引的单写者。口径原样：**只看锁龄 >10s，从不看 pid**（实现在 账本.guard）。"""
+    return _账本.guard(_INDEX_LOCK, timeout_s=timeout_s, stale_s=10.0)
 
 
 def _index_unguard():
     try:
-        _文件锁.release(_INDEX_LOCK, retries=3)
+        _账本.unguard(_INDEX_LOCK)
     except Exception:
         pass
 
 
 def read_index():
-    out = []
-    try:
-        with open(index_path(), encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    out.append(json.loads(line))
-                except Exception:
-                    continue
-    except FileNotFoundError:
-        return []
-    return out
+    """审计索引逐行读回（坏行跳过）——实现在 账本.read_rows。"""
+    return _账本.read_rows(index_path())[0]
 
 
 def _index_row(tid):
@@ -762,30 +737,13 @@ def upsert_index(tid, row=None):
         base.update({k: v for k, v in dict(row).items() if v is not None})
     base["id"] = tid
     os.makedirs(TASK_ROOT, exist_ok=True)
-    if not _index_guard(5.0):
-        raise RuntimeError("index 锁 5 秒没拿到，这次不写：%s" % _INDEX_LOCK)
+    # 读改写收进 账本.upsert_keyed：锁是同一条 .index.lock，拿不到就**不写**（抛 锁失败），
+    # 这里翻成原来那句 RuntimeError —— 三个调用点按 type/文案都在 try/except 里。
     try:
-        keep, hit = [], False
-        for r in read_index():
-            _rid = str(r.get("id") or "").strip()
-            if not _rid:            # 无 id 的孤儿行：收敛掉（历史脏数据不再往后传）
-                continue
-            if _rid == tid:
-                if not hit:
-                    keep.append(base)
-                    hit = True
-                continue            # 同 id 的第二行起直接丢
-            keep.append(r)
-        if not hit:
-            keep.append(base)
-        tmp = index_path() + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            for r in keep:
-                f.write(json.dumps(r, ensure_ascii=False) + "\n")
-        os.replace(tmp, index_path())
-        return len(keep)
-    finally:
-        _index_unguard()
+        return _账本.upsert_keyed(index_path(), _INDEX_LOCK, "id", tid, base,
+                                  read_fn=lambda _p: read_index(), timeout_s=5.0, eol="\r\n")
+    except _账本.锁失败:
+        raise RuntimeError("index 锁 5 秒没拿到，这次不写：%s" % _INDEX_LOCK)
 
 
 def ps_rows(all_=False, fresh_s=None, keep_ids=None):
@@ -852,34 +810,9 @@ def drop_progress_status(tid, status="paused"):
     为什么必须清：续跑行数是判据的一部分（2+N），paused 行留着会让「第 3 步续跑」在账上
     变成两条记录；而「跑到哪一步」真正的底账是 task.json 的步状态，不是这行。
     """
-    p = progress_path(tid)
-    try:
-        with open(p, encoding="utf-8") as f:
-            lines = f.readlines()
-    except FileNotFoundError:
-        return 0
-    keep, dropped = [], 0
-    for line in lines:
-        s = line.strip()
-        if not s:
-            continue
-        try:
-            r = json.loads(s)
-        except Exception:
-            keep.append(s)
-            continue
-        if str(r.get("status") or "") == status:
-            dropped += 1
-            continue
-        keep.append(s)
-    if not dropped:
-        return 0
-    tmp = p + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        for s in keep:
-            f.write(s + "\n")
-    os.replace(tmp, p)
-    return dropped
+    # 删行收进 账本.compact：一行都没删就不碰盘（mtime 都不变），读不动的行原样留着。
+    return _账本.compact(progress_path(tid),
+                         lambda r: str(r.get("status") or "") == status, eol="\r\n")
 
 # ==== 2026-12-08（节点 50989bb3）：任务工作记忆 scratch.jsonl（只追加，可换页）====
 # 与 task.json 是**两套写函数**，刻意不共用（spec 已知坑第 1 条）：
