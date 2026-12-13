@@ -259,14 +259,28 @@ def gate(baseline=None, port=None, cap_s=2.0, interval=0.2):
         time.sleep(interval)
     cur = _mod_set(d)
     base = (baseline or {}).get("files") or {}
-    shrink = sorted([k for k in base if k not in cur])
+    # 未登记 ≠ 收缩（12-13 修）：/version 的模块集合取决于进程加载路径，不是磁盘清单。
+    # 主进程登记了、影子没登记的模块，只要磁盘文件还在、字节与基线一致，就只记 unregistered；
+    # 只有「磁盘上也不见了或字节变了」才是真收缩，才拒换版。判据原意保留：不许把被删/被改的
+    # 模块从校验范围里偷偷摘掉——所以这里必须核磁盘 sha，不能只看文件存在。
+    shrink, unregistered = [], []
+    for k in [k for k in base if k not in cur]:
+        p = k if os.path.isabs(k) else os.path.join(ROOT, k)
+        try:
+            same = bool(os.path.isfile(p)) and MF.sha256_of(p, no_cache=True) == base[k]
+        except Exception:
+            same = False
+        (unregistered if same else shrink).append(k)
+    shrink = sorted(shrink)
+    unregistered = sorted(unregistered)
     extra = sorted([k for k in cur if k not in base])
     empty = sorted([k for k, v in cur.items() if not v])
     r = compare(d)
     ok = bool(r["ok"]) and not shrink and not empty and not unstable
     g = {
         "ok": ok, "reads": reads, "elapsed_s": round(time.time() - t0, 2),
-        "unstable": unstable, "shrink": shrink, "extra": extra, "empty_sha": empty,
+        "unstable": unstable, "shrink": shrink, "unregistered": unregistered,
+        "extra": extra, "empty_sha": empty,
         "baseline_count": len(base), "count": len(cur),
         "baseline_pid": (baseline or {}).get("pid"), "pid": d.get("pid"),
         "compare": r, "reason": [],
@@ -292,7 +306,12 @@ def gate_reason(g):
         return ["VERSION 文件不一致"]
     if not g["ok"]:
         return ["模块集合 ok=%s（原因未归类）" % (r["modules"].get("ok"),)]
-    return ["覆盖 %d 个模块且稳定（%d 次读数，%.2fs）" % (g["count"], g["reads"], g["elapsed_s"])]
+    note = ""
+    if g.get("unregistered"):
+        note = "；未登记 %d 个（磁盘字节与基线一致、进程未加载，不算收缩：%s）" % (
+            len(g["unregistered"]),
+            ", ".join(os.path.basename(x) for x in g["unregistered"]))
+    return ["覆盖 %d 个模块且稳定（%d 次读数，%.2fs）%s" % (g["count"], g["reads"], g["elapsed_s"], note)]
 
 
 def print_gate(g):
