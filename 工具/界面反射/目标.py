@@ -1116,22 +1116,30 @@ def _text_fail_flags(tr):
 
 
 def _ev_text(tr, adiag=None):
-    """L1t 文本层：自身超时 / 读失败 / 走满 cap，以及名字扫描（name_dfs、包含匹配）被截断。
+    """L1t 文本层：自身超时 / 读失败 / 走满 cap，以及名字扫描被截断。
+    2026-12-13（P1 locate-text-anchor-replays-name-search）：名字那段不再由 name_dfs /
+    _name_controls 各自扫树，而是「文本层顺手带出的证据表（可能被 CAP/MS 截）+ 锚点补扫一次」，
+    所以截断判据加认 tr.nodes_truncated / adiag.rescan_truncated；nodes_scanned 在有补扫时读
+    rescan_seen（真实扫过的节点数）。
     note 里留原始 kind（timeout / hard_timeout / helper_error / error），why 与证据行都读得到。"""
     tr = tr or {}
     adiag = adiag or {}
     walk = tr.get("walk_nodes")
     timed_out, failed = _text_fail_flags(tr)
     truncated = bool(adiag.get("dfs_truncated") or adiag.get("substr_truncated")
-                     or tr.get("walk_truncated")
+                     or adiag.get("rescan_truncated")
+                     or tr.get("walk_truncated") or tr.get("nodes_truncated")
                      or (walk is not None and walk > TEXT_CAP_NODES))
     if truncated and not timed_out:
         failed = False     # 已经用 truncated 说清「没扫完」，别再叠一个「读失败」
     note = ("kind=%s" % tr.get("kind")) if tr.get("kind") else None
     if tr.get("walk_stop"):
         note = ("%s/stop=%s" % (note, tr.get("walk_stop"))) if note else ("stop=%s" % tr.get("walk_stop"))
+    seen = adiag.get("dfs_seen")
+    if seen is None:
+        seen = adiag.get("rescan_seen")     # 2026-12-13 P1：名字那段只剩「证据表 / 补扫一次」
     return _scan_row("L1t",
-                     nodes_scanned=(adiag.get("dfs_seen") if adiag.get("dfs_seen") is not None else walk),
+                     nodes_scanned=(seen if seen is not None else walk),
                      candidates_total=adiag.get("exact_candidates"),
                      truncated=truncated, timed_out=timed_out, failed=failed,
                      note=note)
@@ -3384,6 +3392,13 @@ TEXT_CAP_NODES = 400
 TEXT_TIMEOUT_MS = 300      # 软预算：COM 步骤之间检查，超了就按 text_miss 降级（单次 COM 调用没法抢占）
 TEXT_CAP_MS = 2000         # 硬天花板：文本层总耗时到这儿一定放弃
 TEXT_NEAR_PX = 40          # 字形框中点离 anchor 中点多少像素内算「指的就是它」
+# 2026-12-13（P1 locate-text-anchor-replays-name-search）：锚点不许把名字查找再跑一遍。
+# 文本层本来就要 BFS 一遍树才找到 TextPattern 节点——顺手把「带名字的节点」记下来当证据
+# （TEXT_EVIDENCE_CAP/MS 只是给这张样例表的上下限，不是全树保证），_text_anchor 先在证据里判，
+# 判不出候选才允许补扫一次（TEXT_RESCAN_BUDGET_MS，整次 find 只此一次）。
+TEXT_EVIDENCE_CAP = 160
+TEXT_EVIDENCE_MS = 120
+TEXT_RESCAN_BUDGET_MS = 220
 
 # 2026-11-25 文本层快速否决（cls 白名单）：
 # 没有 TextPattern 的窗口不值得进 UIA 遍历。本机实测 Tk 窗口（TkTopLevel）一次 _text_probe
@@ -3438,15 +3453,23 @@ def _merge_line_rects(rects):
     return [l, t, r - l, btm - t]
 
 
-def _text_probe(win, needle, timeout_ms=TEXT_TIMEOUT_MS, cap=TEXT_CAP_NODES, ignore_case=True):
+def _text_probe(win, needle, timeout_ms=TEXT_TIMEOUT_MS, cap=TEXT_CAP_NODES, ignore_case=True,
+                collect_nodes=False):
     """文本层探针（**主线程内联**跑，不起线程）。
 
     为什么不起线程：uiautomation/comtypes 的 UIA 对象在主线程建，扔进 worker 线程用会卡住
     （实测 3000ms 都不回，而内联同一窗口 50ms 出结果）——COM 套间不是跨线程随便用的。
     代价是超时只能在 COM 步骤之间检查（软预算），所以这里不做任何 500ms 级的 range 变异操作。
 
+    collect_nodes=True（2026-12-13 P1 locate-text-anchor-replays-name-search）：本探针本来
+    就要 BFS 一遍树找 TextPattern 节点，顺手把「带名字的节点」记成 evidence 交给 _text_anchor，
+    免得锚点再把名字查找从头跑 4~5 遍。证据是**样例表**不是全树：walk 时见过的都记，
+    关键路径（读文本/FindText/rect）做完后还有软预算，再用 up to TEXT_EVIDENCE_MS 继续 BFS，
+    上限 TEXT_EVIDENCE_CAP 个，超了置 nodes_truncated。env SPINE_TEXT_EVIDENCE=0 关掉。
+
     返回：{ok, kind, err, chars, text_matches, range_text, glyph_trusted, rect, glyph,
-           open_ms, walk_ms, text_ms, find_ms, ms, text_node}
+           open_ms, walk_ms, text_ms, find_ms, ms, text_node,
+           nodes(collect_nodes 时), nodes_ms, nodes_truncated}
     """
     out = {"ok": False, "kind": None, "err": None, "budget_mode": "stepwise"}
     t0 = time.perf_counter()
@@ -3497,6 +3520,9 @@ def _text_probe(win, needle, timeout_ms=TEXT_TIMEOUT_MS, cap=TEXT_CAP_NODES, ign
         return out
 
     t = time.perf_counter()
+    _ev_on = bool(collect_nodes) and os.environ.get("SPINE_TEXT_EVIDENCE", "1") != "0"
+    if _ev_on:
+        out["nodes"] = []
     q, seen, root, tp, walk_stop = [ctrl], 0, None, None, None
     while q:
         c = q.pop(0)
@@ -3504,6 +3530,14 @@ def _text_probe(win, needle, timeout_ms=TEXT_TIMEOUT_MS, cap=TEXT_CAP_NODES, ign
         if seen > cap:
             walk_stop = "cap"
             break
+        if _ev_on and len(out["nodes"]) < TEXT_EVIDENCE_CAP:
+            # 顺手记证据（只读 Name+Rect，不做任何 pattern 操作）；同一棵树只走这一遍
+            try:
+                _row = _node_row(c)
+            except Exception:
+                _row = None
+            if _row:
+                out["nodes"].append(_row)
         try:
             p = c.GetPattern(auto.PatternId.TextPattern)
         except Exception:
@@ -3594,15 +3628,57 @@ def _text_probe(win, needle, timeout_ms=TEXT_TIMEOUT_MS, cap=TEXT_CAP_NODES, ign
     out["glyph"] = {"rect": rect, "pieces": rects[:4]} if rect else None
     if rect:
         out["center"] = [rect[0] + rect[2] // 2, rect[1] + rect[3] // 2]
+    if _ev_on:
+        # 证据补一段：关键路径（读文本 / FindText / 字形框）已经拿到了，才允许把 BFS 接着往下走，
+        # 而且只花「还剩下的软预算」里的一小截（TEXT_EVIDENCE_MS）——锚点靠这张表判，
+        # 表太短就等于没带证据。cap 到了停，标 nodes_truncated（那是「表不全」，不是探针失败）。
+        _te = time.perf_counter()
+        q2 = list(q)
+        try:
+            q2.extend(root.GetChildren() or [])       # break 时 root 的子节点还没入队
+        except Exception:
+            pass
+        _seen2 = 0
+        while q2 and len(out["nodes"]) < TEXT_EVIDENCE_CAP:
+            _lim = min(TEXT_EVIDENCE_MS,
+                       max(0, min(int(timeout_ms or TEXT_TIMEOUT_MS), TEXT_CAP_MS) - spent()))
+            if (time.perf_counter() - _te) * 1000.0 > _lim:
+                out["nodes_truncated"] = True
+                out["nodes_stop"] = "budget"
+                break
+            c = q2.pop(0)
+            _seen2 += 1
+            if _seen2 > cap:
+                out["nodes_truncated"] = True
+                out["nodes_stop"] = "cap"
+                break
+            try:
+                _row = _node_row(c)
+            except Exception:
+                _row = None
+            if _row:
+                out["nodes"].append(_row)
+            try:
+                q2.extend(c.GetChildren() or [])
+            except Exception:
+                pass
+        else:
+            if q2:
+                out["nodes_truncated"] = True
+                out["nodes_stop"] = "evidence_cap"
+        out["nodes_ms"] = int((time.perf_counter() - _te) * 1000)
     out["ok"] = True
     out["ms"] = spent()
     return out
 
 
-def text_find(win, needle, nth=0, timeout_ms=TEXT_TIMEOUT_MS, cap=TEXT_CAP_NODES, ignore_case=True):
+def text_find(win, needle, nth=0, timeout_ms=TEXT_TIMEOUT_MS, cap=TEXT_CAP_NODES, ignore_case=True,
+              collect_nodes=False):
     """文本层快路（兼容旧签名）：返回 _text_probe 的结果。
-    nth>0 不支持——Chromium 迭代一次 500ms，没有意义；回执里会说明。"""
-    tr = _text_probe(win, needle, timeout_ms=timeout_ms, cap=cap, ignore_case=ignore_case)
+    nth>0 不支持——Chromium 迭代一次 500ms，没有意义；回执里会说明。
+    collect_nodes：顺手带出「带名字的节点表」给 _text_anchor 当 evidence（2026-12-13 P1）。"""
+    tr = _text_probe(win, needle, timeout_ms=timeout_ms, cap=cap, ignore_case=ignore_case,
+                     collect_nodes=collect_nodes)
     if nth:
         tr["nth_ignored"] = "文本层不做第 k 个命中（Chromium MoveEndpointByRange 每次 ~500ms）"
     return tr
@@ -3626,7 +3702,8 @@ spec.loader.exec_module(m)
 win = {"hwnd": p["hwnd"], "cls": p.get("cls") or "", "title": p.get("title") or "",
        "rect": p.get("rect") or [0, 0, 0, 0]}
 r = m._text_probe(win, p["needle"], timeout_ms=p.get("timeout_ms") or 300,
-                  cap=p.get("cap") or 400, ignore_case=bool(p.get("ignore_case")))
+                  cap=p.get("cap") or 400, ignore_case=bool(p.get("ignore_case")),
+                  collect_nodes=bool(p.get("collect_nodes")))
 sys.stdout.write("__JSON__" + json.dumps(r, ensure_ascii=False, default=str) + "\n")
 sys.stdout.flush()
 '''
@@ -3646,7 +3723,7 @@ def _text_hard_timeout_ms():
 
 
 def text_find_guarded(win, needle, nth=0, timeout_ms=TEXT_TIMEOUT_MS, cap=TEXT_CAP_NODES,
-                      ignore_case=True, hard_ms=None):
+                      ignore_case=True, hard_ms=None, collect_nodes=False):
     """带硬超时的 text_find：子进程跑 _text_probe，主进程最多等 hard_ms。
 
     超时/子进程失败都返回 ok=False 的 miss（kind=hard_timeout / helper_error），
@@ -3659,7 +3736,8 @@ def text_find_guarded(win, needle, nth=0, timeout_ms=TEXT_TIMEOUT_MS, cap=TEXT_C
         # 「探测时长 + 启动开销」都跑不完就被杀 → 必然 hard_timeout。至少留够 timeout+launch。
         hard = max(200, int(hard_ms or 0), int(timeout_ms or 0) + BUDGET_LAUNCH_MS)
     if hard <= 0:
-        tr = text_find(win, needle, nth, timeout_ms=timeout_ms, cap=cap, ignore_case=ignore_case)
+        tr = text_find(win, needle, nth, timeout_ms=timeout_ms, cap=cap, ignore_case=ignore_case,
+                       collect_nodes=collect_nodes)
         tr["guard"] = "off"
         return tr
     t0 = time.perf_counter()
@@ -3667,7 +3745,8 @@ def text_find_guarded(win, needle, nth=0, timeout_ms=TEXT_TIMEOUT_MS, cap=TEXT_C
                           "hwnd": int(win.get("hwnd") or 0), "cls": win.get("cls"),
                           "title": win.get("title"), "rect": win.get("rect"),
                           "needle": needle, "timeout_ms": timeout_ms, "cap": cap,
-                          "ignore_case": bool(ignore_case)}, ensure_ascii=False)
+                          "ignore_case": bool(ignore_case),
+                          "collect_nodes": bool(collect_nodes)}, ensure_ascii=False)
     tr, err = None, None
     try:
         r = subprocess.run([PY, "-c", _TEXT_WORKER_SRC], input=payload.encode("utf-8"),
@@ -3695,22 +3774,57 @@ def text_find_guarded(win, needle, nth=0, timeout_ms=TEXT_TIMEOUT_MS, cap=TEXT_C
     return tr
 
 
-def _name_controls(win, needle, deadline_ms=220, cap=TEXT_CAP_NODES + 200):
-    """名字里含 needle 的控件框（anchor 的包含匹配兜底）。
-    只认控件名，不认正文——正文里的字不是控件身份。"""
-    t0 = time.perf_counter()
-    diag = {"ms": 0, "nodes_seen": 0, "truncated": False}
+def _node_row(c, nm=None):
+    """UIA Control → 全工程统一的节点行 {n,t,c,r,off,en}。读不到的字段给空值，不抛。
+    nm 传了就不重复读 Name（BFS 里刚读过）。没名字返回 None。"""
+    if nm is None:
+        try:
+            nm = c.Name or ""
+        except Exception:
+            nm = ""
+    if not nm:
+        return None
     try:
-        sem = _sem()
-        auto = sem.auto
+        r = c.BoundingRectangle
+        rect = [int(r.left), int(r.top), int(r.right - r.left), int(r.bottom - r.top)]
+    except Exception:
+        rect = [0, 0, 0, 0]
+    try:
+        t = (c.ControlTypeName or "").replace("Control", "")
+    except Exception:
+        t = ""
+    try:
+        cls_nm = c.ClassName or ""
+    except Exception:
+        cls_nm = ""
+    return {"n": nm, "t": t, "c": cls_nm, "r": rect, "off": False, "en": True}
+
+
+def _scan_named_nodes(win, *, budget_ms=TEXT_RESCAN_BUDGET_MS, cap=TEXT_CAP_NODES + 400):
+    """一遍 BFS 收「带名字的节点表」——名字层唯一的扫树原语（2026-12-13 P1
+    locate-text-anchor-replays-name-search）。
+
+    背景：旧 _text_anchor 在 resolve 已经查过名字之后，又按 name_dfs→uia_find→
+    py_uia_find_guarded→uia_find→_name_controls 串行重跑，同一棵树最多 5 遍；_name_controls
+    还自写第三套 BFS。现在扫树只剩这一份，exact / substr 两档都在这张表上判
+    （判据仍是 match_name，不新写比较语义）。
+
+    返回 (nodes, diag, err)；diag: ms / nodes_seen / named / truncated / cap / budget_ms。
+    """
+    t0 = time.perf_counter()
+    diag = {"ms": 0, "nodes_seen": 0, "named": 0, "truncated": False,
+            "cap": cap, "budget_ms": budget_ms}
+    try:
         root = _ctrl_of(win)
     except Exception as e:
         diag["ms"] = int((time.perf_counter() - t0) * 1000)
         return [], diag, "拿不到窗口控件：%s: %s" % (type(e).__name__, e)
     out, q, seen = [], [root], 0
-    win_rect = win.get("rect") or [0, 0, 0, 0]
-    while q and seen < cap:
-        if (time.perf_counter() - t0) * 1000.0 > deadline_ms:
+    while q:
+        if seen >= cap:
+            diag["truncated"] = True
+            break
+        if (time.perf_counter() - t0) * 1000.0 > budget_ms:
             diag["truncated"] = True
             break
         c = q.pop(0)
@@ -3719,36 +3833,41 @@ def _name_controls(win, needle, deadline_ms=220, cap=TEXT_CAP_NODES + 200):
             nm = c.Name or ""
         except Exception:
             nm = ""
-        # 2026-12-13（P0）：子串判据收敛到 match_name（原来是 `nd = needle.lower()` +
-        # `nd in nm.lower()`，与 _win32_match 各写一份）。
-        # 口径声明（batchB2 m2）：与旧实现的两处差异都写在「语义漂移清单」里（fix-batchB2.md §1）——
-        #   · 大小写不敏感：**旧实现就是**的（needle.lower() / nm.lower()），这里只是保持；
-        #   · needle 首尾空白被 match_name 统一 strip：旧实现不 strip，`_name_controls(' 文件 ')`
-        #     以前 0 命中、现在 2 命中。生产不可达（resolve:3571 已 strip，`--by text` 又要求非空名），
-        #     留着是为了「want 归一只有一处」，不是行为收益。
-        if nm and match_name(nm, needle, mnemonic=True, mode="substr"):
-            try:
-                r = c.BoundingRectangle
-                rect = [int(r.left), int(r.top), int(r.right - r.left), int(r.bottom - r.top)]
-            except Exception:
-                rect = [0, 0, 0, 0]
-            huge = win_rect[2] > 0 and rect[2] >= win_rect[2] - 8 and rect[3] >= win_rect[3] - 8
-            if rect[2] > 8 and rect[3] > 8 and not huge:
-                try:
-                    t = (c.ControlTypeName or "").replace("Control", "")
-                except Exception:
-                    t = ""
-                try:
-                    cls_nm = c.ClassName or ""
-                except Exception:
-                    cls_nm = ""
-                out.append({"n": nm, "t": t, "c": cls_nm, "r": rect, "off": False, "en": True})
+        row = _node_row(c, nm)
+        if row:
+            out.append(row)
         try:
             q.extend(c.GetChildren() or [])
         except Exception:
             pass
     diag["ms"] = int((time.perf_counter() - t0) * 1000)
     diag["nodes_seen"] = seen
+    diag["named"] = len(out)
+    return out, diag, None
+
+
+def _name_controls(win, needle, deadline_ms=220, cap=TEXT_CAP_NODES + 200):
+    """名字里含 needle 的控件框（包含匹配兜底）。
+    只认控件名，不认正文——正文里的字不是控件身份。
+    2026-12-13（P1 locate-text-anchor-replays-name-search）：不再自带 BFS，扫树走
+    `_scan_named_nodes` 一份；子串判据是 match_name(mode="substr")（2026-12-13 P0 起就没变）。
+    「不能包含」的三条过滤与旧实现逐条一致：尺寸 >8、非整窗大小盒子。"""
+    t0 = time.perf_counter()
+    rows, d, err = _scan_named_nodes(win, budget_ms=deadline_ms, cap=cap)
+    diag = {"ms": int((time.perf_counter() - t0) * 1000), "nodes_seen": d.get("nodes_seen", 0),
+            "named": d.get("named", 0), "truncated": bool(d.get("truncated"))}
+    if err:
+        diag["ms"] = int((time.perf_counter() - t0) * 1000)
+        return [], diag, err
+    win_rect = win.get("rect") or [0, 0, 0, 0]
+    out = []
+    for n in rows:
+        if not match_name(n.get("n"), needle, mnemonic=True, mode="substr"):
+            continue
+        r = n.get("r") or [0, 0, 0, 0]
+        huge = win_rect[2] > 0 and r[2] >= win_rect[2] - 8 and r[3] >= win_rect[3] - 8
+        if r[2] > 8 and r[3] > 8 and not huge:
+            out.append(dict(n))
     return out, diag, None
 
 
@@ -3770,11 +3889,35 @@ def _center_dist(a, b):
     return ((ax - bx) ** 2 + (ay - by) ** 2) ** 0.5
 
 
-def _text_anchor(win, needle, tr):
+def _substr_rows(rows, needle, win):
+    """在一张节点表上做「包含匹配」——_name_controls 的老口径：match_name(mode='substr')
+    + 尺寸 >8 + 非整窗大小盒子。anchor 与 _name_controls 共用，不再各扫一遍。"""
+    win_rect = win.get("rect") or [0, 0, 0, 0]
+    out = []
+    for n in rows:
+        if not match_name(n.get("n"), needle, mnemonic=True, mode="substr"):
+            continue
+        r = n.get("r") or [0, 0, 0, 0]
+        huge = win_rect[2] > 0 and r[2] >= win_rect[2] - 8 and r[3] >= win_rect[3] - 8
+        if r[2] > 8 and r[3] > 8 and not huge:
+            out.append(n)
+    return out
+
+
+def _text_anchor(win, needle, tr, evidence=None):
     """字形框 → 控件身份校验（Lead 2026-11-25 要求；实测依据见上面的 2)）。
 
     为什么必须校验：FindText 返回「文档里第一个匹配」，不是想点的那个控件。DSH 实测
     FindText("插件") 落在聊天正文 (129,573)，真正可点是侧栏 ButtonControl(96,305,381,48)。
+
+    2026-12-13（P1 locate-text-anchor-replays-name-search）：本函数不再自己发起名字查找。
+    resolve 的 L1t 分支刚为这条锚点做过文本探测，`_text_probe` 顺手带出「带名字的节点表」
+    （evidence，样例表，上限 TEXT_EVIDENCE_CAP/MS）。锚点优先在这张表上判 exact / substr，
+    判不出候选才允许补扫一次（`_scan_named_nodes`，TEXT_RESCAN_BUDGET_MS），补扫一定会写
+    `diag.fallback="text_anchor_rescan"` + `diag.rescan_why`。旧实现是
+    name_dfs(120ms) → uia_find(150ms) → py_uia_find_guarded(400ms) → uia_find(150ms) →
+    _name_controls(220ms) 串行重跑，同一棵树最多 5 遍，慢的时候把 find 拖过 4s 死线。
+    判据没动：exact / substr 都还是 match_name（唯一判据），三档 strength 与 diag 键逐项等价。
 
     判定分三档（strength 写进回执，调用方自己决定要不要信）：
       strong：glyph_trusted 且字形框在名字命中的控件框内，或离它 <TEXT_NEAR_PX；
@@ -3784,69 +3927,68 @@ def _text_anchor(win, needle, tr):
     返回 (anchor|None, diag, err)。"""
     t0 = time.perf_counter()
     diag = {"strength": None}
-    # 引擎路由：Chromium/Electron 的 helper 走 FromHandle 只看到 8–39 个原生壳节点，
-    # 名字控件在 python 客户端那头（实测 DSH「插件」helper 0 命中且白等 600ms，python 165ms 命中）。
-    cls_l = (win.get("cls") or "").lower()
-    chromium_like = cls_l.startswith("chrome_widgetwin") or cls_l.startswith("mozilla")
-    # 2026-11-25 冷启优化：先 DFS 早退（DSH 侧栏控件在文档顺序前 40 个节点内，31–38ms，
-    # 而原来等 BFS 扫完 774 节点要 315–453ms，是首个 find 245ms 的主体）。
-    # cap/预算内没找到就按原顺序回落 helper / py-BFS，深层列表的情况行为不变。
-    dfs, ddfs, edfs = name_dfs(win, needle)
-    diag["dfs_ms"] = ddfs.get("ms")
-    diag["dfs_seen"] = ddfs.get("nodes_seen")
-    if ddfs.get("truncated"):
-        diag["dfs_truncated"] = True
-    # 2026-12-13（P0 locate-text-anchor-drops-mnemonic）：这四处原先是手写
-    # `(n.get("n") or "").strip() == needle` / 只判非空，绕过了 strip_mnemonic——
-    # :3190 那次特意调 py_uia_find（它按剥助记键判命中），可节点真名「文件(F)」回到这里
-    # 又被精确相等挡掉，助记键修复在这条路上等于没做。四处统一改调 match_name。
-    exact = [n for n in (dfs or []) if match_name(n.get("n"), needle, mnemonic=True, mode="exact")]
-    if exact:
-        diag["exact_engine"] = "dfs"
-    nodes, d1, e1 = [], {"ms": 0}, None
-    if not exact and not chromium_like:
-        # 原生窗口：helper 快路，实测 8–12ms。py_fallback=False：下面 :3242 紧跟着自己会用 400ms
-        # 预算问 py_uia_find_guarded，在 uia_find 里再兜一次就是同一趟问两遍（batchB2 C1 的门之一）
-        nodes, d1, e1 = uia_find(win, needle, budget_ms=150, py_fallback=False)
-        diag["exact_ms"] = d1.get("ms")
-        exact = [n for n in (nodes or []) if match_name(n.get("n"), needle, mnemonic=True, mode="exact")]
-        if exact:
-            diag["exact_engine"] = "helper"
-    if not exact:
-        p2, pd2, pe2 = py_uia_find_guarded(win, needle, budget_ms=400)   # t6：Chromium 上 BFS 会挂 60s
-        diag["py_ms"] = pd2.get("ms")
-        diag["py_seen"] = pd2.get("nodes_seen")
-        exact = [n for n in (p2 or []) if match_name(n.get("n"), needle, mnemonic=True, mode="exact")]
-        if exact:
-            diag["exact_engine"] = "uia-py"
-        elif pe2:
-            diag["py_err"] = pe2
-    if not exact and not chromium_like:
-        # 原生窗口 python 也没精确命中，再回 helper 试一次（有的提供者只在 helper 视图里）。
-        # py_fallback=False 同上：这条路前面已经问过 py，不再在 uia_find 里重复兜底
-        nodes2, d3, e3 = uia_find(win, needle, budget_ms=150, py_fallback=False)
-        exact = [n for n in (nodes2 or []) if match_name(n.get("n"), needle, mnemonic=True, mode="exact")]
-        if exact:
-            diag["exact_engine"] = "helper2"
-        diag["exact_ms2"] = d3.get("ms")
-        e1 = e1 or e3
-    diag["exact_candidates"] = len(exact)
+    _off = os.environ.get("SPINE_TEXT_EVIDENCE", "1") == "0"      # 熔断：退回「只有补扫」的老路
+    pool = [] if _off else [n for n in (evidence or []) if isinstance(n, dict) and n.get("n")]
+    diag["evidence"] = len(pool)
+    err = None
+    if not pool:
+        # 补扫①：evidence 没带（L1t 之外的调用者、文本层被熔断/超时没收到表）
+        pool, rd, err = _scan_named_nodes(win)                    # 整次 find 只此一次
+        diag["fallback"] = "text_anchor_rescan"
+        diag["rescan_why"] = "evidence_empty"
+        diag["rescan_ms"] = rd.get("ms")
+        diag["rescan_seen"] = rd.get("nodes_seen")
+        diag["rescan_named"] = rd.get("named")
+        diag["substr_ms"] = rd.get("ms")                          # 回执里这两个键的老读法继续成立
+        diag["substr_truncated"] = bool(rd.get("truncated"))
+        diag["dfs_seen"] = rd.get("nodes_seen")                    # _ev_text 的 nodes_scanned 有读数
+        if rd.get("truncated"):
+            diag["rescan_truncated"] = True
+            diag["dfs_truncated"] = True
+        if err:
+            diag["rescan_err"] = err
+        diag["exact_engine"] = "rescan"
+    else:
+        diag["exact_engine"] = "evidence"
+    exact = [n for n in pool if match_name(n.get("n"), needle, mnemonic=True, mode="exact")]
     # t26：把精确同名的名字带出去——回执要说清「是哪个名字」，只给个数等于没说。
+    diag["exact_candidates"] = len(exact)
     diag["exact_names"] = [(n.get("n") or "").strip() for n in exact if (n.get("n") or "").strip()][:6]
     cands = exact
+    subs = _substr_rows(pool, needle, win) if not cands else []
+    if not cands and not subs and pool and not _off and "fallback" not in diag:
+        # 补扫②：证据只是样例表（CAP/MS 上限内的一段 BFS），表里一个候选都没有时再扫整棵树
+        # ——否则会把「名字控件在证据窗口之外」误判成 text_miss。整次 find 仍然只补扫这一次。
+        pool, rd, err = _scan_named_nodes(win)
+        diag["fallback"] = "text_anchor_rescan"
+        diag["rescan_why"] = "evidence_no_candidate"
+        diag["rescan_ms"] = rd.get("ms")
+        diag["rescan_seen"] = rd.get("nodes_seen")
+        diag["rescan_named"] = rd.get("named")
+        diag["substr_ms"] = rd.get("ms")
+        diag["substr_truncated"] = bool(rd.get("truncated"))
+        diag["dfs_seen"] = rd.get("nodes_seen")
+        if rd.get("truncated"):
+            diag["rescan_truncated"] = True
+            diag["dfs_truncated"] = True
+        if err:
+            diag["rescan_err"] = err
+        exact = [n for n in pool if match_name(n.get("n"), needle, mnemonic=True, mode="exact")]
+        diag["exact_candidates"] = len(exact)
+        diag["exact_names"] = [(n.get("n") or "").strip() for n in exact if (n.get("n") or "").strip()][:6]
+        cands = exact
+        subs = _substr_rows(pool, needle, win) if not cands else []
     if not cands:
-        subs, d2, e2 = _name_controls(win, needle)          # 包含匹配兜底（python BFS，220ms 上限）
-        diag["substr_ms"] = d2.get("ms")
-        diag["substr_truncated"] = d2.get("truncated")
         diag["substr_candidates"] = len(subs)
+        diag.setdefault("substr_ms", 0)
         cands = subs
-        if e1 and e2:
-            diag["ms"] = int((time.perf_counter() - t0) * 1000)
-            return None, diag, "UIA 两条名字通道都失败：%s / %s" % (e1, e2)
     diag["candidates"] = len(cands)
     if not cands:
         diag["ms"] = int((time.perf_counter() - t0) * 1000)
-        return None, diag, "UIA 树里没有名字含「%s」的控件（正文里的字不是控件身份）" % needle
+        why = "UIA 树里没有名字含「%s」的控件（正文里的字不是控件身份）" % needle
+        if err:
+            why += "（补扫失败：%s）" % err
+        return None, diag, why
     cands = sorted(cands, key=lambda n: _box_area(n.get("r") or [0, 0, 0, 0]))
     g = tr.get("rect")
     trusted = bool(tr.get("glyph_trusted"))
@@ -4811,14 +4953,17 @@ def resolve(opt):
         if hitT:
             return _l0_receipt(hitT, base, tiers, nth_idx, t0, note="文本层查找")
         # 硬超时守卫：COM 挂死只死在子进程里，主进程最多等 1.5s（SPINE_TEXT_HARD_TIMEOUT=0 退回旧行为）
+        # collect_nodes=True：文本层这一遍 BFS 顺手带出「带名字的节点表」，下面 _text_anchor 直接在这张
+        # 表上判——同一个 find 不再对同一棵树做第 2~5 遍（2026-12-13 P1 locate-text-anchor-replays-name-search）。
         tr = text_find_guarded(win, name, nth_idx or 0, timeout_ms=text_timeout,
-                               hard_ms=(max(500, min(1500, text_timeout + 400)) if _dl_ms else None))
+                               hard_ms=(max(500, min(1500, text_timeout + 400)) if _dl_ms else None),
+                               collect_nodes=True)
         tiers["text"] = tr.get("ms")
         if tr.get("ok"):
             # 关键：FindText 给的是「文档里第一个匹配的字形框」，不是控件框；Chromium 还可能返回
             # 文本对不上的 range（实测 find("插件") 的 range_text="个子"，矩形落在聊天正文）。
             # 所以字形框只当证据/消歧，点击框必须来自名字命中的控件；对不上就判 text_miss，不许按字形点。
-            anc, adiag, aerr = _text_anchor(win, name, tr)
+            anc, adiag, aerr = _text_anchor(win, name, tr, evidence=tr.get("nodes"))
             ev.append(_ev_text(tr, adiag))     # 名字扫描（name_dfs/包含匹配）截断要上抬，P0 三态
             if adiag.get("ms") is not None:
                 tiers["text_anchor"] = adiag.get("ms")

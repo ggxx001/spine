@@ -8,7 +8,8 @@ target_hwnd/target_rect 那两键、写死 TMP 节点目录 / 计划\\ 文件名
 也可能绿。
 
 新判据只查流**该有的性质**（不钉实现）：
-  1) 按 **pid + trace** 收窄到本次自己写的那几行——全局行数、别人并发写的行一概不算；
+  1) 先按**字节窗口**、再按 **pid + trace** 收窄到本次自己写的那几行——全局行数、全局 seq、
+     别人并发写的行一概不算（2026-12-13 evsself：窗口起点原先是全局行数，并发下会错位）；
   2) 期望值从 plan JSON 推（步数、verbs），不写死行数与动词串；
   3) 每个 trace：start/end 配对、同 verb、start 的 seq 严格小于 end 的 seq；phase 只在 start/end；
   4) 字段只查**覆盖**（必填键都在；start 行额外要求 target_hwnd/target_rect 键存在、可为 null），
@@ -16,6 +17,12 @@ target_hwnd/target_rect 那两键、写死 TMP 节点目录 / 计划\\ 文件名
   5) 本次的行走 seq 严格单调递增；强杀后重跑的 seq 接在「重跑前全流最大值」之后；
   6) 一行一落：写进程还活着时另一个进程就能读到这一行；
   7) 强杀：被杀进程那一笔 start 仍在盘上、内容不变，且没有 end。
+  8) 真账本档**只**留一条全局不变量：文件只追加（跑前那一段字节还在、没被改写/清空）。
+
+issue events-selftest-not-isolated-from-live-ledger（P1，2026-12-13）留下的债：旧判据按
+全局行数/全局 seq/全局 phase 序列判私有写入，同机任何并发写者都会打红（12-12 实测 19:35
+空载 14/14，19:50 有别的进程写账本时 10/14）。本条目的做法就是上面 1) 与 8)：私有语义断言
+只读「字节窗口 ∩ pid ∩ trace」，全局只判「不丢行、不清空」。
 
 该抓的仍然抓：真丢行 → trace 不配对 + seq 跳号，必红；start 不配对、seq 不单调，必红。
 
@@ -31,6 +38,7 @@ target_hwnd/target_rect 那两键、写死 TMP 节点目录 / 计划\\ 文件名
 （`plan run --name` 只从 计划\\ 读，name 传绝对路径时 os.path.join 直接返回它 —— plan 就落在 TMP，
   既不占 计划\\、也不会和别的会话撞名。）
 """
+import hashlib
 import json
 import os
 import subprocess
@@ -99,6 +107,78 @@ def _load(path):
     return out
 
 
+def _size(path):
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return 0
+
+
+def _sha_prefix(path, n):
+    """前 n 个字节的 sha256（真账本「只追加」的指纹：这段历史永远不许变）。"""
+    h = hashlib.sha256()
+    left = int(n)
+    try:
+        with open(path, "rb") as f:
+            while left > 0:
+                b = f.read(min(1 << 20, left))
+                if not b:
+                    break
+                h.update(b)
+                left -= len(b)
+    except OSError:
+        return ""
+    return h.hexdigest()
+
+
+def _load_since(path, off):
+    """只读 [off, EOF) 这段**字节** —— 私有窗口的起点按字节定，不按行号。
+
+    2026-12-13（issue events-selftest-not-isolated-from-live-ledger / P1）：
+    原来窗口起点是 `since=len(_load(EV))`，即「用一次独立读得到的**全局行数**」当起点，
+    再拿 `rows[since:]` 当「本次之后写入的那几行」。那个判据描述的不是被测进程的写入：
+      · 并发写者在数行之前/之间追加，行号与「本次开始那一刻的文件末尾」错位 —— 轻则把别人
+        的行切进窗口（语义断言跟着判别人的行），重则把自己的头几行切掉（假红「没写下行」）；
+      · 文件被清空/轮转时，行号直接指向不存在的偏移，窗口变成空切片或随机切片。
+    字节偏移只依赖「文件只追加」这一条（c816dd9 的护栏），与别的写者写了多少行无关；
+    真正的「只看自己」靠 check_mine 里的 pid + trace 收窄，这里只负责把窗口起点钉准。
+    """
+    out = []
+    try:
+        if off > _size(path):        # 比窗口起点还短 = 被清空/轮转；全局不变量另有一条判它
+            return out
+        with open(path, "rb") as f:
+            f.seek(int(off))
+            raw = f.read()
+    except OSError:
+        return out
+    if off > 0:
+        try:
+            with open(path, "rb") as f:
+                f.seek(int(off) - 1)
+                mid_line = f.read(1) != b"\n"
+        except OSError:
+            mid_line = False
+        if mid_line:                 # 窗口起点落在半行上（有裸写者）：丢掉这段残行尾巴，它不属于本次
+            i = raw.find(b"\n")
+            raw = raw[i + 1:] if i >= 0 else b""
+    if raw and not raw.endswith(b"\n"):
+        raw = raw[:raw.rfind(b"\n") + 1]   # 末尾没有换行 = 某写者正在写这一行，还没落定，不算
+    for i, rawline in enumerate(raw.splitlines()):
+        s = rawline.decode("utf-8", "replace").strip()
+        if not s:
+            continue
+        try:
+            d = json.loads(s)
+        except Exception:
+            d = {"__bad__": s[:120]}
+        if not isinstance(d, dict):
+            d = {"__bad__": str(d)[:120]}
+        d["__line__"] = i + 1        # 窗口内行号（不是全文件行号 —— 报错只对人，不参与判据）
+        out.append(d)
+    return out
+
+
 def _iv(v):
     try:
         if isinstance(v, bool):
@@ -144,14 +224,23 @@ def write_plan(stem="plan_evselftest"):
 
 
 # ---------- 核心断言：只看本次自己写的行 ----------
-def check_mine(rows, pids, exp_verbs, bucket=None, since=0):
-    """rows[since:] 里属于 pids 的那几行 → 逐条查「流该有的性质」。返回是否全绿。
+def check_mine(rows, pids, exp_verbs, bucket=None):
+    """rows = **本次窗口**（_load_since 从「本次开始那一刻的字节偏移」读出来的那段）→
+    再按 pid + trace 收窄成「被测进程自己写的那几行」，逐条查「流该有的性质」。返回是否全绿。
 
-    since = 本次动手前文件已有的行数。Windows 的 pid 会被复用（实测 30128 昨天也写过流），
-    光按 pid 收窄会把历史行算进本次；since 只用来**排除历史行**，绝不参与「几行才算对」的判断。
+    为什么分两步收窄：
+      · 字节窗口排除历史行，也排除「文件被轮转/清空」造成的行号错位；
+      · pid 在窗口内区分「我的行」和「同期并发写者写的行」（Windows 的 pid 会复用，实测 30128
+        昨天也写过流 —— 但昨天那些行落在窗口外，所以 pid 只用来在同一窗口里分人）。
+    只有这两步都做过，判据才描述**被测进程自己的写入**，而不是账本的全局内容。
     """
     ok = True
-    mine = [d for d in rows[since:] if d.get("pid") in pids]
+    # 全局不变量（允许留在真账本档）：窗口里出现撕行 = 有写者没走锁、账本被撕，那是账本的事故，
+    # 不是「私有行为」，所以它单列，且只看窗口内 —— 历史里早就有的坏行不拿来判本次。
+    torn = [d.get("__bad__") for d in rows if d.get("__bad__")]
+    ok &= check(not torn, "窗口内每一行都是完整 JSON（撕行=有写者没走锁，全局事故）",
+                "撕行=%s" % torn[:3], bucket)
+    mine = [d for d in rows if d.get("pid") in pids]
     ok &= check(bool(mine), "本次进程写下了行（pid=%s）" % sorted(pids),
                 "文件里找不到这些 pid 的行（emit 没写进去？）", bucket)
     if not mine:
@@ -227,15 +316,20 @@ def check_mine(rows, pids, exp_verbs, bucket=None, since=0):
 # ---------- 1. 只读 plan：每个 trace 一对 start/end ----------
 def case_plan(env):
     plan = write_plan()
-    n0 = len(_load(EV))
+    # 2026-12-13（evsself）：原来这里是 `n0 = len(_load(EV))` —— 拿**全局行数**当私有窗口起点。
+    # 并发写者在数行前后各追加几行，窗口就和「本次之后写入的那段」错位；改成字节偏移后，
+    # 窗口 = 本次动手那一刻的文件末尾之后，与别的写者写了几行无关。
+    off = _size(EV)
     rc, out, pid = run_pid([PY, SPINE, "plan", "run", "--name", plan], env=env, timeout=300)
     check(rc == 0, "plan run 退出码 0", "rc=%s out=%s" % (rc, out[:200]))
-    check_mine(_load(EV), {pid}, EXPECT_VERBS, since=n0)
+    check_mine(_load_since(EV, off), {pid}, EXPECT_VERBS)
 
 
 # ---------- 2. 强杀：已写行不丢、只留 start；重跑 seq 接在最大值之后 ----------
 def case_kill(env):
-    n0 = len(_load(EV))
+    # 窗口起点一律用字节偏移（理由同 case_plan）：强杀这一笔与重跑那一笔各有自己的窗口，
+    # 行号在这里更容易错位 —— 我们在等 start 行时并发写者一直在追加。
+    off0 = _size(EV)
     p = subprocess.Popen([PY, SPINE, "wait", "--seconds", "20"], stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE, text=True, encoding="utf-8",
                          errors="replace", env=env)
@@ -243,7 +337,7 @@ def case_kill(env):
     row0 = None
     t_end = time.time() + 20
     while time.time() < t_end:
-        cand = [d for d in _load(EV)[n0:] if d.get("pid") == pid]
+        cand = [d for d in _load_since(EV, off0) if d.get("pid") == pid]
         if cand:
             row0 = cand[0]
             break
@@ -258,7 +352,7 @@ def case_kill(env):
         pass
 
     killed = _load(EV)
-    got = [d for d in killed[n0:] if d.get("pid") == pid]
+    got = [d for d in _load_since(EV, off0) if d.get("pid") == pid]
     check(len(got) == 1 and got[0].get("phase") == "start",
           "被强杀的进程只留下 start 一行（没有 end，也没有半截行）",
           "got=%s" % [(d.get("seq"), d.get("phase"), d.get("__bad__")) for d in got])
@@ -270,10 +364,13 @@ def case_kill(env):
         check(unchanged, "强杀后已写的行一条不丢（seq %s 仍在、内容不变）" % row0.get("seq"),
               "same=%s" % (same[:1] if same else None))
 
+    # smax 用**全流**最大值，是故意的：这一条判的不是「我自己写了什么」，而是「seq 跨写者续号」
+    # 这条真账本不变量 —— 并发写者刚拿走的号也必须接上。换成「我上一次的 seq」会把「并发下丢号」
+    # 判绿，那不是收紧而是放宽。
     smax = _max_seq(killed)
-    n1 = len(killed)
+    off1 = _size(EV)                       # 重跑那一笔的窗口起点（字节），不看 killed 的行数
     rc, out, pid2 = run_pid([PY, SPINE, "status"], env=env, timeout=180)
-    mine2 = [d for d in _load(EV)[n1:] if d.get("pid") == pid2]
+    mine2 = [d for d in _load_since(EV, off1) if d.get("pid") == pid2]
     check(rc == 0 and len(mine2) == 2, "重跑 status 写下 start/end 两行",
           "rc=%s 行数=%d %s" % (rc, len(mine2), out[:120]))
 
@@ -437,6 +534,27 @@ def case_stub_drop():
     return 2
 
 
+# ---------- 真账本档只保留的全局不变量：只追加 ----------
+def case_ledger_append_only(snap0):
+    """私有语义断言全部收窄到「本次窗口 + pid + trace」之后，留在真账本上的只剩这一条全局不变量。
+
+    为什么它允许判全局：它描述的是**账本本身**，不是被测进程的行为。任何并发写者只会让文件
+    变长，不会让它假红；只有「被清空 / 被截断 / 历史行被改写」才会红 —— 那正是 c816dd9 那次
+    事故（一次运行把 13575 行生产账本删空）要挡住的事。判据是「本次跑完，跑前那一段字节还在、
+    没变」，与被测进程写了几行无关。
+    """
+    n1 = _size(EV)
+    grew = check(n1 >= snap0["size"],
+                 "真账本只追加：跑前 %d 字节 → 跑后 %d 字节（不缩短、不清空）"
+                 % (snap0["size"], n1),
+                 "少了 %d 字节 —— 账本被截断/清空（历史不可恢复）"
+                 % (snap0["size"] - n1))
+    if grew:
+        check(_sha_prefix(EV, snap0["size"]) == snap0["sha"],
+              "真账本跑前那 %d 字节一个字节没改（不丢行、不改历史）" % snap0["size"],
+              "前缀 sha256 变了 —— 已有行被改写/删除")
+
+
 def main():
     argv = sys.argv[1:]
     if "--桩" in argv or "--stub" in argv:
@@ -448,6 +566,9 @@ def main():
         mode = argv[i + 1] if i + 1 < len(argv) else "noflush"
 
     base = _load(EV)
+    # 真账本「只追加」的指纹：跑完只比这一段（新增多少行不算数，别人也在写）。
+    snap0 = {"size": _size(EV)}
+    snap0["sha"] = _sha_prefix(EV, snap0["size"])
     print("事件流：%s" % EV)
     print("跑前：%d 行，最大 seq %d" % (len(base), _max_seq(base)))
     print("解释器：%s" % PY)
@@ -461,6 +582,7 @@ def main():
     case_kill(env)
     case_live_read(env)
     case_no_ev_scope()
+    case_ledger_append_only(snap0)   # 真账本档唯一的全局判据（只追加）
 
     end = _load(EV)
     print("跑后：%d 行，最大 seq %d（本次新增 %d 行）"
@@ -475,7 +597,8 @@ def main():
     if fails:
         print("\n红：%d 项没过" % len(fails))
         return 1
-    print("\n绿：全部判据通过（按 pid+trace 收窄 / trace 配对 / seq 单调 / 键覆盖 / 强杀续号 / 一行一落）")
+    print("\n绿：全部判据通过（字节窗口+pid+trace 收窄 / trace 配对 / seq 单调 / 键覆盖 / "
+          "强杀续号 / 一行一落 / 真账本只追加）")
     return 0
 
 
