@@ -784,6 +784,20 @@ def _ep_verdict(e0, e1):
     return _打扰.ep_verdict(e0, e1)
 
 
+def _region_tail(info, roi_src, msg, ms, changed):
+    """region 档的收尾：(成功?, 文案)。成功与失败两段原来是同一条 % 模板抄两遍。
+
+    2026-12-14（act-handeye-god-module 第三刀）：只去重文案，判定与阈值一个字不动——
+    阈值仍来自 画面判据.MIN_BLOB()/RATIO()，这里的数字只是把它们印出来。
+    """
+    _w, _h = info["roi_wh"][0], info["roi_wh"][1]
+    if changed:
+        return True, msg + "（region：blob=%d ≥ %d 且占比 %.5f ≥ %.5f；roi=%s %dx%d；端到端 %.0fms）" % (
+            info["blob"], 画面判据.MIN_BLOB(), info["ratio"], 画面判据.RATIO(), roi_src, _w, _h, ms)
+    return False, msg + "（region：点后 ROI 没到阈值 blob=%d / %d，占比 %.5f / %.5f；roi=%s %dx%d；端到端 %.0fms）" % (
+        info["blob"], 画面判据.MIN_BLOB(), info["ratio"], 画面判据.RATIO(), roi_src, _w, _h, ms)
+
+
 def click_checked(x, y):
     """2026-11-19：两档模式的真分支。fast = 点了就算；careful = 点后必须验到画面变化，
     没变就返回失败（容器类点击由调用方用 --focus-ok 声明，改用焦点判断）。
@@ -844,13 +858,7 @@ def click_checked(x, y):
                             changed=bool(changed), ok=bool(changed), why=msg, ms=ms)
         except Exception as _e:
             log("REAL-EVT-ERR " + repr(_e)[:200])
-        if changed:
-            return True, msg + "（region：blob=%d ≥ %d 且占比 %.5f ≥ %.5f；roi=%s %dx%d；端到端 %.0fms）" % (
-                info["blob"], JUDGE_MIN_BLOB, info["ratio"], JUDGE_RATIO, roi_src,
-                info["roi_wh"][0], info["roi_wh"][1], ms)
-        return False, msg + "（region：点后 ROI 没到阈值 blob=%d / %d，占比 %.5f / %.5f；roi=%s %dx%d；端到端 %.0fms）" % (
-            info["blob"], JUDGE_MIN_BLOB, info["ratio"], JUDGE_RATIO, roi_src,
-            info["roi_wh"][0], info["roi_wh"][1], ms)
+        return _region_tail(info, roi_src, msg, ms, changed)
     if MODE != "careful":
         return True, msg + "（fast：未验变化；" + env_msg + "）"
     time.sleep(0.6)
