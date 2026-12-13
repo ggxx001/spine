@@ -19,6 +19,12 @@ r"""窗口事件.py —— 窗口事件流水：屏幕上出现过的每个窗�
   /health                       {ok,hooked,hook_events,ring_size,events_total,seq_last,uptime_s,version}
                                 events_total = 本进程（本轮）记录的事件数，启动即 0、随事件自增；
                                 seq_last = 盘上序号高水位（跨重启续号，见下）。两者分开：速率 = events_total/uptime_s。
+                              三处服务各有各的口：本文件 = 窗口事件(8815，WinEvent hook 常驻)；反射服务.py =
+                              动作层(8811/8812)；指标.py = /metrics。健康回执都带 contract/api_version，
+                              本文件另带 service="window-events" 与 port 字段。
+                              三处事件计数同名不同义：本文件 events_total = 本进程记的窗口事件数；
+                              动作事件流.py 的 jsonl = 动作层每次 execute 一行；指标.py 的 sense 计数 =
+                              感官层采样次数。别拿一个对另一个的账。
                                 hooked=false 时一定带非空 hook_error——钩子挂不上必须被看见，不许静默退化成空轮询。
   /events?since=<seq>&limit=<n> 原始事件（seq > since；limit 默认 200 / 上限 2000），next_since = 最后一条的 seq。
   /popups?ms=<窗口毫秒>&cls=<类名前缀[,前缀…]>
@@ -557,6 +563,35 @@ def _bad(msg):
     return {"ok": False, "err": msg}
 
 
+def health_body():
+    """`/health` 的唯一构造点（纯函数，调用方持不持锁都能算）。
+
+    2026-12-14（events-window-module-own-http）：本服务、反射服务(8811/8812)、指标 /metrics 是三套
+    独立进程/端点，健康口径要能一眼对上——所以这里补 `contract`/`api_version`/`service`/`port`
+    四个「我是谁」字段（反射服务回执里已有 spine-receipt/1），并把两套计数收进 `counts` 分组：
+    `counts.run` = 本进程本轮记了多少条（启动即 0），`counts.total` = 盘上序号高水位（跨重启续号）。
+    旧键 `events_total`/`seq_last` 原样保留——它们与 动作事件流(jsonl 行数)不是一回事，别混。
+    """
+    with _LOCK:
+        run_n = STATE["run_events"]
+        total = STATE["total"]
+        return {
+            "ok": True, "contract": "spine-receipt/1", "api_version": "spine-receipt/1",
+            "service": "window-events", "port": PORT,
+            "hooked": STATE["hooked"],
+            "hook_events": STATE["hook_handles"],
+            "hook_error": STATE["hook_error"],
+            "ring_size": len(RECS),
+            "counts": {"run": run_n, "total": total},
+            "events_total": run_n,
+            "seq_last": total,
+            "uptime_s": round(time.time() - STATE["started"], 1),
+            "version": VERSION, "pid": os.getpid(),
+            "file": OUT_FILE, "file_err": STATE["file_err"],
+            "drops": STATE["drops"], "werr": STATE["werr"],
+        }
+
+
 class _Srv(ThreadingHTTPServer):
     """常驻 worker 池，替掉 ThreadingMixIn 的「一连接一线程」。
     2026-12-09 实测：每请求新建线程约 2ms，尾巴上偶发 12ms —— 全落在 /events 的 p95 上；
@@ -614,16 +649,7 @@ class H(BaseHTTPRequestHandler):
             u = urlparse(self.path)
             qs = parse_qs(u.query)
             if u.path in ("/health", "/healthz"):
-                with _LOCK:
-                    self._send({"ok": True, "hooked": STATE["hooked"],
-                                "hook_events": STATE["hook_handles"],
-                                "hook_error": STATE["hook_error"],
-                                "ring_size": len(RECS), "events_total": STATE["run_events"],
-                                "seq_last": STATE["total"],
-                                "uptime_s": round(time.time() - STATE["started"], 1),
-                                "version": VERSION, "pid": os.getpid(),
-                                "file": OUT_FILE, "file_err": STATE["file_err"],
-                                "drops": STATE["drops"], "werr": STATE["werr"]})
+                self._send(health_body())
                 return
             if u.path == "/events":
                 try:
