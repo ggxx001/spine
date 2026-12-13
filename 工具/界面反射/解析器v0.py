@@ -559,14 +559,34 @@ def _conflict(per):
     return None
 
 
-def _icon_shaped(rect):
-    """形状先验：12–200px 且 0.3≤宽高比≤3.3。用于在单组通过时避开整块面板矩形。"""
+ICON_MIN_PX = 12
+ICON_MAX_PX = 200
+ICON_AR_MIN = 0.3
+ICON_AR_MAX = 3.3
+
+
+def _icon_shape(rect):
+    """形状先验的**唯一**判据：返回 (是不是, w, h, ar)。拿不到矩形 → (False, 0, 0, 0.0)。
+
+    2026-12-14（sense-icon-shape-two-copies）：原来 投票阶段 `_icon_shaped` 与 单源形状闸
+    各写一遍「12–200px 且 0.3≤ar≤3.3」，阈值分叉时两边认成 icon 的候选就不是同一批，
+    而且不会报错。现在两个阈值、四个边界只在上面四个常量里各写一次。
+    """
     try:
         _l, _t, w, h = rect
+        w = int(w)
+        h = int(h)
     except Exception:
-        return False
+        return (False, 0, 0, 0.0)
     ar = w / float(max(1, h))
-    return 12 <= w <= 200 and 12 <= h <= 200 and 0.3 <= ar <= 3.3
+    ok = ICON_MIN_PX <= w <= ICON_MAX_PX and ICON_MIN_PX <= h <= ICON_MAX_PX \
+        and ICON_AR_MIN <= ar <= ICON_AR_MAX
+    return (ok, w, h, ar)
+
+
+def _icon_shaped(rect):
+    """只问「像不像图标」。判定走 _icon_shape，别在这里重写阈值。"""
+    return _icon_shape(rect)[0]
 
 
 def confidence_hint(g, n_groups):
@@ -880,9 +900,8 @@ def resolve_v0(T, q, opt=None):
 
     # 单源通过再叠一道形状闸：宽条/巨框不是图标，不敢单源放行
     if verdict["gate"] == "click" and verdict.get("single_source") and best:
-        _l, _t, _w, _h = best["rect"]
-        ar = _w / float(max(1, _h))
-        if not (12 <= _w <= 200 and 12 <= _h <= 200 and 0.3 <= ar <= 3.3):
+        _ok, _w, _h, _ar = _icon_shape(best["rect"])
+        if not _ok:
             verdict = {"gate": "refuse", "reason": "single_source_not_icon", "single_source": True,
                        "verify_after": False, "confidence_hint": verdict.get("confidence_hint"),
                        "detail": "唯一来源给的是 %dx%d 的宽条/巨框，不是图标尺寸，不敢单源放行" % (_w, _h)}
