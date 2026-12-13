@@ -3618,7 +3618,8 @@ def _capabilities_doc():
             "ms": int((time.time() - _t0) * 1000) % 100000}
 _JOBS = {}          # tid -> {"owner","started","pid","resume"}：本服务里在飞的 job（唯一权威）
 # 2026-12-08（review-1 m5）：启动扫描的收口结果，/health 里能看（每次启动重算）。
-_SWEEP = {"at": "", "scanned": 0, "cleared": [], "interrupted": [], "skipped_alive": []}
+_SWEEP = {"at": "", "scanned": 0, "cleared": [], "interrupted": [], "skipped_alive": [],
+          "reaped": [], "reap_scanned": 0}
 PY_SRV = sys.executable or "python"     # 任务子进程用它拉起（服务是 pythonw 就用 pythonw，和 _run_job 一致）
 
 
@@ -4090,96 +4091,32 @@ def _job_view(tid):
     return s
 
 
-def _sweep_orphans(max_age_s=6 * 3600):
-    """服务启动收口（review-1 m5）：有 signal 文件、却没有活 runner 的任务。
+def _sweep_stale(max_age_s=6 * 3600):
+    """服务启动扫一遍任务目录，把两种僵死形态一次收干净（债 act-sweep-two-passes）。
 
-    场景：pause 就地挂住（序列.py 里 3600s 那段，现已改 60s），服务一重启，runner 成了
-    没人认领的孤儿——signal=pause 留在盘上，任务状态还挂着，ps 里看不出来该不该动它。
-    （实证 运行\任务\t-b094417-probe-p pid=44604。）
+    以前是两轮各扫一遍同一棵树：_sweep_orphans 只管「有 signal 没有活 runner」，
+    _sweep_reap_stale 只管「running 却没人管」。同一份 task.json 读两次、transition 走两条
+    路径，将来加一种僵死形态要同时改两处。现在一次读完，按年龄窗口分别判：
 
-    口径收得很窄，只动「有 signal + 本服务没有它 + 落盘 pid 已不在」这三种同时成立的任务：
-      · 清 signal（孤儿信号没有接收者，留着只会让下一条 runner 一进门就被 pause）；
-      · 状态还是 running 的 → 按中断收口（这就是 _job_view 判据的同一句话）；
-      · paused 的**不动状态**（人真的在暂停，续跑走 POST /job/<id>/resume）。
-    扫描只碰 6 小时内有写过的任务目录，历史 642 个目录一次也不读。
+      · 近期（<= max_age_s，默认 6h）：看 signal —— 有 signal、本服务没有它、落盘 pid 已死
+        → 清 signal（孤儿信号没有接收者，留着会让下一条 runner 一进门就被 pause）；
+        状态 running 的按中断收口（与 _job_view 同一句话）；paused 的**不动状态**。
+      · 高龄窗口（60s ~ 7d）：status=running、不在在飞表、不是运行锁持有者、pid 缺失或已死、
+        且目录 60s 内没再被写过（正在起跑的不会被碰）→ transition(INTERRUPTED) +
+        set_runtime(kill_reason/ended_at)（尸体也要有收尾证据；done 是终态，只读不碰）。
+
+    「宁可漏，不许误杀」不变：两条路径各自的存活判据都保留，只是共用一次读盘。
+    scanned = 读了几份 task.json（两个窗口覆盖到的），reap_scanned = 参与收尸判定的。
     """
-    out = {"at": time.strftime("%Y-%m-%d %H:%M:%S"), "scanned": 0,
-           "cleared": [], "interrupted": [], "skipped_alive": [], "err": ""}
+    out = {"at": time.strftime("%Y-%m-%d %H:%M:%S"),
+           "scanned": 0, "cleared": [], "interrupted": [], "skipped_alive": [],
+           "reaped": [], "reap_scanned": 0, "err": "", "reap_err": ""}
     try:
         T = _job_mod()
         root = T.TASK_ROOT
         names = os.listdir(root)
     except Exception as e:
         out["err"] = repr(e)
-        return out
-    now = time.time()
-    for name in names:
-        tj = os.path.join(root, name, "task.json")
-        try:
-            if not os.path.isfile(tj) or now - os.path.getmtime(tj) > max_age_s:
-                continue
-            t = T.load(name)
-        except Exception:
-            continue
-        out["scanned"] += 1
-        # 信号有两个落点：task.json 的 signal 字段（set_runtime 写的）和同目录的 signal 文件
-        # （任务.py:write_signal 写的，runner 真正读的是这个）。两个都要看——只看字段的话
-        # 实测的孤儿（t-b094417-probe-p：字段空、signal 文件里是 pause）会被整条漏掉。
-        _sig = ""
-        try:
-            _sig = str(T.read_signal(name) or "")
-        except Exception:
-            _sig = ""
-        _sig = _sig or str(t.get("signal") or "")
-        if not _sig:
-            continue
-        tid = str(t.get("task_id") or name)
-        if tid in _JOBS:
-            continue
-        pid = int(t.get("pid") or 0)
-        if pid and _task_pid_alive(pid):
-            out["skipped_alive"].append(tid)
-            continue
-        try:
-            T.clear_signal(tid)
-            out["cleared"].append(tid)
-            if str(t.get("status") or "") == T.RUNNING:
-                T.transition(T.load(tid), T.INTERRUPTED,
-                             "服务启动扫描：有 signal 没有活 runner，按残留收口")
-                out["interrupted"].append(tid)
-        except Exception as e:
-            out.setdefault("warn", []).append("%s: %r" % (tid, e))
-    if out["cleared"] or out["interrupted"]:
-        log("启动扫描收口：清信号 %s；判中断 %s" % (out["cleared"], out["interrupted"]))
-    out.update(_sweep_reap_stale(names, max_age_s))
-    if out.get("reaped"):
-        log("启动扫描收尸：running 但没有活 runner → interrupted %s（kill_reason 已写）" % (out["reaped"],))
-    return out
-
-
-def _sweep_reap_stale(names, max_age_s):
-    """第二轮收尸（review-3 m4）：状态写着 running、其实早就没人管的行。
-
-    实证：12-07 留了两条 `longrun-20261207-163709-r1-b04-a3` 与
-    `longrun-20261207-175130-r1-b43-a0` —— status=running、pid=0、没有 signal。
-    第一轮只处理「有 signal」的孤儿，所以这两条永远挂着：`ps --all` 数得到它们，
-    真跑的 runner 一个也没有（判 7 的假绿也吃这一口）。
-
-    判据四条同时成立才动（宁可漏，不许误杀）：
-      ① status == running；
-      ② 不在本服务的在飞表、也不是运行锁的持有者；
-      ③ pid 缺失或那个 pid 已经不在了（"running 却没有活进程"）；
-      ④ 目录 60s 内没再被写过（正在起跑的不会被碰），且在高龄窗口内（默认 ≥6h、≤7 天）。
-    动法：transition(INTERRUPTED) + set_runtime(kill_reason=..., ended_at=...) —— 尸体也要有
-    收尾证据，不能只改状态留空字段。done 是终态，这里只读不碰。
-    """
-    out = {"reaped": [], "reap_scanned": 0, "reap_err": ""}
-    _horizon = max(float(max_age_s or 0.0), 7 * 24 * 3600.0)
-    try:
-        T = _job_mod()
-        root = T.TASK_ROOT
-    except Exception as e:
-        out["reap_err"] = repr(e)
         return out
     try:
         _lock = _job_lock_state()
@@ -4188,32 +4125,65 @@ def _sweep_reap_stale(names, max_age_s):
     _lock_tid = str(_lock.get("task_id") or "")
     _lock_pid = int(_lock.get("pid") or 0)
     _lock_alive = bool(_lock_pid) and _task_pid_alive(_lock_pid)
+
+    _age_max = float(max_age_s or 0.0)
+    _horizon = max(_age_max, 7 * 24 * 3600.0)
     now = time.time()
+
     for name in names:
         tj = os.path.join(root, name, "task.json")
         try:
             if not os.path.isfile(tj):
                 continue
             _age = now - os.path.getmtime(tj)
-            if _age < 60.0 or _age > _horizon:
+            if _age > _horizon:        # 两个窗口都不覆盖的历史目录，一次也不读
                 continue
             t = T.load(name)
         except Exception:
             continue
-        out["reap_scanned"] += 1
+        out["scanned"] += 1
         tid = str(t.get("task_id") or name)
-        if str(t.get("status") or "") != T.RUNNING:
+
+        # ① 有 signal 却没活 runner（只碰近期；paused 的只清信号、不动状态）
+        if _age <= _age_max:
+            _sig = ""
+            try:
+                _sig = str(T.read_signal(name) or "")
+            except Exception:
+                _sig = ""
+            _sig = _sig or str(t.get("signal") or "")
+            if _sig and tid not in _JOBS:
+                _pid = int(t.get("pid") or 0)
+                if _pid and _task_pid_alive(_pid):
+                    out["skipped_alive"].append(tid)
+                else:
+                    try:
+                        T.clear_signal(tid)
+                        out["cleared"].append(tid)
+                        if str(t.get("status") or "") == T.RUNNING:
+                            T.transition(T.load(tid), T.INTERRUPTED,
+                                         "服务启动扫描：有 signal 没有活 runner，按残留收口")
+                            out["interrupted"].append(tid)
+                    except Exception as e:
+                        out.setdefault("warn", []).append("%s: %r" % (tid, e))
+
+        # ② running 却没人管（60s 内刚写过的正在起跑，不碰）
+        if _age < 60.0 or str(t.get("status") or "") != T.RUNNING:
             continue
+        if tid in out["interrupted"]:      # ① 已按残留收口过，别重复 transition
+            continue
+        out["reap_scanned"] += 1
         if tid in _JOBS:
             continue
         if _lock_alive and _lock_tid == tid:
             continue
-        pid = int(t.get("pid") or 0)
-        if pid and _task_pid_alive(pid):
+        _pid = int(t.get("pid") or 0)
+        if _pid and _task_pid_alive(_pid):
             continue
         try:
             _why = ("服务启动扫描收尸：状态 running 但%s，没有活 runner（最后写入 %.0f 分钟前）"
-                    % (" pid=0（落盘时就没写 pid）" if not pid else (" pid=%d 已不在" % pid), _age / 60.0))
+                    % (" pid=0（落盘时就没写 pid）" if not _pid else (" pid=%d 已不在" % _pid),
+                       _age / 60.0))
             T.transition(T.load(tid), T.INTERRUPTED, _why)
             T.set_runtime(tid, kill_reason=_why, ended_at=T.now())
             try:
@@ -4223,6 +4193,11 @@ def _sweep_reap_stale(names, max_age_s):
             out["reaped"].append(tid)
         except Exception as e:
             out.setdefault("reap_warn", []).append("%s: %r" % (tid, e))
+
+    if out["cleared"] or out["interrupted"]:
+        log("启动扫描收口：清信号 %s；判中断 %s" % (out["cleared"], out["interrupted"]))
+    if out["reaped"]:
+        log("启动扫描收尸：running 但没有活 runner -> interrupted %s（kill_reason 已写）" % (out["reaped"],))
     return out
 
 
@@ -5498,7 +5473,7 @@ def main(argv=None):
     def _sweep_bg():
         global _SWEEP
         try:
-            _SWEEP = _sweep_orphans()
+            _SWEEP = _sweep_stale()
         except Exception as _e:
             _SWEEP = dict(_SWEEP, err=repr(_e))
     threading.Thread(target=_sweep_bg, name="spine-sweep", daemon=True).start()
