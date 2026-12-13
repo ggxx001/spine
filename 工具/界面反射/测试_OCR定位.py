@@ -285,6 +285,29 @@ def own_eda_windows(part=EDA_WIN):
             if part in (w.get("title") or "") and int(w.get("pid") or 0) in _own]
 
 
+_TRANSIENT_WORDS = ("启动", "加载", "正在", "Splash", "splash", "更新", "升级", "提示", "警告")
+
+
+def _looks_transient(w):
+    """启动画面 / 加载提示 / 弹窗类窗口：标题里带这些词就不是「要断言的那扇主窗」。"""
+    t = str(w.get("title") or "")
+    return any(x in t for x in _TRANSIENT_WORDS)
+
+
+def _win_area(w):
+    """窗口面积（rect 是 [l, t, r, b]；形状不对就当 0，不抛）。"""
+    r = w.get("rect") or []
+    try:
+        return abs(int(r[2]) - int(r[0])) * abs(int(r[3]) - int(r[1]))
+    except Exception:
+        return 0
+
+
+def _cand_rank(w):
+    """候选排序键：面积降序（主窗最大）、标题长度升序、hwnd 稳定。"""
+    return (-_win_area(w), len(str(w.get("title") or "")), int(w.get("hwnd") or 0))
+
+
 def adopt_own_window(part=EDA_WIN):
     """把「本档自己拉起的 EDA 窗口」钉成 OWN_HWND，回 (hwnd, 说明)。"""
     OWN_HWND[0] = None
@@ -294,14 +317,21 @@ def adopt_own_window(part=EDA_WIN):
     _cands = own_eda_windows(part)
     if not _cands:
         return None, "own_pids=%r 里没有标题含 %r 的窗口" % (sorted(_own), part)
-    _cands.sort(key=lambda w: (len(str(w.get("title") or "")), int(w.get("hwnd") or 0)))
-    _w = _cands[0]
+    # 2026-12-14（债 tst-eda-adopt-window-by-pid）：原来只按「标题最短」挑，多顶层窗（主窗+对话框+
+    # 启动画面）时会绑到对话框上——绑错仍在自己进程里、归属闸挡得住，但断言打空窗、绿红都不作数。
+    # 改成先剔掉启动/加载类窗口，再按面积降序（主窗比对话框大），面积相同才回退标题长度。
+    _main = [w for w in _cands if not _looks_transient(w)]
+    if not _main:
+        _main = list(_cands)
+    _main.sort(key=_cand_rank)
+    _w = _main[0]
     _h = int(_w.get("hwnd") or 0)
     if not _h:
         return None, "拿到的窗口没有 hwnd：%r" % (_w,)
     OWN_HWND[0] = _h
-    return _h, "hwnd=%s pid=%s title=%r（pid ∈ own_pids=%r）" % (
-        _h, _w.get("pid"), _w.get("title"), sorted(_own))
+    return _h, "hwnd=%s pid=%s title=%r（pid ∈ own_pids=%r；候选 %d 个，选定 %r）" % (
+        _h, _w.get("pid"), _w.get("title"), sorted(_own), len(_cands),
+        str(_w.get("title") or ""))
 
 
 def assert_own_window(verb):

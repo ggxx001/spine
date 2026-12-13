@@ -569,10 +569,11 @@ _EXAMPLES = {
     "windows": ["--full"],
 }
 
-# 逐动词实测回执键：本轮没做（回执键一律按 receipt_fields 顶层键推，note 里标「回执键未实测」）。
-# 有实测的动词把顶层键填进来，shape_fails 就会拿它当唯一真值比对。
-_MEASURED_RECEIPT_KEYS = {}
-_RECEIPT_KEYS_EXTRA = {}
+# 回执键一律按 receipt_fields 顶层键推，note 里标「回执键未实测」。
+# 2026-12-14（债 sense-ability-measured-receipt-dead）：这里原来还有 _MEASURED_RECEIPT_KEYS /
+# _RECEIPT_KEYS_EXTRA 两张空表，靠「在表里就用实测、否则推」分派——两张表永远是空的，
+# 分派恒走推的分支，等于留了一条永远走不到的路，还把「未实测」写成 52 条 note 的第一句。
+# 要真逐动词采键，就把实测结果直接写进 _fill_signature 那一步，别再留空表当接口。
 _UNMEASURED_NOTE = "回执键未实测（按 receipt_fields 顶层键推，未逐动词采键）"
 
 # 参数以参数闸的唯一来源 脊髓统._VERB_ARGS 为准；这里只登记与表内不一致的动词（现在没有）。
@@ -681,15 +682,11 @@ def _fill_signature(row):
         req.update(str(g).split("|"))
     row["args"] = [{"name": p, "required": p in req, "type": _arg_type(p),
                     "default": _arg_default(p)} for p in params]
-    extra = list(_RECEIPT_KEYS_EXTRA.get(row["verb"]) or [])
-    if row["verb"] in _MEASURED_RECEIPT_KEYS:
-        row["receipt_keys"] = list(_MEASURED_RECEIPT_KEYS[row["verb"]]) + extra
-    else:
-        row["receipt_keys"] = [k for k in (row.get("receipt_fields") or [])
-                               if "." not in str(k) and "<" not in str(k)] + extra
-        note = str(row.get("note") or "")
-        if "回执键未实测" not in note:
-            row["note"] = _UNMEASURED_NOTE + ("。" + note if note else "")
+    row["receipt_keys"] = [k for k in (row.get("receipt_fields") or [])
+                           if "." not in str(k) and "<" not in str(k)]
+    note = str(row.get("note") or "")
+    if "回执键未实测" not in note:
+        row["note"] = _UNMEASURED_NOTE + ("。" + note if note else "")
     ex = list(_EXAMPLES.get(row["verb"]) or [])
     row["examples"] = [ex] if ex else []
     return row

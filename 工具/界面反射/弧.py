@@ -22,7 +22,27 @@ NO_WIN = 0x08000000
 # 2026-11-24（审计 #2）：原来 rc=3（STOP 急停）也进「等让位闸松了再试 3 次」的重试循环。
 # click/type/drag/rclick/dbl 不是幂等的——STOP 之后 blindly 重试就是"刹车又自己踩回去"。
 # 现在只有只读步骤允许重试；动手步骤 rc=3 直接停，交给人看。
-NON_IDEMPOTENT = ("click", "type", "drag", "rclick", "dbl", "key", "scroll", "seq", "arc")
+# 2026-12-14（债 arc-dead-code-manual-lists）：原来三份清单（NON_IDEMPOTENT / BLOCKER_KINDS /
+# _EFFECT_KINDS）各自手写，加一种 do 忘了登记就静默不过闸、不量 effect。现在只登记这一张表，
+# 三个派生集合从它取；加新 do 只改这里一行，漏了会在 _STEP_KINDS 里明显缺项。
+#   moves   = 会动界面，失败不许重放（NON_IDEMPOTENT）
+#   blocker = 动手前要过突发阻挡
+#   effect  = 跑完要量「界面变没变」
+_STEP_KINDS = {
+    "click":  (True,  True,  True),
+    "type":   (True,  True,  True),
+    "key":    (True,  True,  True),
+    "scroll": (True,  True,  True),
+    "window": (False, True,  True),
+    "drag":   (True,  True,  False),
+    "rclick": (True,  True,  False),
+    "dbl":    (True,  True,  False),
+    "seq":    (True,  False, False),
+    "arc":    (True,  False, False),
+}
+NON_IDEMPOTENT = tuple(k for k, f in _STEP_KINDS.items() if f[0])
+BLOCKER_KINDS = tuple(k for k, f in _STEP_KINDS.items() if f[1])
+_EFFECT_KINDS = tuple(k for k, f in _STEP_KINDS.items() if f[2])
 
 def log(m): print(m, flush=True)
 
@@ -535,7 +555,7 @@ STOP_PATH = os.path.join(HERE, "STOP")
 # 默认开；SPINE_BLOCKER=0 一键回退到旧行为（只有 查弹窗.py 那层白名单拦截）。
 BLOCKER_ON = (os.environ.get("SPINE_BLOCKER", "1") != "0")
 BLOCKER_SCRIPT = os.path.join(HERE, "突发阻挡.py")
-BLOCKER_KINDS = ("key", "type", "scroll", "click", "window", "drag", "rclick", "dbl")
+# BLOCKER_KINDS 已在文件头 _STEP_KINDS 派生（债 arc-dead-code-manual-lists）
 
 
 def blocker_clear(st, kind, dry=False):
@@ -614,16 +634,26 @@ def blocker_after(st, kind):
 
 
 def _state_ok(st):
-    """这一步执行完之后应该成立的状态，现在还在不在？（只读）"""
+    """这一步执行完之后应该成立的状态，现在还在不在？（只读）
+
+    返回三态：True 成立 / False 不成立 / **None 复核本身没跑成**。
+    2026-12-14 债 act-arc-stateok-proof-fail-true：原来验.py 抛异常一律 `return True`，
+    「复核坏了」被读成「状态都还在」，plan_resume 于是从断点硬续到未知状态。
+    `验.py` 的退出码约定：0=成立、1=不成立、2=谓词写错/参数错（复核没跑成）。
+    """
     exp = st.get("expect")
     if exp:
         try:
             rv = subprocess.run([PY, os.path.join(HERE, "验.py"), exp, "--timeout", "0"],
                                 capture_output=True, text=True, encoding="utf-8", errors="replace",
                                 env=ENV, creationflags=NO_WIN, timeout=30)
-            return rv.returncode == 0
         except Exception:
+            return None                      # 起不来/超时：不知道，不是「成立」
+        if rv.returncode == 0:
             return True
+        if rv.returncode == 2:
+            return None                      # 谓词写错/参数错：复核没跑成
+        return False
     ttl = st.get("title")
     if ttl:
         titles = ttl if isinstance(ttl, list) else [ttl]
@@ -641,6 +671,7 @@ def plan_resume(steps, start):
     """续跑前重定位（2026-11-24 captain：13/13「从断点硬续」全失败）。
     规则：断点前最近的 launch/wait_window/wait_process 是状态锚点；从锚点往断点复查，
     第一个不成立的地方就是要接的地方——不成立的是锚点就从锚点重做，是普通步就退回锚点。
+    **复核没跑成（None）一律退回最近锚点**并说明原因，不猜「状态还在」。
     返回 (from_step, why)。"""
     anchors = [i for i, s in enumerate(steps, 1)
                if s.get("do") in ("launch", "wait_window", "wait_process")]
@@ -650,10 +681,20 @@ def plan_resume(steps, start):
     a = cand[-1]
     for i in range(a, start):
         s = steps[i - 1]
-        if s.get("do") in ("launch", "wait_window", "wait_process") and not _state_ok(s):
+        if s.get("do") not in ("launch", "wait_window", "wait_process"):
+            continue
+        ok = _state_ok(s)
+        if ok is None:
+            return a, ("第 %d 步(%s)的状态复核没跑成（验.py 异常/谓词错），"
+                       "不猜状态，退回最近锚点 %d" % (i, s.get("do"), a))
+        if not ok:
             return i, "第 %d 步(%s)的状态不成立了，从它重做" % (i, s.get("do"))
     for i in range(a, start):
-        if not _state_ok(steps[i - 1]):
+        ok = _state_ok(steps[i - 1])
+        if ok is None:
+            return a, ("第 %d 步的状态复核没跑成（验.py 异常/谓词错），"
+                       "不猜状态，退回最近锚点 %d" % (i, a))
+        if not ok:
             return a, "第 %d 步的状态不成立，退回最近锚点 %d" % (i, a)
     return start, "前序状态都在，从断点 %d 接" % start
 
@@ -680,7 +721,7 @@ def gate_allows(wait_seconds=12):
 
 # 2026-11-26（25.17 之后）：给每步加「效果」观察值——点完界面到底变没变。
 # 和 脊髓统.py 的 effect 同义（screen/none），只是这里用坐标点击/键/滚轮，回执里没有 effect 字段。
-_EFFECT_KINDS = ("click", "window", "type", "key", "scroll")
+# _EFFECT_KINDS 已在文件头 _STEP_KINDS 派生（债 arc-dead-code-manual-lists）
 
 
 # 2026-11-26 第三版（三版才稳，前两版的坑都留着当记录）：
@@ -849,7 +890,7 @@ def _arc_body_pass(name, dry=False, start=1):
                 pass
         if arc_careful and st.get("do") in ("type", "key"):   # 弧只有 type/key 这两种会动界面
             log("  [careful] 等界面稳定…")
-            subprocess.run([PY, os.path.join(HERE, "手眼.py"), "stable"], capture_output=True, creationflags=0x08000000, timeout=60)
+            subprocess.run([PY, os.path.join(HERE, "手眼.py"), "stable"], capture_output=True, creationflags=NO_WIN, timeout=60)
         kind = st.get("do")
         t0 = time.time()
         ok = True; note = ""
@@ -1092,8 +1133,8 @@ def _arc_body_pass(name, dry=False, start=1):
             r = subprocess.run([PY, os.path.join(HERE, "动.py"), "scroll", str(amt)],
                                capture_output=True, text=True, encoding="utf-8", errors="replace",
                                env=ENV, creationflags=NO_WIN, timeout=60)
-            r2 = type("X", (), {"returncode": r.returncode})()
-            r = r2; ok = r.returncode == 0; note = "scroll" + ("" if ok else " rc=%d" % r.returncode)
+            ok = r.returncode == 0
+            note = "scroll" + ("" if ok else " rc=%d" % r.returncode)
         elif kind == "verify":
             # 只验不点：目标状态回读（窗口/控件/数据三层可用 all:& 串起来）
             exp = st.get("expect", "")

@@ -55,14 +55,12 @@ try:
     if _XY is not None:
         # 2026-12-06：原来这里是 shcore v1（per-monitor v1）。本模块常比 脊髓统 先被导入，
         # 一旦 v1 先设上，后面再设 pmv2 会失败——档位就永远停在 v1。统一走 pmv2。
+        # 2026-12-14（债 locate-dpi-second-writer）：这里原来还有 shcore(2) 与 SetProcessDPIAware()
+        # 两层退路。那两套会让进程档位悄悄停在 v1/v0；DPI 只该由 坐标.ensure_aware 一处设，
+        # 真失败就该在 坐标 那边报错，不在调用方默默兜底。
         _XY.ensure_aware("pmv2")
-    else:
-        ctypes.windll.shcore.SetProcessDpiAwareness(2)
 except Exception:
-    try:
-        u32.SetProcessDPIAware()
-    except Exception:
-        pass
+    pass
 
 # 2026-12-13（locate-token-policy-divergent P1）：服务凭据的文件名/读法统一在 凭据.py。
 # 这里只 import，不改本模块对外行为——_svc_token 仍然返回字符串，_svc_vision 仍然只发 Bearer。
@@ -430,6 +428,22 @@ class Helper:
         return j, None
 
 
+def _keep(key, make):
+    """把 make() 造的对象挂在 sys.modules[key] 上，跨「重 exec 目标.py」复用。
+
+    脊髓统 每次 find 都用 spec 重新执行本模块，模块级变量随之重置；常驻对象（helper 管道、
+    语义模块、缓存容器、按路径加载的子模块）必须挂在 sys.modules 上才不会被重建。
+
+    （债 locate-singleton-keep-keys，2026-12-14：这条绕法原来在 _get_helper / _sem /
+    _ctrl_store / _l0_store / _mod_by_path 各手写一遍，现在只此一处。新加缓存请走它。）
+    """
+    m = sys.modules.get(key)
+    if m is None:
+        m = make()
+        sys.modules[key] = m
+    return m
+
+
 _HELPER_KEEP = "_spine_target_helper_v1"
 
 
@@ -437,11 +451,7 @@ def _get_helper():
     """helper 常驻对象挂在 sys.modules：脊髓统 每次 find 都用 spec 重新执行 目标.py，
     如果 Helper 跟着模块重建，每次都要重新 spawn uia_helper.exe（60–150ms）——
     那 L0 省下的 UIA 搜索又被启动成本吃掉。挂到 sys.modules 上，跨模块加载复用同一根管道。"""
-    h = sys.modules.get(_HELPER_KEEP)
-    if h is None:
-        h = Helper()
-        sys.modules[_HELPER_KEEP] = h
-    return h
+    return _keep(_HELPER_KEEP, Helper)
 
 
 _HELP = _get_helper()
@@ -548,15 +558,13 @@ def _sem():
     挂在 sys.modules 上复用：脊髓统 每次 find 都会重载 目标.py，而 语义.py 里
     `import uiautomation; auto.SetGlobalSearchTimeout(...)` 的初始化 ~30–60ms——
     L0 校验只要 1–3ms，不该被这份初始化摊回来。"""
-    m = sys.modules.get(_SEM_KEEP)
-    if m is not None:
+    def _load():
+        import importlib.util as _ilu
+        spec = _ilu.spec_from_file_location("spine_sem", os.path.join(HERE, "语义.py"))
+        m = _ilu.module_from_spec(spec)
+        spec.loader.exec_module(m)
         return m
-    import importlib.util as _ilu
-    spec = _ilu.spec_from_file_location("spine_sem", os.path.join(HERE, "语义.py"))
-    m = _ilu.module_from_spec(spec)
-    spec.loader.exec_module(m)
-    sys.modules[_SEM_KEEP] = m
-    return m
+    return _keep(_SEM_KEEP, _load)
 
 
 _CTRL_KEEP = "_spine_ctrl_v1"
@@ -565,12 +573,11 @@ _CTRL_KEEP = "_spine_ctrl_v1"
 def _ctrl_store():
     """ControlFromHandle 的缓存挂在 sys.modules 上：脊髓统 每次 find 都会重新 exec 目标.py，
     模块级的 dict 会被重置，挂 sys.modules 才能跨调用复用（服务预热也往这里塞）。"""
-    m = sys.modules.get(_CTRL_KEEP)
-    if m is None:
+    def _make():
         m = type(sys)(_CTRL_KEEP)
         m.cache = {}
-        sys.modules[_CTRL_KEEP] = m
-    return m
+        return m
+    return _keep(_CTRL_KEEP, _make)
 
 
 def _ctrl_of(win):
@@ -2601,15 +2608,14 @@ _L0_KEEP = "_spine_target_l0_v1"
 def _l0_store():
     """缓存容器挂在 sys.modules 上：目标.py 每次被 spec 重新加载也不会把缓存清空
     （服务进程常驻时这就是 L0 能跨任务命中的关键）。"""
-    m = sys.modules.get(_L0_KEEP)
-    if m is None:
+    def _make():
         m = type(sys)(_L0_KEEP)
         m.entries = {}
         m.loaded = False
         m.dirty = False
         m.stat = {"hit": 0, "stale": 0, "miss": 0, "put": 0}
-        sys.modules[_L0_KEEP] = m
-    return m
+        return m
+    return _keep(_L0_KEEP, _make)
 
 
 def _l0_enabled():
@@ -4065,16 +4071,14 @@ def _mod_by_path(key, fname):
     都直接失败。实测 `_测试_t12_H3` 这类走 /task 的路径会绕开 vision_locate 的守卫把模型拖回核心。"""
     if fname == "视觉定位.py" and _vision_worker_mode():
         raise RuntimeError("worker 档：核心进程不加载 视觉定位.py（模型在视觉 worker 里）")
-    m = sys.modules.get(key)
-    if m is not None:
+    def _load():
+        import importlib.util as _ilu
+        spec = _ilu.spec_from_file_location(key, os.path.join(HERE, fname))
+        m = _ilu.module_from_spec(spec)
+        m.__name__ = key
+        spec.loader.exec_module(m)
         return m
-    import importlib.util as _ilu
-    spec = _ilu.spec_from_file_location(key, os.path.join(HERE, fname))
-    m = _ilu.module_from_spec(spec)
-    m.__name__ = key
-    spec.loader.exec_module(m)
-    sys.modules[key] = m
-    return m
+    return _keep(key, _load)
 
 
 def _spine_dir():
