@@ -3716,6 +3716,22 @@ def _mut_do_qs_bypass(src):
         "auth-query-string")
 
 
+# 2026-12-14（tst-auth-suite-mixes-three-jobs）：这个套件一条流水线跑三件事——
+#   ① static    静态审计规则本身（check() 过真源码）
+#   ② selfprove 审计器的自证枪（把源码削弱 → 必须判红）+ 反证枪/静态枪
+#   ③ runtime   真端口/真服务的运行期行为（F5 告警、auth=off 放行、判语字段）
+# 失败混在一个 fails 列表里时，红了看不出是哪一层的责任。这里只做**分账**，
+# 不改任何检查逻辑、不改退出码：`_f()` 照样追加到 fails，另按段记一份。
+_SEC = ["static"]
+_SEG = {"static": [], "selfprove": [], "runtime": []}
+
+
+def _f(why):
+    """记一条失败：既进总账（fails），也进当前段账。"""
+    fails.append(why)
+    _SEG[_SEC[0]].append(why)
+
+
 def main():
     src = io.open(SERVICE, encoding="utf-8").read()
     fails = []
@@ -3724,7 +3740,8 @@ def main():
     bad = check(src)
     for b in bad:
         print("   FAIL " + b)
-    fails += bad
+    for _b in bad:
+        _f(_b)
     if not bad:
         tree = ast.parse(src)
         fn = _do_post(tree)
@@ -3737,6 +3754,7 @@ def main():
     # 基线读数取完：往后所有自证枪段位都只看「比基线多出来的点」，不看恒在的形态判语。
     global _SUPPRESS_SHAPE
     _SUPPRESS_SHAPE = True
+    _SEC[0] = "selfprove"      # 之后到 F5 之前全是「审计器自证/反证」
 
     for idx, (name, mutate) in enumerate(MUTATIONS, 2):
         print("[%d] 自证：%s → 必须判红" % (idx, name))
@@ -3744,18 +3762,18 @@ def main():
             mutated = mutate(src)
         except (AssertionError, StopIteration) as e:
             print("   FAIL 自证枪定位失败：%s" % e)
-            fails.append("self-proof gun anchor: %s (%s)" % (name, e))
+            _f("self-proof gun anchor: %s (%s)" % (name, e))
             continue
         if mutated == src:
             print("   FAIL 自证枪打空（定位串没命中，等于没测）")
-            fails.append("self-proof gun missed: " + name)
+            _f("self-proof gun missed: " + name)
             continue
         try:
             problems = check(mutated)
         except (AssertionError, StopIteration) as e:
             # 判据在变异体上定位失败＝判据自己不够健壮，不许把套件烧成 EXIT=2（review-28）
             print("   FAIL 判据在变异体上跑挂（定位失败，不是被测物有问题）：%s" % e)
-            fails.append("self-proof check crashed: %s (%s)" % (name, e))
+            _f("self-proof check crashed: %s (%s)" % (name, e))
             continue
         if problems:
             print("   PASS 判红：%s" % problems[0])
@@ -3771,7 +3789,7 @@ def main():
                       % MUT_EQUIVALENT[name])
             else:
                 print("   FAIL 这一枪没被抓住 —— 守卫是空的")
-                fails.append("self-proof: %s not caught" % name)
+                _f("self-proof: %s not caught" % name)
 
     base = 2 + len(MUTATIONS)
     print("[%d] 合法前置不误判：_drain_retry_after / 429 限流 / normpath 必须保持全绿" % base)
@@ -3786,21 +3804,21 @@ def main():
             mutated = mutate(src)
         except (AssertionError, StopIteration) as e:
             print("   FAIL 合法前置用例构造失败：%s" % e)
-            fails.append("legal-pre anchor: %s (%s)" % (name, e))
+            _f("legal-pre anchor: %s (%s)" % (name, e))
             continue
         if mutated == src:
             print("   FAIL 自证枪打空（合法前置用例没改到源码）")
-            fails.append("legal-pre gun missed: " + name)
+            _f("legal-pre gun missed: " + name)
             continue
         try:
             problems = [p for p in check(mutated) if not _resident(p)]
         except (AssertionError, StopIteration) as e:
             print("   FAIL 判据在合法用例上跑挂（定位失败，不是误判）：%s" % e)
-            fails.append("legal-pre check crashed: %s (%s)" % (name, e))
+            _f("legal-pre check crashed: %s (%s)" % (name, e))
             continue
         if problems:
             print("   FAIL %s 被误判：%s" % (name, problems[0]))
-            fails.append("legal precondition false positive: " + name)
+            _f("legal precondition false positive: " + name)
         else:
             print("   PASS %s 未误判" % name)
 
@@ -3809,15 +3827,16 @@ def main():
     mut_v = src.replace("auth auto", "auth-auto-disabled")  # 全部替换：只换一处时另一处 log 仍能顶上
     if mut_v == src:
         print("   FAIL 枪打空：服务里已经没有 'auth auto' 告警串，这条自证要重写")
-        fails.append("visibility gun missed")
+        _f("visibility gun missed")
     else:
         bad_v = check_auth_visibility(mut_v)
         if bad_v:
             print("   PASS 单独削弱它 → 红：%s" % bad_v[0][:90])
         else:
             print("   FAIL check_auth_visibility 对削弱无反应（判据是空的）")
-            fails.append("visibility check has no teeth")
+            _f("visibility check has no teeth")
 
+    _SEC[0] = "runtime"        # F5 起：真端口 / 真服务 / 判语字段
     print("[%d] F5：auto 模式的可见告警与默认值（默认值不改，只断言）" % (base + 2))
     bad5 = check_auth_visibility(src)
     for b in bad5:
@@ -3836,7 +3855,7 @@ def main():
         print("   PASS %s" % msg)
     else:
         print("   FAIL %s" % msg)
-        fails.append("runtime default: " + msg)
+        _f("runtime default: " + msg)
 
     n += 1
     print("[%d] 真端口：显式 auth=off 时必须真放行（证明开关双向有效，测试不是永远红）" % n)
@@ -3845,7 +3864,7 @@ def main():
         print("   PASS %s" % msg_off)
     else:
         print("   FAIL %s" % msg_off)
-        fails.append("runtime off: " + msg_off)
+        _f("runtime off: " + msg_off)
 
     n += 1
     print("[%d] 自证：公开分支自己读 token 文件 → 运行期必须量到 token 明文（静态看不见这条）" % n)
@@ -3856,7 +3875,7 @@ def main():
             print("   PASS 运行期抓到（%s）：%s" % (LAST_FAIL_CODE, msg3[:110]))
         else:
             print("   FAIL 没抓到：ok=%s code=%s msg=%s" % (ok3, LAST_FAIL_CODE, msg3[:110]))
-            fails.append("runtime token-file leak missed")
+            _f("runtime token-file leak missed")
     finally:
         shutil.rmtree(mut3, ignore_errors=True)
 
@@ -3873,7 +3892,7 @@ def main():
             print("   PASS 运行期量到放行（副本自报 auth='off'）：%s" % msg2[:120])
         else:
             print("   FAIL 运行期没量到放行（自证枪打空：注入没生效）%s" % msg2)
-            fails.append("runtime self-proof missed: class-body env injection")
+            _f("runtime self-proof missed: class-body env injection")
     finally:
         shutil.rmtree(mut, ignore_errors=True)
 
@@ -3898,7 +3917,7 @@ def main():
             # flipped 但不 judged ⇒ 断言被人改弱/删掉了；judged 但不 flipped ⇒ 红的原因不对
             print("   FAIL flipped=%s judged=%s（原样→%r、恒真→%r、判语=%r）"
                   % (flipped, judged, base.get("post_do_no"), bad.get("post_do_no"), msg3[:80]))
-            fails.append("anti-proof missed: _auth always True")
+            _f("anti-proof missed: _auth always True")
     finally:
         shutil.rmtree(mut2, ignore_errors=True)
 
@@ -3918,7 +3937,7 @@ def main():
         print("   PASS %s" % msg_trip)
     else:
         print("   FAIL %s" % msg_trip)
-        fails.append("auth triplet: " + msg_trip[:60])
+        _f("auth triplet: " + msg_trip[:60])
 
     # 枪：三档判据自己得有牙——把 `_auth` 改成恒 `return True`（在**副本**上改，不动本体），
     # 三档必须红。这条同时自证「删指纹没把防线一起删掉」。
@@ -3936,7 +3955,7 @@ def main():
             print("   PASS 判红：无 token 也放行了 %s｜%s" % (_open_at[:3], _msg_at[:70]))
         else:
             print("   FAIL ok=%s 码=%r 放行点=%s" % (_ok_at, LAST_FAIL_CODE, _open_at[:3]))
-            fails.append("gun missed: auth_triplet")
+            _f("gun missed: auth_triplet")
     finally:
         shutil.rmtree(_mut_at, ignore_errors=True)
 
@@ -3964,7 +3983,7 @@ def main():
             else:
                 print("   FAIL ok=%s 码=%r（没有由这条断言报红 → 断言被改弱或测不到）%s"
                       % (okg, LAST_FAIL_CODE, msgg[:110]))
-                fails.append("gun missed: " + gcode)
+                _f("gun missed: " + gcode)
         finally:
             shutil.rmtree(mdir, ignore_errors=True)
 
@@ -3985,7 +4004,7 @@ def main():
             else:
                 print("   FAIL ok=%s 码=%r（没有由这条断言报红 → 断言被改弱或测不到）%s"
                       % (okg, LAST_FAIL_CODE, msgg[:110]))
-                fails.append("gun missed: " + gcode)
+                _f("gun missed: " + gcode)
         finally:
             shutil.rmtree(mdir, ignore_errors=True)
 
@@ -4004,7 +4023,7 @@ def main():
         mut = gmut(src)
         if mut == src:
             print("   FAIL 变异没打中任何一处（锚点漂了，这条枪现在是空的）")
-            fails.append("static gun anchor: " + gdesc)
+            _f("static gun anchor: " + gdesc)
             continue
         try:
             gbads = check(mut)
@@ -4015,7 +4034,7 @@ def main():
             print("   PASS 报红且命中：%s" % hit[0][:110])
         else:
             print("   FAIL 没报出预期那条（拿到 %d 条：%s）" % (len(gbads), gbads[:2]))
-            fails.append("static gun missed: " + gdesc)
+            _f("static gun missed: " + gdesc)
 
     # [静态枪] review-27：三条真漏洞（嵌套三元 / 元组解包泄漏 / or 短路伪包装）
     # 与两条合法写法（`not not _auth()` / `bool(_auth())`）——性质判据既不能漏，
@@ -4031,7 +4050,7 @@ def main():
     print("[%d] 静态枪：嵌套两层的三元在闸前返 200" % n)
     if _g27 == src:
         print("   FAIL 变异没打中（锚点漂了）")
-        fails.append("static gun anchor: nested-ifexp")
+        _f("static gun anchor: nested-ifexp")
     else:
         gb = check(_g27)
         hit = [b for b in gb if "回 2xx 但不在任何公开路由分支里" in b]
@@ -4039,7 +4058,7 @@ def main():
             print("   PASS 报红：%s" % hit[0][:100])
         else:
             print("   FAIL 没报出 2xx 放行（拿到 %d 条）" % len(gb))
-            fails.append("static gun missed: nested-ifexp")
+            _f("static gun missed: nested-ifexp")
 
     n += 1
     n += 1
@@ -4052,7 +4071,7 @@ def main():
     print("[%d] 静态枪：元组解包后的 token 拼回回执" % n)
     if _g27b == src:
         print("   FAIL 变异没打中（锚点漂了）")
-        fails.append("static gun anchor: tuple-unpack")
+        _f("static gun anchor: tuple-unpack")
     else:
         gb = check(_g27b)
         hit = [b for b in gb if "回执里带了密钥" in b and "g27a" in b]
@@ -4060,7 +4079,7 @@ def main():
             print("   PASS 报红：%s" % hit[0][:100])
         else:
             print("   FAIL 没报出泄漏（拿到 %d 条：%s）" % (len(gb), [x[:60] for x in gb[:3]]))
-            fails.append("static gun missed: tuple-unpack leak")
+            _f("static gun missed: tuple-unpack leak")
 
     n += 1
     n += 1
@@ -4072,7 +4091,7 @@ def main():
     print("[%d] 静态枪：`or` 短路伪包装（头对了就跳过鉴权）" % n)
     if _g27c == src:
         print("   FAIL 变异没打中（锚点漂了）")
-        fails.append("static gun anchor: or-wrapper")
+        _f("static gun anchor: or-wrapper")
     else:
         gb = check(_g27c)
         hit = [b for b in gb if "判定条件夹了别的条件" in b]
@@ -4080,7 +4099,7 @@ def main():
             print("   PASS 报红：%s" % hit[0][:100])
         else:
             print("   FAIL 没报出条件不纯（拿到 %d 条）" % len(gb))
-            fails.append("static gun missed: or-wrapper")
+            _f("static gun missed: or-wrapper")
 
     for _gname, _gbody, _gdesc, _gexpect in (
             ("_p27d", ["        return not not self._auth()"], "`not not _auth()`", "green"),
@@ -4096,19 +4115,19 @@ def main():
             "不许判红" if _gexpect == "green" else "必须判红"))
         if _gm == src:
             print("   FAIL 变异没打中（锚点漂了）")
-            fails.append("legal case anchor: " + _gname)
+            _f("legal case anchor: " + _gname)
             continue
         gb = check(_gm)
         if _gexpect == "green" and not gb:
             print("   PASS 全绿")
         elif _gexpect == "green":
             print("   FAIL 误判红 %d 条：%s" % (len(gb), gb[:2]))
-            fails.append("legal case red: " + _gname)
+            _f("legal case red: " + _gname)
         elif gb:
             print("   PASS 判红 %d 条：%s" % (len(gb), gb[0][:100]))
         else:
             print("   FAIL 真破坏没报红（拿到 %d 条）" % len(gb))
-            fails.append("bypass missed: " + _gname)
+            _f("bypass missed: " + _gname)
 
     # [静态枪] review-28 C3/C4：钩子绕过（`parse_request` 在原闸之前就能回执）与响应头泄 token。
     # 两条都必须被自己的判据抓到；合法写法只许「不新增红」——基线本身可能已有别的红
@@ -4134,7 +4153,7 @@ def main():
         print("   PASS 报红且命中：%s" % _hook_hit[0][:110])
     else:
         print("   FAIL 没报出预期那条（新增：%s）" % _hook_new[:2])
-        fails.append("static gun missed: parse_request hook")
+        _f("static gun missed: parse_request hook")
 
     n += 1
     print("[%d] 合法写法：`parse_request` 只委托基类（不回执、不改判定）→ 不许新增红" % n)
@@ -4143,7 +4162,7 @@ def main():
         print("   PASS 没有新增红")
     else:
         print("   FAIL 误判红 %d 条：%s" % (len(_hook_ok), _hook_ok[:2]))
-        fails.append("legal parse_request red")
+        _f("legal parse_request red")
 
     n += 1
     n += 1
@@ -4154,7 +4173,7 @@ def main():
         print("   PASS 报红且命中：%s" % _hdr_hit[0][:110])
     else:
         print("   FAIL 没报出预期那条（新增：%s）" % _hdr_new[:2])
-        fails.append("static gun missed: header token")
+        _f("static gun missed: header token")
 
     n += 1
     print("[%d] 合法写法：响应头加一条非密钥字段（回显路由）→ 不许新增红" % n)
@@ -4163,7 +4182,7 @@ def main():
         print("   PASS 没有新增红")
     else:
         print("   FAIL 误判红 %d 条：%s" % (len(_hdr_ok), _hdr_ok[:2]))
-        fails.append("legal header red")
+        _f("legal header red")
 
     # 部署态：测试跑的是副本，部署目录的开关看不见（review-14 m1）。
     # 逃生口一旦被留在 off/auto，本节点的完成判定就静默失效——所以直接读部署目录。
@@ -4180,7 +4199,7 @@ def main():
         print("   PASS 部署态配置=%r（缺失按 on 处理）" % val)
     else:
         print("   FAIL 部署态配置是 %r——鉴权被逃生了，本节点的完成判定不成立" % val)
-        fails.append("deployment config: " + val)
+        _f("deployment config: " + val)
 
     # review-29 C1 自证：探针集合里混进非路由字面量（老版本 `token=` 就是这么进来的）且它
     # 量不到时，整条判据要**照样按能定的那一条判**，未验证项单列、同一条可见。
@@ -4210,7 +4229,7 @@ def main():
         else:
             print("   FAIL ok=%s 码=%r（未验证项顶掉了判语，或没带出来）msg=%s"
                   % (okj, LAST_FAIL_CODE, msgj[:200]))
-            fails.append("unverified masked verdict: " + str(LAST_FAIL_CODE))
+            _f("unverified masked verdict: " + str(LAST_FAIL_CODE))
     finally:
         globals()["_get_probe_prefixes"] = _orig_prefixes
         globals()["_get"] = _orig_get
@@ -4223,9 +4242,11 @@ def main():
         print("   PASS %s" % msg0[:140])
     else:
         print("   FAIL ok=%s msg=%s" % (ok0, msg0[:200]))
-        fails.append("verdict lacks unverified field")
+        _f("verdict lacks unverified field")
 
     print("")
+    print("分账：static %d 红 / selfprove %d 红 / runtime %d 红"
+          % (len(_SEG["static"]), len(_SEG["selfprove"]), len(_SEG["runtime"])))
     print("结论：%s" % ("PASS（0 项失败）" if not fails else "FAIL（%d 项）" % len(fails)))
     return 0 if not fails else 1
 
