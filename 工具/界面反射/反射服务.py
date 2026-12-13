@@ -3019,6 +3019,38 @@ _DRAIN_DONE = {"measured_s": None, "finished_at": None, "budget_s": _DRAIN_S}
 _RESTART_BUDGET_S = 10
 
 
+def _drain_body(why_draining_word=True):
+    """排空窗口里「新工作被挡」的**唯一**回执载荷（HTTP 与 8814 JSON-lines 共用）。
+
+    2026-12-14（act-jsonline-duplicate-transport）：同一台机器上两条入口，HTTP 会告诉你
+    「至少等几秒、最多等几秒、在飞的界面动作还能等多久、换版后还有多少秒拒连」，
+    而 8814 那条只回一句 why=draining——调用方拿到 503 不知道该等 1s 还是 30s。
+    这里把口径收成一份：谁被挡都拿到同一套数，`retry_after` 只是上界、`drain_left_s` 是下界。
+    """
+    _ra = _drain_retry_after()
+    _left = max(0.0, _DRAIN_S - (time.time() - (_DRAIN_T0 or time.time())))
+    body = {"ok": False, "reason": "draining",
+            "retry_after": _ra, "retry_after_s": _ra,
+            "retry_after_is_upper": True,
+            "retry_after_min_s": int(min(30, max(1, int(_left + 0.999)))),
+            "drain_budget_s": round(_DRAIN_S, 1),
+            "drain_left_s": round(_left, 1),
+            "drain_measured_s": _DRAIN_DONE.get("measured_s"),
+            "drain_s": round(_DRAIN_S, 1),
+            "retry_hint": ("服务正在排空换版（预算 %.0fs，实测结束前不报秒数），"
+                           "至少等 %.0fs、最多 %ds 后重试；"
+                           "已在飞的任务会跑完，在飞的界面动作最多再等 %.0fs，"
+                           "跑到一半的会记进 运行\\任务中断.jsonl"
+                           % (_DRAIN_S, _left, _ra, _DRAIN_S)),
+            "reload_connect_refused_s": RELOAD_REFUSED_S,
+            "reload_hint": ("排空结束后还有约 %.1fs 是端口释放→新进程 listen，"
+                            "这段新连接直接拒连（TCP 层无 Retry-After）；"
+                            "整轮换版按 4–5s 退避重试即可" % RELOAD_REFUSED_S)}
+    if why_draining_word:
+        body["why"] = "draining"      # 8814 老客户端按 why 读，别断
+    return body
+
+
 def _drain_retry_after():
     """排空期 503 的 Retry-After（秒）= 剩余排空窗口 + 重新拉起预算，**是上界不是承诺**。
 
@@ -4550,35 +4582,10 @@ class H(BaseHTTPRequestHandler):
         # 放在读 body 之后：先把请求体读完再回，客户端才不会撞上连接被提前关掉（那时它看不到 503）。
         # /shutdown 放行（要幂等），/authcheck 只验 token 不动手，也放行。
         if DRAINING and path != "/shutdown" and not path.startswith("/authcheck"):
-            # 2026-12-07 节点 ec8afb28：503 要带明确重试指引（body retry_after + Retry-After 头），
-            # 否则调用方只知道「被打回来了」，不知道该等 1s 还是 30s（换版窗口里最常见的误判）。
-            _ra = _drain_retry_after()
-            _left = max(0.0, _DRAIN_S - (time.time() - (_DRAIN_T0 or time.time())))
-            self._send({"ok": False, "reason": "draining",
-                        # E（fix-5）：retry_after 只是**上界**（剩余排空 + 重新拉起预算），
-                        # 下界是剩余排空窗口；两个数分开给，读的人不必自己猜口径。
-                        "retry_after": _ra, "retry_after_s": _ra,
-                        "retry_after_is_upper": True,
-                        "retry_after_min_s": int(min(30, max(1, int(_left + 0.999)))),
-                        "drain_budget_s": round(_DRAIN_S, 1),
-                        "drain_left_s": round(_left, 1),
-                        # 预算与实测分开报：排空还没结束时实测为 null（不拿预算顶）
-                        "drain_measured_s": _DRAIN_DONE.get("measured_s"),
-                        "drain_s": round(_DRAIN_S, 1),
-                        # 把「下一步该干什么」写进回执：换版排空后重试即可（客户端无需自己判断）
-                        # C1：除了任务，在飞的界面动作（/input /icons /locate…）也在排空等待里，一并说清。
-                        "retry_hint": ("服务正在排空换版（预算 %.0fs，实测结束前不报秒数），"
-                                       "至少等 %.0fs、最多 %ds 后重试；"
-                                       "已在飞的任务会跑完，在飞的界面动作最多再等 %.0fs，"
-                                       "跑到一半的会记进 运行\\任务中断.jsonl"
-                                       % (_DRAIN_S, _left, _ra, _DRAIN_S)),
-                        # m4（review-5）：排空结束后还有一段「释放→拉起」的拒连窗口。
-                        # 不写这句，调用方会把 conn refused 当成服务挂了。
-                        "reload_connect_refused_s": RELOAD_REFUSED_S,
-                        "reload_hint": ("排空结束后还有约 %.1fs 是端口释放→新进程 listen，"
-                                        "这段新连接直接拒连（TCP 层无 Retry-After）；"
-                                        "整轮换版按 4–5s 退避重试即可" % RELOAD_REFUSED_S)},
-                       503, headers={"Retry-After": str(_ra), "Connection": "close"})
+            # 2026-12-14（act-jsonline-duplicate-transport）：载荷收进 _drain_body()，
+            # 与 8814 JSON-lines 共用一份（原来两条入口对「排空」的说服力不一样）。
+            self._send(_drain_body(), 503,
+                       headers={"Retry-After": str(_drain_retry_after()), "Connection": "close"})
             return
         # 2026-12-11（A1 act-auth-per-branch-drift）：鉴权从「逐分支记得调」改成「入口判一次」。
         # 原来 _auth() 分散写在每个分支里，/perceive /vision /icons /locate2 /locate 五条直接 serial
@@ -5184,6 +5191,13 @@ def _jl_send(conn, obj):
     conn.sendall((json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8"))
 
 
+def _jl_401(conn, addr, kind=""):
+    """8814 的 401 回执只写一遍：日志一行 + 回一行。kind 只进日志（ping / 空）。"""
+    log("JSONLINE-AUTH-401%s 来自 %s" % ("(%s)" % kind if kind else "", str(addr)))
+    _jl_send(conn, {"ok": False, "ms": 0, "rc": 401, "result": None,
+                    "why": "无 token 或 token 不对（token 在 " + TOKEN_FILE + "）"})
+
+
 def _jl_run(owner, verb, args, window=""):
     """把一条 8814 请求提交进现有任务队列，阻塞等它终态，返回 dict（与 HTTP 的 /task/<id> result 同源）。"""
     t0 = time.time()
@@ -5234,23 +5248,21 @@ def _jsonline_handle(conn, addr):
                 continue
             if req.get("ping"):
                 if not _token_ok_str(req.get("token")):
-                    log("JSONLINE-AUTH-401(ping) 来自 %s" % str(addr))
-                    _jl_send(conn, {"ok": False, "ms": 0, "rc": 401, "result": None,
-                                    "why": "无 token 或 token 不对（token 在 " + TOKEN_FILE + "）"})
+                    _jl_401(conn, addr, "ping")
                     continue
                 _jl_send(conn, {"ok": True, "ms": 0, "rc": 0, "result": None,
                                 "pong": 1, "epoch": EPOCH["n"], "version": VERSION})
                 continue
             if not _token_ok_str(req.get("token")):
-                log("JSONLINE-AUTH-401 来自 %s" % str(addr))
-                _jl_send(conn, {"ok": False, "ms": 0, "rc": 401, "result": None,
-                                "why": "无 token 或 token 不对（token 在 " + TOKEN_FILE + "）"})
+                _jl_401(conn, addr)
                 continue
             # 2026-12-05 C2：排空窗口内 8814 与 HTTP 同口径——token 已过、执行之前一律 503。
             # ping 已在上面的分支放行（活探针语义），这里只挡真正会开始新工作的 verb/ops。
             if DRAINING:
                 log("JSONLINE-DRAINING-503 来自 %s verb=%s" % (str(addr), req.get("verb") or "ops"))
-                _jl_send(conn, {"ok": False, "ms": 0, "rc": 503, "result": None, "why": "draining"})
+                # 2026-12-14：与 HTTP 那条同一份载荷（含 retry_after/drain_left_s/reload_hint），
+                # 不再只回一句 why=draining 让调用方自己猜等多久。
+                _jl_send(conn, dict(_drain_body(), ms=0, rc=503, result=None))
                 continue
             owner = str(req.get("owner") or "").strip() or ("jsonline-%s" % str(addr[1]))
             window = str(req.get("window") or "")

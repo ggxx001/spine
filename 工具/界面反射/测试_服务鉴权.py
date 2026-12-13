@@ -111,6 +111,10 @@ PRE_OK_FUNCS = {
     "os.path.abspath": "同上，只做字符串拼接",
     # —— 排空 / 限流：只读内存计数器 ——
     "_drain_retry_after": "按排空预算算重试秒数，只读常量与时钟（源码 2488 行有定义）",
+    # 2026-12-14（act-jsonline-duplicate-transport）：排空 503 的载荷收成一个函数，
+    # 它与 HTTP/8814 共用；体内只读 _DRAIN_S/_DRAIN_T0/_DRAIN_DONE/RELOAD_REFUSED_S 与时钟，
+    # 不取 path、不碰 TASKS/租约/窗口，也不转发任何业务——纯算数+拼字符串。
+    "_drain_body": "排空被挡时的回执载荷（HTTP 与 8814 共用一份），只读排空常量与时钟，不转发业务",
 }
 # 模块属性白名单：不在 PRE_OK_FUNCS 里、又是 `模块.属性` 形态的，必须逐条在这儿给出处，
 # 否则 `self._parse_body_strict` 这种「源码里根本没有的名字」也能一路绿灯（review-4 C3/m2）。
