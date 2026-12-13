@@ -109,7 +109,13 @@ FIELDS = ("verb", "zh", "params", "required", "danger",
 
 
 def _r(verb, zh, params, required, danger, human, pre, recv, note):
-    """建一条记录（字段顺序固定，别改成 dict(**kwargs) 的花样——测试按键比顺序）。"""
+    """建一条记录：**FIELDS 12 键一次给全**（债 sense-ability-row-two-phase-build，2026-12-14）。
+
+    原来只造前 9 键，`args`/`examples`/`receipt_keys` 靠模块末尾的
+    `for _row in _ROWS: _fill_signature(_row)` 补写 —— 于是「表长什么样」取决于
+    import 有没有跑到底，读文件前半段看到的形状是假的。现在占位的三个键显式写 None，
+    `_build_rows()` 负责派生并核对形状；顺序仍与 `FIELDS` 逐位一致（测试按键比顺序）。
+    """
     return {
         "verb": verb,
         "zh": zh,
@@ -120,6 +126,9 @@ def _r(verb, zh, params, required, danger, human, pre, recv, note):
         "preconditions": list(pre),
         "receipt_fields": list(recv),
         "note": note,
+        "args": None,
+        "examples": None,
+        "receipt_keys": None,
     }
 
 
@@ -136,7 +145,7 @@ _ROWS = [
        "`models.<名>` 是子对象里的布尔（不是顶层布尔），服务健康看 `service` 而不是 `up`。"
        "会顺带 ensure_fastread()：8826 上的快读服务没起时拉起 `快读.py`（后台常驻、只读、不落盘），"
        "再 12×0.25s 轮询 ping —— 进程级副作用，幂等，回执的 `fastread` 字段就是它的结果。"),
-    _r("see", "看屏", ["window", "kind", "full", "dry", "click", "tpl", "no-model"], [], "state", False,
+    _r("see", "看屏", ['window', 'kind', 'full', 'dry', 'click', 'tpl', 'no-model'], [], "state", False,
        ["--window 不给就前台窗", "默认只截图 + 判读，不点",
         "--click 先过 gate_before_motor('see_click') 再 run_motor('-Action','click')"],
        _BASE_RECV + ["window", "hwnd", "kind", "state", "box", "score",
@@ -150,9 +159,7 @@ _ROWS = [
        "回执超 1500B 被统一出口折叠时还会补 `full_hint`/`evidence_path`——那是折叠产物、不是本动词自有键，"
        "看全量加 `--full`（review-3 m8 口径）。"),
     _r("find", "找控件",
-       ["name", "window", "hwnd", "by", "type", "cls", "nth", "dry", "no-write", "fuzzy",
-        "uia-timeout", "text-timeout", "careful", "fast", "tpl", "min-score", "no-snap",
-        "full", "pick", "deadline-ms", "timeout-find"],
+       ['name', 'text', 'window', 'hwnd', 'by', 'type', 'cls', 'nth', 'dry', 'no-write', 'fuzzy', 'uia-timeout', 'text-timeout', 'careful', 'fast', 'tpl', 'min-score', 'no-snap', 'full', 'pick', 'deadline-ms', 'timeout-find'],
        ["name|cls|tpl"], "state", False,
        ["name|cls|tpl 至少给一个（any-of：`|` 拆开后至少命中一段）", "网页壳先走 CDP", "总预算默认 4s",
         "参数白名单在 find 里，写错拼写直接 rc=2（别写成下划线）",
@@ -164,15 +171,13 @@ _ROWS = [
        "纯读形态：给 `--dry`（不点不回填）或 `--no-write`（只找、不写元素库）任一个即可，"
        "两者都不写任何文件（审计 trace 除外）。"),
     _r("act", "按名字操作",
-       ["name", "window", "dry", "by", "try", "no-try", "lite", "settle", "expect", "force"],
+       ['name', 'window', 'dry', 'by', 'try', 'no-try', 'lite', 'settle', 'expect', 'force', 'cls', 'x', 'y', 'text'],
        ["name"], "state", False,
        ["先过 gate_before_motor('act')", "找不到唯一目标时试错点候选（--try 默认 3）"],
        _BASE_RECV + ["guessed", "clicked", "ok_means", "target", "effect", "rc"],
        "回执里 ok 的含义是「点在东西上了」，不是「点对了」；按 state 记。"),
     _r("click", "左键点击",
-       ["x", "y", "window", "dry", "rel", "name", "selector", "by", "nth", "fuzzy",
-        "force", "guard-same", "allow-covering", "expect", "lite", "settle",
-        "handle", "refind", "elem-state", "no-snap", "full", "owner", "interface"],
+       ['x', 'y', 'window', 'dry', 'rel', 'name', 'selector', 'by', 'nth', 'fuzzy', 'force', 'guard-same', 'allow-covering', 'expect', 'lite', 'settle', 'handle', 'refind', 'elem-state', 'no-snap', 'full', 'owner', 'interface', 'allow-repeat', 'expect-build', 'expect-instance', 'expect-no-effect', 'expect-nonce', 'no-change-frames', 'repeat-cap', 'repeat-window'],
        [], "state", True,
        ["坐标是屏幕物理像素；坐标不在窗口上直接拒", "她空闲 <4s 不抢前台",
         "落点归属/控件类型/桌面/弹窗覆盖都要过", "OCR 低分或同名多处 → low_confidence 拒点（--force 才过）"],
@@ -183,33 +188,32 @@ _ROWS = [
        "（_main_impl 的 \"reason\": \"low_confidence\" / \"reason\": \"element_moved\"）"
        "——那是在等人看一眼，不是在提权。"),
     _r("rclick", "右键点击",
-       ["x", "y", "window", "dry", "rel", "allow-covering", "handle", "lite", "settle", "force", "owner"],
+       ['x', 'y', 'window', 'dry', 'rel', 'allow-covering', 'handle', 'owner', 'allow-repeat', 'repeat-window', 'repeat-cap'],
        ["window", "x", "y"], "state", False,
        ["必须 --window（2026-11-23.5 起）", "坐标在屏幕内", "归属/让位闸同 click"],
        _BASE_RECV + ["dry", "at", "effect", "control_at", "window_title"],
        "右键会弹上下文菜单——菜单本身可 Esc 关掉，按 state 记。"),
     _r("dbl", "双击",
-       ["x", "y", "window", "dry", "rel", "allow-covering", "handle", "lite", "settle", "force", "owner"],
+       ['x', 'y', 'window', 'dry', 'rel', 'allow-covering', 'handle', 'owner', 'wait-effect-ms', 'allow-repeat', 'repeat-window', 'repeat-cap'],
        ["window", "x", "y"], "state", False,
        ["必须 --window", "双击可能触发默认动作（打开/提交），落点先过归属校验"],
        _BASE_RECV + ["dry", "at", "effect", "control_at"],
        "双击在很多界面里=「打开/确认」，但仍可由人回退，按 state 记。"),
     _r("hover", "悬停",
-       ["x", "y", "window", "dry", "rel", "allow-covering", "handle"],
+       ['x', 'y', 'window', 'dry', 'rel', 'allow-covering', 'handle'],
        ["x", "y"], "state", False,
        ["坐标在屏幕内", "给 --window 才走 guard_common"],
        _BASE_RECV + ["dry", "at", "would_hover", "control_at"],
        "只移鼠标：会改悬停/提示状态，但不会按下任何键。"),
     _r("drag", "拖拽",
-       ["from", "to", "x", "y", "x2", "y2", "window", "dry", "rel", "allow-covering", "handle"],
+       ['from', 'to', 'x', 'y', 'x2', 'y2', 'window', 'dry', 'rel', 'allow-covering', 'handle', 'allow-repeat', 'repeat-window', 'repeat-cap'],
        ["window"], "state", False,
        ["必须 --window", "--from/--to 或 --x/--y/--x2/--y2 两套写法二选一", "起终点都在屏幕内"],
        _BASE_RECV + ["dry", "from", "to", "effect", "duration_ms"],
        "拖拽落点可能触发排序/移动文件——但一般可再拖回来，按 state 记；"
        "真拖进回收站这类后果由落点决定，不由动词决定。"),
     _r("type", "打字",
-       ["text", "window", "by", "selector", "dry", "handle", "replace", "allow-now",
-        "careful", "full", "owner"],
+       ['text', 'window', 'by', 'selector', 'dry', 'handle', 'replace', 'allow-now', 'careful', 'full', 'owner', 'allow-covering', 'expect', 'expect-build', 'expect-instance'],
        ["text"], "state", False,
        ["前台必须是目标窗（否则 foreground_not_target）", "--by web 需 --window（走 CDP）",
         "焦点不是可输入控件 → focus_not_editable 拒打", "默认「接着写」，--replace 才整段替换"],
@@ -217,20 +221,20 @@ _ROWS = [
                      "dry", "method", "next"],
        "打字可撤销（Ctrl+Z / 退格），按 state 记；它自己的回读会告诉你有没有真进去。"),
     _r("key", "按键",
-       ["keys", "key", "name", "window", "by", "dry", "handle", "fg", "ensure-edit"],
+       ['keys', 'key', 'name', 'window', 'by', 'dry', 'handle', 'fg', 'ensure-edit'],
        ["keys"], "state", False,
        ["前台必须是目标窗", "--by web 需 --window", "焦点不可输入时拒打"],
        _BASE_RECV + ["sent", "focus_editable", "focus_before", "focus_after",
                      "dry", "method", "via", "next_cmd"],
        "键能触发提交（ENTER），但那是「按键」的后果、不是「提权」；按 state 记。"),
     _r("scroll", "滚动",
-       ["dir", "window", "amount", "x", "y", "rel", "allow-covering", "dry"],
+       ['dir', 'window', 'amount', 'x', 'y', 'rel', 'allow-covering', 'dry', 'allow-repeat', 'repeat-window', 'repeat-cap'],
        ["dir", "window"], "state", False,
        ["--dir 必填（up/down/left/right）", "必须 --window 或 '@fg'",
         "不给坐标滚客户区中心（point_from=client_center），算不出 rc=2"],
        _BASE_RECV + ["dry", "at", "dir", "amount", "point_from", "effect"],
        "滚了能滚回来，按 state 记。"),
-    _r("settext", "直接设值", ["window", "name", "text"], ["window", "name"], "irreversible", False,
+    _r("settext", "直接设值", ['window', 'name', 'text'], ["window", "name"], "irreversible", False,
        ["--window 与 --name 都必需（缺一个 rc=2）", "走 UIA ValuePattern 直接写值，不点不抢焦点"],
        ["wrote", "readback", "window"],
        "危险上限=irreversible：ValuePattern 是**整段覆盖**输入框现值"
@@ -239,42 +243,42 @@ _ROWS = [
        "回执是 设值.py 原样直通（脊髓统.py:7680 run_py 不包壳）："
        "ok/wrote/readback/window，读回不等于写入值时多一个 why；"
        "没有 set / readback_ok / value 这三个键（review-2 C2 同类的幻键，已删）。"),
-    _r("text", "按文字找", ["text", "window", "click", "dry", "full"], ["text"], "state", False,
+    _r("text", "按文字找", ['text', 'window', 'click', 'dry', 'full'], ["text"], "state", False,
        ["OCR 认字（Windows 自带）", "--click 才动手，且先过 gate_before_motor('text_click')"],
        _BASE_RECV + ["candidates", "count", "clicked", "state", "why"],
        "危险上限=state：默认只回候选（不点），带 --click 会真的点（_main_impl 的 \"text_click\" 分支）；"
        "--click 时目标提权则 rc=2 且 state=refused。不带 --click 时等价 read。"),
-    _r("verify", "验证文本", ["window", "text", "exact", "by"], ["text"], "state", False,
+    _r("verify", "验证文本", ['window', 'text', 'exact', 'by'], ["text"], "state", False,
        ["只读控件/UIA/OCR 文本", "不给 --window 用前台窗",
         "CDP 分支会登记调试端口（覆盖写 调试端口.json）"],
        _BASE_RECV + ["found", "engine", "expect", "len", "where", "preview", "focus", "engines"],
        "危险上限=state（fix-4 自审发现，review-4 漏记）：不点、不打字，但默认 `--by auto` 在 UIA 读不到字时"
        "会走 目标.web_text → web_page_for_window，绑定成功即 `_register_debug_port` 覆盖写 `调试端口.json`，"
        "端口超时/拒绝还会写 last_fail（目标.py:1107-1129）。只给 `--by uia` 时不碰 CDP、不写盘，等价 read。"),
-    _r("wait", "等待", ["stable", "seconds", "window"], [], "state", False,
+    _r("wait", "等待", ['stable', 'seconds', 'window'], [], "state", False,
        ["--stable 等画面稳定（阈值内），否则纯 sleep",
         "--stable 每轮截图落盘（训练\\ui-detect\\shots\\<日期>\\*-cap.png）"],
        _BASE_RECV + ["waited_ms", "hint", "stable", "seconds"],
        "危险上限=state（review-4 C1）：不带 --stable 是纯 sleep、等价 read；带 --stable 时走 "
        "手眼.py wait_stable()，每轮 capture() 存一张全屏 PNG 到 `训练\\ui-detect\\shots\\<日期>\\`"
        "（4 张起、最多 23 张），属落盘而非纯等待。"),
-    _r("observe", "观察事件", ["seconds", "window"], [], "state", False,
+    _r("observe", "观察事件", ['seconds', 'window'], [], "state", False,
        ["看窗口/画面变化事件", "默认 5s", "每帧写 SHOTS\\_last_frame.png，每个事件另存 -ev.png"],
        _BASE_RECV + ["events", "count", "sheet", "seconds"],
        "不改被观察对象，但**会落盘**：手眼.py 的 watch-events 每帧写 _last_frame.png、每个事件写 -ev.png，"
        "回执里 sheet/events[].frame 就是这些路径——按最重后果记 state，不按「只是在看」记 read。"),
-    _r("elements", "列控件", ["window", "hwnd", "timeout-ms", "depth"], ["window|hwnd"], "read", False,
+    _r("elements", "列控件", ['window', 'hwnd', 'timeout-ms', 'depth'], ["window|hwnd"], "read", False,
        ["必须 --window", "超时退 Win32 子窗（degraded）"],
        _BASE_RECV + ["rows", "count", "degraded", "hwnd", "name"],
        "列一棵控件树；只读。"),
-    _r("icons", "图标聚类", ["tag", "want", "window"], [], "state", False,
+    _r("icons", "图标聚类", ['tag', 'want', 'window'], [], "state", False,
        ["跑 探针.py 截屏找图标", "--tag 默认 _icons，--want 默认 20",
         "会往 训练\\ui-detect\\elements\\<tag> 落盘：整屏 _screen.png + 每候选一张裁剪图 + manifest.json"],
        _BASE_RECV + ["tag", "count", "dir", "ms", "scores", "items", "coord", "rows", "rows_note"],
        "危险上限=state：默认就会落盘（探针.py 存 `_screen.png`、每个候选 `<NN>_<score>.png`、"
        "`manifest.json`，回执 dir 给目录、items[].file 给文件名）——「只是在看」但文件留下了，"
        "所以按 state 记，不按 read。回执没有 `want`（那个只是入参）：候选在 `items`，行聚类在 `rows`。"),
-    _r("learn", "学习元素", ["tag", "index", "name", "dry"], [], "state", False,
+    _r("learn", "学习元素", ['tag', 'index', 'name', 'dry'], [], "state", False,
        ["会沿弧点击/观察来记元素", "STOP 文件存在时拒绝"],
        _BASE_RECV + ["tag", "index", "learned", "steps"],
        "学习过程要动手（点/看），按 state 记；不删除任何东西。"),
@@ -283,43 +287,43 @@ _ROWS = [
        _BASE_RECV + ["count", "dialogs", "offscreen", "offscreen_count"],
        "列弹窗（含看不见的）；只读，只列不关。"),
     _r("plan", "计划",
-       ["name", "file", "step", "dry", "keep-going", "trace-parent"], [], "irreversible", False,
+       ['name', 'file', 'step', 'dry', 'keep-going', 'trace-parent'], [], "irreversible", False,
        ["run/step 会把 steps 里的动词原样重放", "每步仍各过自己的 STOP/闸门", "STOP 文件存在时拒绝"],
        _BASE_RECV + ["count", "plans", "name", "steps", "ran", "dry", "results", "saved"],
        "危险上限=irreversible：它能重放任意动词（plan_cmd 的 sub in (\"run\",\"step\") 分支），"
        "所以能力上限等于「最坏的那一步」；list/show 是只读的，但分级取上限。"),
-    _r("ops", "运维步骤", ["ops", "ops-file"], ["ops|ops-file"], "irreversible", False,
+    _r("ops", "运维步骤", ['ops', 'ops-file'], ["ops|ops-file"], "irreversible", False,
        ["--ops 给步骤 JSON（--ops-file 读文件，文件优先；any-of，至少给一个）", "每步走自己的 STOP/归属/让位闸", "不能在 ops 里套 ops"],
        _BASE_RECV + ["steps", "ok_n", "remaining", "stopped_by", "results"],
        "危险上限=irreversible：一次进程跑一串动作（ops_cmd），串里可以有提交/删除类动词。"
        "位置参数：无——步骤 JSON 只走 --ops/--ops-file。"),
-    _r("sheet", "候选小表", ["window"], [], "state", False,
+    _r("sheet", "候选小表", ['window'], [], "state", False,
        ["本地筛完只送小图，省 token", "会写一张小表图到磁盘（回执 saved 给路径）"],
        _BASE_RECV + ["saved", "count", "rows"],
        "危险上限=state：它没有「不落盘」的形态——唯一参数 --window 只做窗口过滤，脊髓统.py:7716-7720 原样 run_py(\"筛图.py\",\"--window\",…)，"
        "筛图.py:81 `sheet.save(OUT)` 无条件执行，所以连默认模式也不能记成 read（review-1 C1；review-5 m2 同类，fix-5 改正）。"),
-    _r("macro", "宏", ["name", "id", "from", "title", "dry", "allow-write"],
+    _r("macro", "宏", ['name', 'id', 'from', 'title', 'dry', 'allow-write', 'business', 'force', 'list', 'risk', 'set', 'text'],
        ["name"], "irreversible", False,
        ["macro learn 录制；否则按 --name/--id 回放", "--allow-write 才允许写动作"],
        _BASE_RECV + ["name", "ran", "dry", "steps", "learned"],
        "危险上限=irreversible：回放录下来的动作，录的时候点过什么就再点一次。"),
-    _r("arc", "弧", ["name", "dry"], ["name"], "irreversible", False,
+    _r("arc", "弧", ['name', 'dry'], ["name"], "irreversible", False,
        ["--name 必需", "STOP 文件存在时拒绝"],
        _BASE_RECV + ["name", "dry", "steps", "arc_no_receipt"],
        "危险上限=irreversible：跑一条录制好的动作弧（一串点击/输入），后果随内容而定。"),
-    _r("go", "导航", ["page", "learn"], ["page"], "state", False,
+    _r("go", "导航", ['page', 'learn'], ["page"], "state", False,
        ["--page 必需（转 导航.py）", "网页导航走 CDP"],
        _BASE_RECV + ["page", "url", "title", "learned"],
        "网页内跳页：能后退回来，按 state 记。"),
     _r("msg", "窗口消息",
-       ["window", "hwnd", "act", "keys", "text", "dry"], ["act"], "irreversible", False,
+       ['window', 'hwnd', 'act', 'keys', 'text', 'dry', 'list'], ["act"], "irreversible", False,
        ["只对白名单 exe（现 xiadan.exe；SPINE_MSG_ALLOW 临时放行）",
         "提权目标过 elevation_gate 直接拒", "每次（含拒绝）都写 动作账本.jsonl"],
        _BASE_RECV + ["hwnd", "exe", "posted", "sent", "readback", "readback_ok",
                      "would_post", "note"],
        "危险上限=irreversible：msg_cmd 的 PostMessageW 发 0x0100/0x0101（WM_KEYDOWN/UP）"
        "可以投 ENTER 完成提交，act=text 用 WM_SETTEXT 直接换控件内容；消息投出去没有撤销通道。"),
-    _r("ledger", "动作账本", ["note", "kind", "extra"], ["note"], "state", False,
+    _r("ledger", "动作账本", ['note', 'kind', 'extra'], ["note"], "state", False,
        ["--note 必填", "--kind 默认 bypass", "只往 动作账本.jsonl 追加一行"],
        _BASE_RECV + ["kind", "ledger"],
        "绕闸发过 SendInput 要在这里留一行；只追加，不动界面。"),
@@ -328,8 +332,7 @@ _ROWS = [
        _BASE_RECV + ["gate", "why", "idle_ms", "motor"],
        "run_motor -Action probe：回闸门/idle，一格鼠标都不动。"),
     _r("selfcheck", "自检",
-       ["window", "name", "full", "text", "neg-selftest",
-        "timeout-click", "timeout-find", "timeout-see"], [], "state", False,
+       ['window', 'name', 'full', 'text', 'neg-selftest', 'timeout-click', 'timeout-find', 'timeout-see'], [], "state", False,
        ["会真的点/打字来验自己（可 --dry 的部分先干跑）", "STOP 文件存在时拒绝"],
        _BASE_RECV + ["verdict", "steps", "ok_n", "failed_steps", "contract",
                      "negative", "over_budget", "timed_out"],
@@ -354,35 +357,34 @@ _ROWS = [
                      "trace.recent5m", "target.rect"],
        "这台机器的健康面板；只读。失败率/5 分钟计数在子对象里（`trace.per_min` / "
        "`trace.recent5m` / `trace.fails`），不是顶层键。"),
-    _r("models", "模型", ["set"], [], "state", False,
+    _r("models", "模型", ['set'], [], "state", False,
        ["读多模态模型的启用旗标", "--set 改的是配置文件"],
        _BASE_RECV + ["flags", "models.<名>.enabled", "models.<名>.path", "models.<名>.mtime"],
        "列模型与开关；危险上限=state：不给 --set 只读，带 --set 会写配置文件（enabled/path/mtime "
        "都嵌在 `models.<名>` 里，不是顶层键）。"),
-    _r("region", "区域取色", ["x", "y", "w", "h", "diff", "min", "tol", "save"], [], "state", False,
+    _r("region", "区域取色", ['x', 'y', 'w', 'h', 'diff', 'min', 'tol', 'save'], [], "state", False,
        ["只截一块像素算均值/比例", "--save 会落盘"],
        _BASE_RECV + ["box", "mean", "ratio", "min", "tol", "saved"],
        "危险上限=state：默认只量均值/差异不落盘（等价 read），带 --save 会存图（回执 saved 给路径）。"),
-    _r("preflight", "预检", ["window"], [], "read", False,
+    _r("preflight", "预检", ['window'], [], "read", False,
        ["检查窗口/服务/闸门是否就绪"],
        _BASE_RECV + ["ready", "checks", "blocking", "warnings", "target", "at"],
        "动手前先问「现在能不能动」；只读。回执没有 rect（那条是 find/click 的键）。"),
-    _r("focus", "置前", ["window", "name"], [], "state", False,
+    _r("focus", "置前", ['window', 'name'], [], "state", False,
        ["她空闲 <4s 且非我注入时拒（idle_ge_4s）", "置前后读前台标题要对上"],
        _BASE_RECV + ["want", "fg", "msg", "hint", "next"],
        "把窗口拉到前台——改的是桌面焦点状态，可再切回去，按 state 记。"),
-    _r("record", "录动作", ["action", "from"], ["action"], "irreversible", False,
+    _r("record", "录动作", ['action', 'from'], ["action"], "irreversible", False,
        ["--action start|stop|status|clear", "start 建空文件，stop/status 统计 verbs/n"],
        _BASE_RECV + ["action", "file", "n", "verbs"],
        "危险上限=irreversible：record clear 会把录制文件删掉（删文件那一类），删了 recording 回不来。"),
-    _r("menu", "菜单", ["window", "path", "dry", "gap", "accel", "no-verify"], [], "irreversible", False,
+    _r("menu", "菜单", ['window', 'path', 'dry', 'gap', 'accel', 'no-verify', 'expect-build', 'expect-instance'], [], "irreversible", False,
        ["默认走 UIA 菜单树，--path 形如 '文件/退出'", "--dry 只演练", "STOP 文件存在时拒绝"],
        _BASE_RECV + ["window", "path", "dry", "clicked", "verified", "items", "accel"],
        "危险上限=irreversible：菜单项可以是「不保存退出」——点下去应用就关了"
        "（_main_impl 里 cmd_menu 的调用点，--path 形如 '文件/退出'）。"),
     _r("task", "任务",
-       ["task", "name", "owner", "parent", "max-steps", "max-seconds", "full",
-        "n", "note", "undo", "all"],
+       ['task', 'name', 'owner', 'parent', 'max-steps', 'max-seconds', 'full', 'n', 'note', 'undo', 'all', 'hud', 'root', 'task-id'],
        [], "irreversible", True,
        ["危险步（发布/提交/支付/下单/登录/删除或 danger:true）写 gate=human_required 并转 paused",
         "signal 支持 pause|kill|degrade",
@@ -398,13 +400,13 @@ _ROWS = [
        "否则照旧查 `GET /job/<id>`。回执多出的键：`task_state` `next_step` `next_step_id` "
        "`receipt_ref` `bad_lines` `warning`（`--full` 才给 `plan_snapshot`/`step_rows`/`receipt_lines`）。"
        "`steps.jsonl.bad` 是坏行隔离区、`closed.json` 是 close 标记，都不是三件套本体。"),
-    _r("ps", "看任务", ["all", "full", "receipt"], [], "read", False,
+    _r("ps", "看任务", ['all', 'full', 'receipt'], [], "read", False,
        ["读 任务.py 的进程表"],
        _BASE_RECV + ["rows"],
        "看现在有哪些任务在跑（含租约/回执）；只读。"
        "回执还有 error / source 键，但只在 任务.py 那层失败或标注来源时出现（条件键，不列进必现集合；"
        "实测 `ps --receipt --full` 里没有 source——review-3 m8 口径）。"),
-    _r("sense", "感官", ["since", "kinds", "limit", "cursor", "full"], [], "read", False,
+    _r("sense", "感官", ['since', 'kinds', 'limit', 'cursor', 'full'], [], "read", False,
        ["回放增量事件环（ring 5000 行）", "--since 是 seq 不是时间"],
        _BASE_RECV + ["events", "cursor", "count", "since", "has_more",
                      "truncated", "state", "source"],
@@ -412,14 +414,13 @@ _ROWS = [
        "游标是 cursor/since（`seq` 从来不是回执键——旧版这里是幻键，已删）；"
        "回放窗口被环挤掉时 evicted/oldest 会告诉你丢了多少。"),
     _r("mem", "任务工作记忆",
-       ["task", "key", "keys", "kind", "value", "src", "stats", "write",
-        "since", "limit", "cursor", "full"],
+       ['task', 'key', 'keys', 'kind', 'value', 'src', 'stats', 'write', 'since', 'limit', 'cursor', 'full'],
        [], "state", False,
        ["不给 --write 就只读（--stats 汇总）", "只追加，不改旧行"],
        _BASE_RECV + ["task", "key", "kind", "value", "src", "rows", "error"],
        "任务工作记忆：默认只读，--write 追加一条（可手工删文件，按 state 记）。"),
     _r("lease", "租约",
-       ["op", "window", "owner", "task", "ttl", "lease-id", "force", "takeover"],
+       ['op', 'window', 'owner', 'task', 'ttl', 'lease-id', 'force', 'takeover'],
        [], "state", False,
        [
        "不给 --op 就 list",
@@ -438,7 +439,7 @@ _ROWS = [
        "回执键未实测：本行按回执实际形状给顶层键（节点 1a12a1ca 补登记；"
        "参数以 脊髓统._VERB_ARGS 为准）。"),
     _r("menupath", "按菜单路径点",
-       ["path", "gap", "accel", "no-verify", "expect-build", "expect-instance", "window"],
+       ['path', 'gap', 'accel', 'no-verify', 'expect-build', 'expect-instance', 'window'],
        [], "state", False,
        [
        "--path 用 / 分段",
@@ -448,7 +449,7 @@ _ROWS = [
        "回执键未实测：本行按回执实际形状给顶层键（节点 1a12a1ca 补登记；"
        "参数以 脊髓统._VERB_ARGS 为准）。"),
     _r("os", "系统操作",
-       ["op", "table"],
+       ['op', 'table', 'danger'],
        [], "state", False,
        [
        "--op status 只读；其余 op 真动系统",
@@ -458,7 +459,7 @@ _ROWS = [
        "回执键未实测：本行按回执实际形状给顶层键（节点 1a12a1ca 补登记；"
        "参数以 脊髓统._VERB_ARGS 为准）。"),
     _r("pixel", "取像素",
-       ["hwnd", "image-a", "image-b", "rect"],
+       ['hwnd', 'image-a', 'image-b', 'rect'],
        [], "read", False,
        [
        "--rect x,y,w,h；只读屏幕",
@@ -467,7 +468,7 @@ _ROWS = [
        "回执键未实测：本行按回执实际形状给顶层键（节点 1a12a1ca 补登记；"
        "参数以 脊髓统._VERB_ARGS 为准）。"),
     _r("pixeldiff", "像素差",
-       ["hwnd", "image-a", "image-b", "rect"],
+       ['hwnd', 'image-a', 'image-b', 'rect'],
        [], "read", False,
        [
        "--rect x,y,w,h；与上一帧比，只读",
@@ -476,7 +477,7 @@ _ROWS = [
        "回执键未实测：本行按回执实际形状给顶层键（节点 1a12a1ca 补登记；"
        "参数以 脊髓统._VERB_ARGS 为准）。"),
     _r("verbs", "动词清单",
-       ["write"],
+       ['write'],
        [], "read", False,
        [
        "读 能力表/参数表，不动键鼠",
@@ -575,75 +576,105 @@ _RECEIPT_KEYS_EXTRA = {}
 _UNMEASURED_NOTE = "回执键未实测（按 receipt_fields 顶层键推，未逐动词采键）"
 
 # 参数以参数闸的唯一来源 脊髓统._VERB_ARGS 为准；这里只登记与表内不一致的动词（现在没有）。
-_PARAM_OVERRIDE = {
-    'act': ['name', 'window', 'dry', 'by', 'try', 'no-try', 'lite', 'settle', 'expect', 'force', 'cls', 'x', 'y', 'text'],
-    'arc': ['name', 'dry'],
-    'click': ['x', 'y', 'window', 'dry', 'rel', 'name', 'selector', 'by', 'nth', 'fuzzy', 'force', 'guard-same', 'allow-covering', 'expect', 'lite', 'settle', 'handle', 'refind', 'elem-state', 'no-snap', 'full', 'owner', 'interface', 'allow-repeat', 'expect-build', 'expect-instance', 'expect-no-effect', 'expect-nonce', 'no-change-frames', 'repeat-cap', 'repeat-window'],
-    'dbl': ['x', 'y', 'window', 'dry', 'rel', 'allow-covering', 'handle', 'owner', 'wait-effect-ms'],
-    'drag': ['from', 'to', 'x', 'y', 'x2', 'y2', 'window', 'dry', 'rel', 'allow-covering', 'handle'],
-    'elements': ['window', 'hwnd', 'timeout-ms', 'depth'],
-    'find': ['name', 'text', 'window', 'by', 'type', 'cls', 'nth', 'dry', 'no-write', 'fuzzy', 'uia-timeout', 'text-timeout', 'careful', 'fast', 'tpl', 'min-score', 'no-snap', 'full', 'pick', 'deadline-ms', 'timeout-find'],
-    'focus': ['window', 'name'],
-    'gate': [],
-    'go': ['page', 'learn'],
-    'hover': ['x', 'y', 'window', 'dry', 'rel', 'allow-covering', 'handle'],
-    'icons': ['tag', 'want', 'window'],
-    'key': ['keys', 'key', 'name', 'window', 'by', 'dry', 'handle', 'fg', 'ensure-edit'],
-    'learn': ['tag', 'index', 'name', 'dry'],
-    'lease': ['op', 'window', 'owner', 'task', 'ttl', 'lease-id', 'force', 'takeover'],
-    'ledger': ['note', 'kind', 'extra'],
-    'lessons': [],
-    'list-windows': [],
-    'macro': ['name', 'id', 'from', 'title', 'dry', 'allow-write', 'business', 'force', 'list', 'risk', 'set', 'text'],
-    'mem': ['task', 'key', 'keys', 'kind', 'value', 'src', 'stats', 'write', 'since', 'limit', 'cursor', 'full'],
-    'menu': ['window', 'path', 'dry', 'gap', 'accel', 'no-verify', 'expect-build', 'expect-instance'],
-    'menupath': ['path', 'gap', 'accel', 'no-verify', 'expect-build', 'expect-instance', 'window'],
-    'models': ['set'],
-    'msg': ['window', 'hwnd', 'act', 'keys', 'text', 'dry', 'list'],
-    'observe': ['seconds', 'window'],
-    'ops': ['ops', 'ops-file'],
-    'os': ['op', 'table'],
-    'pixel': ['hwnd', 'image-a', 'image-b', 'rect'],
-    'pixeldiff': ['hwnd', 'image-a', 'image-b', 'rect'],
-    'plan': ['name', 'file', 'step', 'dry', 'keep-going', 'trace-parent'],
-    'popups': [],
-    'preflight': ['window'],
-    'ps': ['all', 'full', 'receipt'],
-    'rclick': ['x', 'y', 'window', 'dry', 'rel', 'allow-covering', 'handle', 'owner'],
-    'record': ['action', 'from'],
-    'region': ['x', 'y', 'w', 'h', 'diff', 'min', 'tol', 'save'],
-    'scroll': ['dir', 'window', 'amount', 'x', 'y', 'rel', 'allow-covering', 'dry'],
-    'see': ['window', 'kind', 'full', 'dry', 'click', 'tpl', 'no-model'],
-    'selfcheck': ['window', 'name', 'full', 'text', 'neg-selftest', 'timeout-click', 'timeout-find', 'timeout-see'],
-    'sense': ['since', 'kinds', 'limit', 'cursor', 'full'],
-    'settext': ['window', 'name', 'text'],
-    'sheet': ['window'],
-    'status': [],
-    'task': ['task', 'name', 'owner', 'parent', 'max-steps', 'max-seconds', 'full', 'n', 'note', 'undo', 'all', 'hud', 'root', 'task-id'],
-    'text': ['text', 'window', 'click', 'dry', 'full'],
-    'type': ['text', 'window', 'by', 'selector', 'dry', 'handle', 'replace', 'allow-now', 'careful', 'full', 'owner', 'allow-covering', 'expect', 'expect-build', 'expect-instance'],
-    'verbs': ['write'],
-    'verify': ['window', 'text', 'exact', 'by'],
-    'vitals': [],
-    'wait': ['stable', 'seconds', 'window'],
-    'window': [],
-    'windows': [],
-}
-_ARG_TYPE_NUMERIC = frozenset(("amount", "cursor", "deadline-ms", "depth", "from-to", "gap", "h", "index", "limit", "max", "ms", "n", "port", "seconds", "since", "timeout-ms", "top", "w", "wait-effect-ms", "want", "x", "x2", "y", "y2"))
+import copy
+import os as _os
+
+_ARG_TYPES = None
+_ARG_TYPE_CONFLICTS = {}
+_ARG_TYPE_SRC = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "脊髓统.py")
+
+
+def _arg_table():
+    """参数的真实类型/默认值，懒算一次并缓存（AST 读 脊髓统.py 的 arg()/has()）。"""
+    global _ARG_TYPES, _ARG_TYPE_CONFLICTS
+    if _ARG_TYPES is None:
+        try:
+            import 参数类型 as _PT
+            _ARG_TYPES, _ARG_TYPE_CONFLICTS = _PT.table(_ARG_TYPE_SRC)
+        except Exception:
+            _ARG_TYPES, _ARG_TYPE_CONFLICTS = {}, {}
+    return _ARG_TYPES
 
 
 def _arg_type(name):
-    return "int" if name in _ARG_TYPE_NUMERIC else "string"
+    """真实类型：int（含 float）/bool/string；源码里没声明的参数退回 string。"""
+    rec = _arg_table().get(name)
+    if not rec:
+        return "string"
+    t = rec.get("type")
+    if t == "bool":
+        return "bool"
+    if t in ("int", "float"):
+        return "int"
+    return "string"
 
 
 def _arg_default(name):
-    return 0 if name in _ARG_TYPE_NUMERIC else ""
+    """真实默认值；`null` 型（源码给 None）仍回空串，避免 args[].default 出现 null。"""
+    rec = _arg_table().get(name)
+    if not rec:
+        return ""
+    if rec.get("type") == "null":
+        return ""
+    return rec.get("default")
+
+
+def arg_type_conflicts():
+    """同名参数在不同动词给了不同默认的那些（给自检用）。"""
+    _arg_table()
+    return dict(_ARG_TYPE_CONFLICTS)
+
+
+def unresolved_args(names):
+    """names 里源码既没 arg() 也没 has() 声明的那些——上层用它报出来，而不是猜。"""
+    t = _arg_table()
+    return sorted(n for n in names if n not in t)
+
+
+_PARAM_DRIFT = {}
+
+_VERB_ARGS_SRC = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "脊髓统.py")
+_VERB_ARGS_CACHE = None
+
+
+def _verb_args_table():
+    """每个动词的**执行器真值**参数表——AST 读 脊髓统._VERB_ARGS，不 import。
+
+    2026-12-14 债 ability-param-override-ghost：参数曾在这里写两份（`_r(...)` 一份、
+    `_PARAM_OVERRIDE` 再整体覆盖一份），`_r` 那份与真值打架 10 条、`_PARAM_OVERRIDE`
+    与 `_VERB_ARGS` 也不是零差异（6 条）。现在唯一真源是执行器的 `_VERB_ARGS`；
+    `_r` 里的 params 只是可读的声明副本，与真值不同就记进 `_PARAM_DRIFT`，由测试报出来。
+    """
+    global _VERB_ARGS_CACHE
+    if _VERB_ARGS_CACHE is None:
+        import ast
+        import io
+        _src = io.open(_VERB_ARGS_SRC, encoding="utf-8").read()
+        _v = {}
+        for _n in ast.parse(_src).body:
+            if isinstance(_n, ast.Assign) and any(
+                    getattr(_t, "id", "") == "_VERB_ARGS" for _t in _n.targets):
+                try:
+                    _v = ast.literal_eval(_n.value)
+                except Exception:
+                    _v = {}
+                break
+        _VERB_ARGS_CACHE = {k: list(v) for k, v in (_v or {}).items()}
+    return _VERB_ARGS_CACHE
+
+
+def param_drift():
+    """`_r(...)` 声明与执行器真值不一致的动词：{verb: (声明, 真值)}。"""
+    return dict(_PARAM_DRIFT)
 
 
 def _fill_signature(row):
     """按 params 派生 args，按 receipt_fields 派生 receipt_keys，示例取 _EXAMPLES 的真值。"""
-    if row["verb"] in _PARAM_OVERRIDE:
-        row["params"] = list(_PARAM_OVERRIDE[row["verb"]])
+    _truth = _verb_args_table().get(row["verb"])
+    if _truth is not None:
+        if list(row["params"]) != list(_truth):
+            _PARAM_DRIFT[row["verb"]] = (list(row["params"]), list(_truth))
+        row["params"] = list(_truth)
     params = list(row.get("params") or [])
     req = set()
     for g in (row.get("required") or []):
@@ -664,8 +695,23 @@ def _fill_signature(row):
     return row
 
 
-for _row in _ROWS:
-    _fill_signature(_row)
+def _build_rows(rows):
+    """把 `_r(...)` 造的行补齐成 FIELDS 的完整形状，并**当场核对**（唯一的构造出口）。
+
+    形状不对就 raise：宁可 import 时炸，也不许留一张「少三键、note 没前缀」的半张表
+    让下游按错的形状读（债 sense-ability-row-two-phase-build）。
+    """
+    out = []
+    for row in rows:
+        _fill_signature(row)
+        if tuple(row.keys()) != FIELDS:
+            raise RuntimeError("能力表行形状与 FIELDS 不一致（verb=%r，实际=%s）"
+                               % (row.get("verb"), tuple(row.keys())))
+        out.append(row)
+    return out
+
+
+_ROWS = _build_rows(_ROWS)
 
 
 _ROWS_VERBS = tuple(r["verb"] for r in _ROWS)
@@ -700,7 +746,8 @@ def rows():
 
 
 def _copy_row(r):
-    return {k: (list(v) if isinstance(v, list) else v) for k, v in r.items()}
+    """深拷：`args` 是 list[dict]，`list(v)` 只复制外层——改 `args[0]["type"]` 会污染 `_ROWS`。"""
+    return copy.deepcopy(r)
 
 
 def rows_all():
@@ -714,10 +761,10 @@ def rows_all():
 
 
 def by_verb(verb):
-    """按动词名取一条；没有就 None。"""
+    """按动词名取一条（深拷，与 rows() 同口径）；没有就 None。"""
     for r in _ROWS:
         if r["verb"] == verb:
-            return {k: (list(v) if isinstance(v, list) else v) for k, v in r.items()}
+            return _copy_row(r)
     return None
 
 

@@ -170,21 +170,39 @@ def _step_to_op(st):
     return op
 
 
-def compile_arc(name, out=None, dry=False, window=None):
+def _arc_ops(name, window=None):
+    """弧名 → (ops, skipped, arcs, near)。唯一实现（债 flow-macro-compile-duplicated，2026-12-14）。
+
+    `compile_arc` 与 `_lib_compile` 原来各写一遍：取弧、判空、`_step_to_op` 过滤、窗口
+    `setdefault`。两处跳过判定与产物字段一旦改一处就分叉。现在都从这里取；
+    `_step_to_op` 每步只调一次（原来 ops 与 skipped 各算一遍）。
+    找不到弧时返回 `(None, None, arcs, near)`，`near` 是名字前四字相近的候选。
+    """
     arcs = _arc_names()
     a = arcs.get(name)
     if not a:
         near = [n for n in arcs if name and name[:4] in (n or "")]
-        print(json.dumps({"ok": False, "why": "没有这条弧", "near": near}, ensure_ascii=False))
-        return 2
-    steps = a.get("steps") or []
-    ops = [op for op in (_step_to_op(s) for s in steps) if op]
+        return None, None, arcs, near
+    ops, skipped = [], []
+    for st in (a.get("steps") or []):
+        op = _step_to_op(st)
+        if op is None:
+            skipped.append(st.get("do"))
+        else:
+            ops.append(op)
     # 弧里每个动作都跑在「这条弧自己的窗口上下文」里，脊髓统的 CLI 不会继承这个上下文；
     # 编译时必须把窗口显式写进每个动作，否则 scroll/click 会以「缺 --window」被拒。
     if window:
         for op in ops:
             op.setdefault("window", window)
-    skipped = [s.get("do") for s in steps if _step_to_op(s) is None]
+    return ops, skipped, arcs, None
+
+
+def compile_arc(name, out=None, dry=False, window=None):
+    ops, skipped, _arcs, near = _arc_ops(name, window)
+    if ops is None:
+        print(json.dumps({"ok": False, "why": "没有这条弧", "near": near}, ensure_ascii=False))
+        return 2
     payload = {"arc": name, "ops": ops, "skipped": skipped,
                "note": "只编动手步骤；launch/wait_window/verify/close_window 这类等界面的事留在弧里做"}
     p = out or os.path.join(OUTD, ((name.replace("\\", "_").replace("/", "_")[:40]) or "arc") + ".ops.json")
@@ -929,18 +947,10 @@ def _lib_compile(a):
     if not a.arc or not a.id:
         print(json.dumps({"ok": False, "why": "compile 要 --arc 和 --id"}, ensure_ascii=False))
         return 2
-    arcs = _arc_names()
-    arc = arcs.get(a.arc)
-    if not arc:
-        near = [n for n in arcs if a.arc and a.arc[:4] in (n or "")]
+    ops, skipped, arcs, near = _arc_ops(a.arc, a.window)
+    if ops is None:
         print(json.dumps({"ok": False, "why": "没有这条弧", "near": near}, ensure_ascii=False))
         return 2
-    steps = arc.get("steps") or []
-    ops = [op for op in (_step_to_op(s) for s in steps) if op]
-    skipped = [s.get("do") for s in steps if _step_to_op(s) is None]
-    if a.window:
-        for op in ops:
-            op.setdefault("window", a.window)
     risk = a.risk or ("write" if ops else "read")
     t = {"schema": 1, "id": a.id, "title": a.title or ("宏库·" + a.arc),
          "business": a.business or "未分类", "risk": risk, "source_arc": a.arc,
