@@ -306,8 +306,20 @@ def _ths_pids():
 
 def _close_panels():
     """关掉同花顺自己弹出来的无标题浮层（自适应自选/面板都是空标题 #32770）。
-    ESC 关不掉它们，只能给它发 WM_CLOSE——不移动鼠标，也不会误点到别的窗口。"""
+    ESC 关不掉它们，只能给它发 WM_CLOSE——不移动鼠标，也不会误点到别的窗口。
+
+    2026-12-14 债 act-pathplan-wm-close-out-of-scope：这段以前是**零闸**直接发 WM_CLOSE。
+    现在先过让位闸 `闸门.check()`：她 4 秒内动过键鼠、或闸判不了（异常）→ 一个都不关，
+    返回 0（调用方按「没关成」走 _clear_popups 的失败分支）。闸的阈值只认 闸门.py，本文件不写第二份。
+    """
     import ctypes
+    import 闸门 as _G
+    try:
+        _rc, _why = _G.check()
+    except Exception:
+        return 0
+    if _rc != 0:
+        return 0
     d = run_spine(["popups"])
     pids = _ths_pids()
     n = 0

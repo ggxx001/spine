@@ -81,6 +81,7 @@ ENV = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
 NO_WIN = 0x08000000
 import 弹窗判据  # noqa: E402  （弹窗判据的唯一口径：见 弹窗判据.py；sys.path 上面已插 HERE）
 import 抓屏  # 2026-12-13（sense-screenshot-three-impls）：抓屏唯一实现（叶子模块）
+import 日志  # 2026-12-14（core-log-file-two-writers-no-rotation）：反射日志.txt 的唯一写入口（叶子模块，带轮转、认 SPINE_LOG_FILE）
 import 动词参数 as _VP  # 2026-12-13（core-argv-side-parsers）：CLI 参数的唯一解析入口（叶子模块）
 
 # ==== 脊髓控制台 v2（2026-11-22）：结构化轨迹 / 失败归类 / 模型开关 / 动作编排 ====
@@ -684,6 +685,16 @@ def lessons_cmd():
 def fail_snap():
     if has("--no-snap") or _T is None:
         return None
+    # 2026-12-14 债 core-failure-evidence-two-stores：这一支以前**没有任何上限**，同一次失败可能
+    # 既落全屏 PNG 又落证据包（meta.json + crop）。上限现在与证据包同源（EVIDENCE_CAP/天）：
+    # 今天已经写满就不再落全屏图，防止 fails/ 无限长、对账口径两套。
+    try:
+        _today = time.strftime("%Y%m%d")
+        _n = sum(1 for n in os.listdir(FAIL_DIR) if n.startswith(_today))
+        if _n >= EVIDENCE_CAP:
+            return None
+    except Exception:
+        pass
     try:
         from PIL import ImageGrab
         os.makedirs(FAIL_DIR, exist_ok=True)
@@ -919,6 +930,40 @@ def _args_to_cli(args):
 # 两边各抄一份，改一处忘另一处，替代动作就会挂着一个永远匹配不上的类名。
 PLAN_FAILURE_CLASSES = ("bad_point", "gate", "no_target_window", "no_effect",
                         "timeout", "ocr_miss", "ambiguous")
+
+# 2026-12-14（core-failure-class-lookup-table）：class 的「人话解释 + 常见原因 + 下一步」对照表。
+# 回执里只给类名（gate/no_effect/…），调用方原来只能翻代码；这张表是**机器可读的同一份口径**，
+# 由 `os capabilities --json` 的 failure_classes 字段对外给出。
+# **红线（节点 b47770c1）**：脊髓只给建议，绝不自动换路——next 里写的是「人可以怎么做」，
+# 不是替代动作，也没有任何代码会去执行它。
+FAILURE_CLASS_HINTS = {
+    "bad_point": {"zh": "落点不可用",
+                  "why": "坐标在窗外/被裁切/落在不可点区域",
+                  "next": ["用 --rect 或 --rel 重新给区域", "先 find 拿 hwnd 再按相对坐标点"]},
+    "gate": {"zh": "让位闸拦了",
+             "why": "她在用键鼠（空闲 < 4s）、STOP 存在，或归属冲突",
+             "next": ["等她停手 ≥4s 再来", "确需立即执行时走 allow-now 并写理由（会留痕）"]},
+    "no_target_window": {"zh": "目标窗不在",
+                         "why": "标题/句柄解析不到，或窗口已关闭、句柄过期",
+                         "next": ["list-windows 重新认窗", "确认目标进程还活着（ps 看一眼）"]},
+    "no_effect": {"zh": "做了但界面没变",
+                  "why": "动作发出去了，判据区域读数没变化（也可能判据读错了区域）",
+                  "next": ["pixeldiff 复核判据区域", "换更精确的 verify 口径再跑"]},
+    "timeout": {"zh": "超时",
+                "why": "等待条件在 deadline 内没满足",
+                "next": ["加大 --deadline-ms", "把这一步拆成更小的步骤"]},
+    "ocr_miss": {"zh": "OCR 没找到",
+                 "why": "文字不在预期位置、字号过小或渲染未完成",
+                 "next": ["先放大/截准区域再 OCR", "改 --name 为更稳的片段"]},
+    "ambiguous": {"zh": "多个候选，无法唯一确定",
+                  "why": "同标题多窗、或多个控件同名同描述",
+                  "next": ["加 --cls / --index 收窄", "list-windows 看清候选再指定"]},
+}
+
+
+def failure_class_table():
+    """class → {zh, why, next}。未登记的类原样返回空字典（不编）。"""
+    return {k: dict(v) for k, v in FAILURE_CLASS_HINTS.items()}
 
 # 2026-12-12（P18 fix-3 / 复审 C4）：让位闸拒绝认这几条 guard_step / why。
 # 「她在用键鼠，不抢前台」不是「做了没效果」，是「这一步压根没许我动」——结论是 unknown、
@@ -1845,8 +1890,7 @@ def _owner_claim(owner, hwnd, task="", ttl=OWNER_TTL):
 def _owner_log(line):
     """归属相关的追加日志（best-effort：写日志失败不影响判据，也不会被当成动作成功）。"""
     try:
-        with open(os.path.join(HERE, "反射日志.txt"), "a", encoding="utf-8") as _lf:
-            _lf.write(time.strftime("%m-%d %H:%M:%S") + "  " + line + "\n")
+        日志.append(line)
     except Exception:
         pass
 
@@ -1934,9 +1978,8 @@ def _owner_guard(verb):
     now = time.time()
     remain = max(0, int(float(e.get("ttl") or OWNER_TTL) - (now - float(e.get("at") or 0))))
     try:
-        with open(os.path.join(HERE, "反射日志.txt"), "a", encoding="utf-8") as _lf:
-            _lf.write(time.strftime("%m-%d %H:%M:%S") + "  OWNER-BLOCK %s hwnd=%s owner=%s 剩%ds\n"
-                      % (verb, hwnd, e.get("owner"), remain))
+        日志.append("OWNER-BLOCK %s hwnd=%s owner=%s 剩%ds"
+                  % (verb, hwnd, e.get("owner"), remain))
     except Exception:
         pass
     # 2026-12-13：唯一构造器。why 交给 锁回执 统一生成（站点只剩 hint 里的自家话术），
@@ -2118,10 +2161,8 @@ def _gate_refusal(action, g, args, target):
     _d.setdefault("reason", "elevated_target")
     _d.setdefault("why", "目标进程权限高于本进程，UIPI 会挡输入；已拒绝、未动鼠标")
     try:
-        with open(os.path.join(HERE, "反射日志.txt"), "a", encoding="utf-8") as _lf:
-            _lf.write("%s  MOTOR-GATE %s 拒绝（%s target=%s）\n"
-                      % (time.strftime("%m-%d %H:%M:%S"), action,
-                         _d.get("reason") or "elevated_target", target))
+        日志.append("MOTOR-GATE %s 拒绝（%s target=%s）"
+                  % (action, _d.get("reason") or "elevated_target", target))
     except Exception:
         pass
     return 2, json.dumps(_d, ensure_ascii=False)
@@ -2173,8 +2214,7 @@ def _run_motor_raw(*args, timeout=120):
                           "why": "STOP 文件存在（注入前最后一次检查，run_motor 拦下）",
                           "moved": False, "stop_file": STOPF}, ensure_ascii=False)
         try:
-            with open(os.path.join(HERE, "反射日志.txt"), "a", encoding="utf-8") as _lf:
-                _lf.write(time.strftime("%m-%d %H:%M:%S") + "  MOTOR-STOP " + _act + "（注入前检查）\n")
+            日志.append("MOTOR-STOP " + _act + "（注入前检查）")
         except Exception:
             pass
         return 3, _sb
@@ -2445,8 +2485,7 @@ def _log_gate_line(text, key=None):
             return
         _GATE_LINE_LAST[key] = _now
     try:
-        with open(os.path.join(HERE, "反射日志.txt"), "a", encoding="utf-8") as _lf:
-            _lf.write(time.strftime("%m-%d %H:%M:%S") + "  " + text + "\n")
+        日志.append(text)
     except Exception:
         pass
 
@@ -8432,8 +8471,9 @@ RECEIPT_CONTRACT = "spine-receipt/unknown"
 # 2026-12-02（t6 审 H3）：repeat_blocked / sent_unverified / partial / send_failed 也在白名单里。
 # 改前只有三个态，4906 那行会把新状态静默改写成 no_effect 且不留原值——t5 P4「防抖被写成
 # no_effect」和 menu「键发过却读成 no_effect」都是这一条路。
-RECEIPT_STATES = ("ok", "no_effect", "refused", "repeat_blocked",
-                  "sent_unverified", "partial", "send_failed")
+# 2026-12-14（core-spine-py-state-vocab-drift）：词表收到 回执状态.py，值一个不改；
+# 序列层（序列.py / 脊髓.py）用的是另一套三值，import 时各取各的常量。
+from 回执状态 import VERB_STATES as RECEIPT_STATES
 EVIDENCE_DIR = os.path.join(BASE, "训练", "ui-detect", "失败证据")
 EVIDENCE_CAP = 500
 
@@ -8445,28 +8485,36 @@ def _receipt_cmd():
 
 
 # 2026-12-05：回执 schema 的版本唯一来源是 交接\脊髓-回执schema-v1.json。
-# 这里只读、不写第二份版本常量；读不到就退回 RECEIPT_CONTRACT（unknown），保证老路径不因缺文件而崩。
-_SCHEMA_FILE = os.path.join(BASE, "交接", "脊髓-回执schema-v1.json")
-_API_VERSION = [None]
+# 2026-12-14（core-schema-reader-triplicate）：读法归 回执.load_schema（路径+mtime 缓存，一份实现）；
+# 这里不再自己 open/缓存，只问一句、拿不到就退回 RECEIPT_CONTRACT（unknown），保证老路径不因缺文件而崩。
 
 
 def _receipt_api_version():
-    if _API_VERSION[0] is None:
-        try:
-            with open(_SCHEMA_FILE, encoding="utf-8") as _f:
-                _API_VERSION[0] = str(json.load(_f).get("api_version") or RECEIPT_CONTRACT)
-        except Exception:
-            _API_VERSION[0] = RECEIPT_CONTRACT
-    return _API_VERSION[0]
+    try:
+        import 回执 as _R
+        return str(_R.api_version() or RECEIPT_CONTRACT)
+    except Exception:
+        return RECEIPT_CONTRACT
 
 
 def _receipt_schema_check(d):
     """SPINE_SCHEMA_CHECK=1 时才做全量校验；默认只注入字段、不拖慢热路径。
-    校验失败不吞：把 schema_error + 字段名写进回执，回执照旧返回。"""
-    if str(os.environ.get("SPINE_SCHEMA_CHECK", "")).strip().lower() not in ("1", "true", "yes", "on"):
-        return
+    校验失败不吞：把 schema_error + 字段名写进回执，回执照旧返回。
+
+    2026-12-14（债 core-schema-switch-duplicated）：开关口径只认 回执.check_enabled()
+    （ENV_CHECK + CHECK_ENABLED_VALUES），这里不再内联一份 ("1","true","yes","on")——
+    两处口径一旦分叉就会出现「开关说开、校验没跑」。
+    """
     try:
         import 回执 as _R
+    except Exception:
+        return
+    try:
+        if not _R.check_enabled():
+            return
+    except Exception:
+        return
+    try:
         _errs = _R.validate(d)
     except Exception as _e:
         _errs = [{"field": None, "error": "validator_error: %s" % str(_e)[:160]}]
@@ -10931,6 +10979,30 @@ def _os_capabilities(danger, raw, hint):
     return 0, json.dumps(rows, ensure_ascii=False)
 
 
+def _os_reasons(raw, hint):
+    """`os reasons [--table]`：回执里 failure_class 的人话对照（2026-12-14 core-failure-class-lookup-table）。
+
+    回执只给类名，调用方原来只能回读 脊髓统.py 的实现；这里给出**同一份口径**的机器可读清单。
+    红线（节点 b47770c1）：只给建议，脊髓绝不自动换路——next 是人可以怎么做，没有任何代码执行它。
+    """
+    if has("--receipt"):
+        return 2, json.dumps(
+            {"ok": False, "verb": "os", "level": "reasons", "reason": "receipt_not_supported",
+             "state": "no_effect", "rc": 2, "hint": hint,
+             "why": "reasons 是纯读清单，不产动作回执；--receipt 在这里没有意义"},
+            ensure_ascii=False)
+    t = failure_class_table()
+    if has("--table"):
+        w = max([len(k) for k in t] + [8])
+        head = "%-*s  %-18s  %s" % (w, "class", "zh", "常见下一步")
+        body = "\n".join("%-*s  %-18s  %s" % (w, k, v.get("zh", ""), "；".join(v.get("next") or []))
+                         for k, v in t.items())
+        return 0, head + "\n" + body
+    return 0, json.dumps([{"class": k, "zh": v.get("zh"), "why": v.get("why"),
+                           "next": v.get("next") or []}
+                          for k, v in t.items()], ensure_ascii=False)
+
+
 def os_cmd():
     """os status / os capabilities：本机脊髓这一套「现在什么能用」。
 
@@ -10955,15 +11027,18 @@ def os_cmd():
     if err is not None:
         return err
     _HINT = ("用法：python 脊髓统.py os status ｜ "
-             "python 脊髓统.py os capabilities [--json] [--danger 级] [--table]")
+             "python 脊髓统.py os capabilities [--json] [--danger 级] [--table] ｜ "
+             "python 脊髓统.py os reasons [--table]")
     if sub == "capabilities":
         return _os_capabilities(danger, raw, _HINT)
+    if sub == "reasons":
+        return _os_reasons(raw, _HINT)
     op = str(arg("--op") or "").strip().lower()
     if sub not in ("", "status"):
         return 2, json.dumps(
             {"ok": False, "verb": "os", "arg_gate": True, "reason": "unknown_os_subcommand",
              "got": sub, "state": "no_effect", "rc": 2, "hint": _HINT,
-             "why": "os 只有两个子命令：status / capabilities（收到 %r）" % sub},
+             "why": "os 只有三个子命令：status / capabilities / reasons（收到 %r）" % sub},
             ensure_ascii=False)
     if not sub and op not in ("status", "show"):
         return 2, json.dumps(

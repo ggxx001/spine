@@ -610,18 +610,50 @@ class HUD(object):
 
     # ── 让位 + 存活 + 定时 ──────────────────────────────────────────────────
     def mine_input(self, input_at):
-        """最后那次输入是不是脊髓自己打的？（GetLastInputInfo 分不出人或程序，
-        所以用「自己动作的时间窗」对时刻：输入落在某个动作窗内 = 自己的）"""
+        """最后那次输入是不是脊髓自己打的？
+
+        2026-12-14 债 act-hud-own-yield-mirror：先问全局输入归属（运行/user_input.json，
+        与 闸门.py 同一份真源），不再只靠自己的时间窗——两套判据不同步时，HUD 会在闸门认为
+        「她在动」的时候把她的输入算成自己的。
+          归属新鲜且 source=hook：她已空闲 idle 秒；若 idle+0.05 < now-input_at，说明
+          input_at 之后她动过 → 那次输入是她的，不算我的；否则仍在动作窗内才算我的。
+        读不到归属（文件缺失/过期/钩子没装）才退回老时间窗（GetLastInputInfo 分不出人或程序）。
+        """
         now = time.time()
+        in_win = False
         for a, b in self.spans[-6:]:
             if a - 0.25 <= input_at <= (b if b else now) + 0.45:
-                return True
+                in_win = True
+                break
+        if not in_win:
+            return False
+        idle = self._human_idle()
+        if idle is not None:
+            return idle + 0.05 >= (now - input_at)
         try:
             if input_at <= os.path.getmtime(BEAT) + 0.45:
                 return True
         except Exception:
             pass
-        return False
+        return True
+
+    def _human_idle(self):
+        """她本人已空闲秒数：读 运行/user_input.json（输入归属.py 写，闸门 同源）。
+
+        返回 None＝读不到事实（文件缺失/过期>1.5s/source≠hook），调用方必须退回老口径，
+        不许把 None 当「她很空闲」。
+        """
+        try:
+            p = os.environ.get("SPINE_UIFILE") or r"D:\嘎嘎大鱼\运行\user_input.json"
+            if time.time() - os.path.getmtime(p) > 1.5:
+                return None
+            j = json.load(open(p, encoding="utf-8"))
+            if j.get("source") != "hook":
+                return None
+            v = j.get("human_idle_ms")
+            return None if v is None else max(0.0, float(v) / 1000.0)
+        except Exception:
+            return None
 
     def tick(self):
         """100ms 一拍：渲染出错也只记一条日志，绝不把定时器打断（打断＝HUD 冻死）。"""
