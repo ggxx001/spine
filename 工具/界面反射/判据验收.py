@@ -315,37 +315,57 @@ def _分区指纹(d):
 
 
 # ================================================================== 生产关卡：click
-def _点击身份(d):
-    """期望=这次该是哪个窗口（独立信源才写 identity_expected：侧车/注入器）；
-    实际=证据属于哪个窗口（点后 Win32 全量属性 / 像素归属的最顶层 / 前台窗口）。
+def _身份解析(d, fg_pid_key="fg_pid", fg_label="fg_after（前台窗口）", pixel=True, 期望必须pid=True):
+    """窗口身份的唯一解析器：返回 (实际, 期望, 来源)。
+
+    期望=这次该是哪个窗口（只有独立信源才写 identity_expected：侧车/注入器）；
+    实际=证据属于哪个窗口。证据顺序：identity_actual → pixel_owners → fg_after → 兜底。
+
+    两个动词的真实差异都变成参数，而不是各写一遍：
+    - `fg_pid_key`：前台窗口 pid 取自哪个字段。click 是 `fg_pid`；type 是 `fg_pid_after`
+      ——打字会换焦点，执行器只在打字后记一次。
+    - `fg_label`：回执 why 里的来源说明（「打字后前台窗口」vs「前台窗口」）。
+    - `pixel`：是否采用 pixel_owners。点击看变化像素；打字不改像素，只看前台。
+      影响最后一档：有像素口径时兜底回期望（`dict(期望)`），没有时给一个 hwnd=None 的实际。
+    - `期望必须pid`：`identity_expected` 里没有 pid 就当没给，回退 window_*（click 口径）。
+
     2026-12-05（C1）：没有独立期望时回退 window_*，来源字符串必须说「同源兜底」——
-    同一函数解析两次得到的一致不叫核对（复审 C1 的原洞）。
-    返回 (实际, 期望, 来源)；来源写进 why，免得读回执的人以为两边都是独立测的。"""
+    同一函数解析两次得到的一致不叫核对。
+    """
     期望 = d.get("identity_expected")
     期望来源 = "identity_expected"
-    if not isinstance(期望, dict) or not 期望.get("pid"):
+    if not isinstance(期望, dict) or (期望必须pid and not 期望.get("pid")):
         期望 = {"hwnd": d.get("window_hwnd"), "pid": d.get("window_pid"),
                 "title": d.get("window_title"), "build": d.get("window_build")}
         期望来源 = "window_*（同源兜底，无独立信源）"
     实际 = d.get("identity_actual")
     if isinstance(实际, dict):
         return 实际, 期望, "identity_actual|期望取自%s" % 期望来源
-    po = d.get("pixel_owners") if isinstance(d.get("pixel_owners"), dict) else {}
-    owners = [o for o in (po.get("owners") or []) if isinstance(o, dict) and o.get("count")]
-    if owners:
-        top = max(owners, key=lambda o: o.get("count") or 0)
-        same = top.get("hwnd") == d.get("window_hwnd")
-        return ({"pid": top.get("pid"), "hwnd": top.get("hwnd"),
-                 "title": d.get("window_title") if same else None,
-                 "build": d.get("window_build") if same else None},
-                期望, "pixel_owners（变化像素最顶层）|期望取自%s" % 期望来源)
+    if pixel:
+        po = d.get("pixel_owners") if isinstance(d.get("pixel_owners"), dict) else {}
+        owners = [o for o in (po.get("owners") or []) if isinstance(o, dict) and o.get("count")]
+        if owners:
+            top = max(owners, key=lambda o: o.get("count") or 0)
+            same = top.get("hwnd") == d.get("window_hwnd")
+            return ({"pid": top.get("pid"), "hwnd": top.get("hwnd"),
+                     "title": d.get("window_title") if same else None,
+                     "build": d.get("window_build") if same else None},
+                    期望, "pixel_owners（变化像素最顶层）|期望取自%s" % 期望来源)
     if d.get("fg_after"):
         same = d.get("fg_after") == d.get("window_hwnd")
-        return ({"pid": d.get("fg_pid"), "hwnd": d.get("fg_after"),
+        return ({"pid": d.get(fg_pid_key), "hwnd": d.get("fg_after"),
                  "title": d.get("window_title") if same else None,
                  "build": d.get("window_build") if same else None},
-                期望, "fg_after（前台窗口）|期望取自%s" % 期望来源)
-    return dict(期望), 期望, "window_*（兜底：回执没带像素归属/前台窗口）|期望取自%s" % 期望来源
+                期望, "%s|期望取自%s" % (fg_label, 期望来源))
+    if pixel:
+        return dict(期望), 期望, "window_*（兜底：回执没带像素归属/前台窗口）|期望取自%s" % 期望来源
+    return ({"hwnd": None, "pid": d.get(fg_pid_key), "title": None, "build": None},
+            期望, "%s|期望取自%s" % (fg_label, 期望来源))
+
+
+def _点击身份(d):
+    """click 口径：像素归属优先，前台 pid 取 fg_pid，无 pid 的 identity_expected 不算数。"""
+    return _身份解析(d)
 
 
 def _抓帧(矩形):
@@ -899,19 +919,9 @@ def 字面文本(输入):
 
 
 def _打字身份(d):
-    期望 = d.get("identity_expected")
-    期望来源 = "identity_expected"
-    if not isinstance(期望, dict):
-        期望 = {"hwnd": d.get("window_hwnd"), "pid": d.get("window_pid"),
-                "title": d.get("window_title"), "build": d.get("window_build")}
-        期望来源 = "window_*"
-    实际 = d.get("identity_actual")
-    if isinstance(实际, dict):
-        return 实际, 期望, "identity_actual|期望取自%s" % 期望来源
-    实际 = {"hwnd": d.get("fg_after"), "pid": d.get("fg_pid_after"),
-            "title": d.get("window_title") if d.get("fg_after") == d.get("window_hwnd") else None,
-            "build": d.get("window_build") if d.get("fg_after") == d.get("window_hwnd") else None}
-    return 实际, 期望, "fg_after（打字后前台窗口）|期望取自%s" % 期望来源
+    """type 口径：打字不改像素，只看打字后前台；pid 取 fg_pid_after。"""
+    return _身份解析(d, fg_pid_key="fg_pid_after", fg_label="fg_after（打字后前台窗口）",
+                    pixel=False, 期望必须pid=False)
 
 
 def 验打字(d, 输入="", 前文本=None, 后文本=None, 期望=None, 替换=False, 稳定=None, 轮询=None,
