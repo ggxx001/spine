@@ -3931,11 +3931,13 @@ def _text_anchor(win, needle, tr, evidence=None):
     pool = [] if _off else [n for n in (evidence or []) if isinstance(n, dict) and n.get("n")]
     diag["evidence"] = len(pool)
     err = None
-    if not pool:
-        # 补扫①：evidence 没带（L1t 之外的调用者、文本层被熔断/超时没收到表）
-        pool, rd, err = _scan_named_nodes(win)                    # 整次 find 只此一次
+
+    def _rescan(why):
+        """整次 find 唯一允许的补扫（第二次进来就会被 fallback 挡住）。"""
+        nonlocal pool, err
+        pool, rd, err = _scan_named_nodes(win)
         diag["fallback"] = "text_anchor_rescan"
-        diag["rescan_why"] = "evidence_empty"
+        diag["rescan_why"] = why
         diag["rescan_ms"] = rd.get("ms")
         diag["rescan_seen"] = rd.get("nodes_seen")
         diag["rescan_named"] = rd.get("named")
@@ -3948,47 +3950,51 @@ def _text_anchor(win, needle, tr, evidence=None):
         if err:
             diag["rescan_err"] = err
         diag["exact_engine"] = "rescan"
+
+    if not pool:
+        # 补扫①：evidence 没带（L1t 之外的调用者、文本层被熔断/超时没收到表）
+        _rescan("evidence_empty")
     else:
         diag["exact_engine"] = "evidence"
-    exact = [n for n in pool if match_name(n.get("n"), needle, mnemonic=True, mode="exact")]
-    # t26：把精确同名的名字带出去——回执要说清「是哪个名字」，只给个数等于没说。
-    diag["exact_candidates"] = len(exact)
-    diag["exact_names"] = [(n.get("n") or "").strip() for n in exact if (n.get("n") or "").strip()][:6]
-    cands = exact
-    subs = _substr_rows(pool, needle, win) if not cands else []
-    if not cands and not subs and pool and not _off and "fallback" not in diag:
-        # 补扫②：证据只是样例表（CAP/MS 上限内的一段 BFS），表里一个候选都没有时再扫整棵树
-        # ——否则会把「名字控件在证据窗口之外」误判成 text_miss。整次 find 仍然只补扫这一次。
-        pool, rd, err = _scan_named_nodes(win)
-        diag["fallback"] = "text_anchor_rescan"
-        diag["rescan_why"] = "evidence_no_candidate"
-        diag["rescan_ms"] = rd.get("ms")
-        diag["rescan_seen"] = rd.get("nodes_seen")
-        diag["rescan_named"] = rd.get("named")
-        diag["substr_ms"] = rd.get("ms")
-        diag["substr_truncated"] = bool(rd.get("truncated"))
-        diag["dfs_seen"] = rd.get("nodes_seen")
-        if rd.get("truncated"):
-            diag["rescan_truncated"] = True
-            diag["dfs_truncated"] = True
-        if err:
-            diag["rescan_err"] = err
+
+    anc, why = None, None
+    for attempt in (1, 2):
         exact = [n for n in pool if match_name(n.get("n"), needle, mnemonic=True, mode="exact")]
+        # t26：把精确同名的名字带出去——回执要说清「是哪个名字」，只给个数等于没说。
         diag["exact_candidates"] = len(exact)
         diag["exact_names"] = [(n.get("n") or "").strip() for n in exact if (n.get("n") or "").strip()][:6]
-        cands = exact
-        subs = _substr_rows(pool, needle, win) if not cands else []
+        subs = _substr_rows(pool, needle, win) if not exact else []
+        if not exact:
+            diag["substr_candidates"] = len(subs)
+            diag.setdefault("substr_ms", 0)
+        cands = exact or subs
+        diag["candidates"] = len(cands)
+        anc, why = _anchor_pick(cands, exact, tr, needle, diag)
+        if anc:
+            break
+        if attempt == 1 and "fallback" not in diag:
+            # 补扫②：证据只是样例表（TEXT_EVIDENCE_CAP/MS 内的一段 BFS）。表里没有可用候选，
+            # 或表被判截断且三档都指认不出来 —— 允许扫一次整棵树，否则「控件在证据窗口之外」
+            # 会被误判成 text_miss（命中率收窄比慢更糟）。整次 find 仍然只补扫这一次。
+            _rescan("evidence_no_candidate" if not pool else
+                    ("evidence_truncated_miss" if (tr or {}).get("nodes_truncated")
+                     else "evidence_no_candidate"))
+            continue
+        break
+    diag["ms"] = int((time.perf_counter() - t0) * 1000)
+    return anc, diag, why
+
+
+def _anchor_pick(cands, exact, tr, needle, diag):
+    """在候选集上跑三档判定（strong/weak/None）。判据与 2026-11-25 那版逐字等价。
+
+    只做判定，不管候选从哪来（证据表 / 补扫表都是同一套）；返回 (anchor|None, why|None)，
+    strength / how / glyph / anchor_rects 写进 diag。"""
     if not cands:
-        diag["substr_candidates"] = len(subs)
-        diag.setdefault("substr_ms", 0)
-        cands = subs
-    diag["candidates"] = len(cands)
-    if not cands:
-        diag["ms"] = int((time.perf_counter() - t0) * 1000)
         why = "UIA 树里没有名字含「%s」的控件（正文里的字不是控件身份）" % needle
-        if err:
-            why += "（补扫失败：%s）" % err
-        return None, diag, why
+        if diag.get("rescan_err"):
+            why += "（补扫失败：%s）" % diag.get("rescan_err")
+        return None, why
     cands = sorted(cands, key=lambda n: _box_area(n.get("r") or [0, 0, 0, 0]))
     g = tr.get("rect")
     trusted = bool(tr.get("glyph_trusted"))
@@ -3997,22 +4003,18 @@ def _text_anchor(win, needle, tr, evidence=None):
         for c in cands:
             if _box_has_point(c["r"], gx, gy, pad=2):
                 diag.update(strength="strong", how="glyph_inside", glyph=g)
-                diag["ms"] = int((time.perf_counter() - t0) * 1000)
-                return c, diag, None
+                return c, None
         near = [(c, _center_dist(c["r"], g)) for c in cands]
         near = [(c, dd) for c, dd in near if dd < TEXT_NEAR_PX]
         if near:
             c, dd = min(near, key=lambda x: x[1])
             diag.update(strength="strong", how="glyph_near_%dpx(%.0f)" % (TEXT_NEAR_PX, dd), glyph=g)
-            diag["ms"] = int((time.perf_counter() - t0) * 1000)
-            return c, diag, None
+            return c, None
     if (not trusted) and len(exact) == 1 and (tr.get("text_matches") or 0) > 0 \
             and os.environ.get("SPINE_TEXT_WEAK", "1") != "0":
         diag.update(strength="weak", how="name_exact+doc_text(字形不可信)",
                     glyph=g, range_text=tr.get("range_text"))
-        diag["ms"] = int((time.perf_counter() - t0) * 1000)
-        return exact[0], diag, None
-    diag["ms"] = int((time.perf_counter() - t0) * 1000)
+        return exact[0], None
     diag["glyph_trusted"] = trusted
     diag["glyph_rect"] = g
     diag["anchor_rects"] = [c.get("r") for c in cands[:6]]
@@ -4021,7 +4023,7 @@ def _text_anchor(win, needle, tr, evidence=None):
     else:
         why = ("字形不可信（range 文本=%r）且精确同名控件有 %d 个，无法指认"
                % (tr.get("range_text"), len(exact)))
-    return None, diag, why + "——判 text_miss(ambiguous_or_outside)"
+    return None, why + "——判 text_miss(ambiguous_or_outside)"
 
 
 # ==== 主解析 ====
