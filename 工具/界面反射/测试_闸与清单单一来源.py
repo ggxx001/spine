@@ -118,12 +118,56 @@ def check_a(src, tree):
        "(a5) 不再出现 _RECEIPT_KEEP = set(_RECEIPT_KEEP) | {...} 的二次赋值")
 
 
+def _strip_comments(text):
+    """去掉整行注释再判——(b4) 问的是「代码里还在不在调提权闸」，注释里提到它不算数。
+
+    债 core-static-gate-anchored-on-comment-text：原来写 `seg.replace("# ", "#")`，
+    实际只删掉一个空格，注释里的 `gate_before_motor(` 照样被算成「还在单独调」。
+    """
+    import io as _io
+    import tokenize as _tk
+    lines = text.split("\n")
+    drop = set()
+    try:
+        for tok in _tk.generate_tokens(_io.StringIO(text).readline):
+            if tok.type == _tk.COMMENT:
+                drop.add(tok.start[0] - 1)      # 整行注释：这一行判据不算
+    except Exception:
+        return text
+    return "\n".join(l for i, l in enumerate(lines) if i not in drop)
+
+
 def handle_segment(src):
-    a = src.find("句柄带 center 时先点一下聚焦")
-    b = src.find("f0 = focused_info()", a if a >= 0 else 0)
-    if a < 0 or b < 0:
+    """type --handle 聚焦点击段 —— 按 AST 定位（含 guard_common(verb="type") 的最内层 if），
+
+    债 core-static-gate-anchored-on-comment-text：原来用「一句注释原文」与「一句调用的文本」
+    两个文本锚划区间，注释改一个字就判红、被别处同名片段截断就漏检。
+    """
+    try:
+        tree = ast.parse(src)
+    except SyntaxError:
         return None
-    return src[a:b]
+    best = None
+    for n in ast.walk(tree):
+        if not isinstance(n, ast.If):
+            continue
+        hit = False
+        for c in ast.walk(n):
+            if not (isinstance(c, ast.Call) and isinstance(c.func, ast.Name)
+                    and c.func.id == "guard_common"):
+                continue
+            for kw in (c.keywords or []):
+                if kw.arg == "verb" and isinstance(kw.value, ast.Constant) and kw.value.value == "type":
+                    hit = True
+        if not hit:
+            continue
+        end = getattr(n, "end_lineno", None) or n.lineno
+        span = end - n.lineno
+        if best is None or span < best[0]:
+            best = (span, n.lineno, end)
+    if best is None:
+        return None
+    return "\n".join(src.split("\n")[best[1] - 1:best[2]])
 
 
 def check_b(src):
@@ -134,8 +178,12 @@ def check_b(src):
     ok("_need_t = 4.0" not in seg, "(b1) 段内不再自算 _need_t = 4.0")
     ok('globals()["_GATE_OVERRIDE"] =' not in seg, "(b2) 段内不再直接写 _GATE_OVERRIDE")
     ok("SPINE_IDLE_MIN" not in seg, "(b3) 段内不再自己读 SPINE_IDLE_MIN")
-    ok("gate_before_motor(" not in seg.replace("# ", "#"), "(b4) 段内不再单独调提权闸（交给 guard_common）")
-    ok("_yield_gate()" in seg, "(b5) 让位闸走唯一来源 _yield_gate()")
+    _code = _strip_comments(seg)
+    ok("gate_before_motor(" not in _code, "(b4) 段内不再单独调提权闸（交给 guard_common）")
+    # 2026-12-13 fix-handle-gate 之后让位闸已收进 guard_common（这段不再直接调 _yield_gate()），
+    # 所以判据改成「两者有其一」——只认 _yield_gate() 会永远红（债 core-static-gate-anchored-on-comment-text）。
+    ok(("guard_common(" in _code) or ("_yield_gate()" in _code),
+       "(b5) 让位闸走唯一来源（guard_common，或旧写法 _yield_gate()）")
     ok("guard_common(" in seg, "(b6) 前置检查走唯一入口 guard_common()")
 
 
