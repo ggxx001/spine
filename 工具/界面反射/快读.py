@@ -22,6 +22,7 @@
 
 判断仍归我：/diff 只回答「画面变了没变、变了哪块」，不回答「这样对不对」。
 """
+import 回环服务 as _R
 import cdp小件
 import argparse, ctypes, hmac, json, os, sys, threading, time
 from ctypes import wintypes
@@ -122,11 +123,11 @@ def write_guard(headers):
         why = 凭据.why_text(_STATE_CODE.get(st, st))
         if st.startswith("file_"):
             _warn_token_state(st, why)
-        return 401, {"ok": False, "err": "no_token", "why": why, "token_state": st}
+        return 401, _R.err_body("no_token", why=why, token_state=st)
     rc, why = 闸门.check()
     gate_ok = (rc == 0)          # 闸门约定：rc 0=放行 3=拒绝（不是布尔！）
     if not gate_ok:
-        return 403, {"ok": False, "err": "gate_blocked", "why": why}
+        return 403, _R.err_body("gate_blocked", why=why)
     return None
 
 

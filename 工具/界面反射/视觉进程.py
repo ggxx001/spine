@@ -40,6 +40,7 @@
 退出：空闲计数由「最近一次请求」推进，只在无在飞请求时退出；退出前释放模型 + torch.cuda.empty_cache()，
       并把最后的 /metrics 状态写进日志（日志：本目录 视觉进程.log，可用 SPINE_VISION_LOG 覆盖）。
 """
+import 回环服务 as _R
 import argparse
 import json
 import math
@@ -1477,7 +1478,7 @@ class H(BaseHTTPRequestHandler):
     def _auth(self):
         if _tok_ok(self.headers):
             return True
-        self._send({"ok": False, "error": "需要 X-Spine-Token 或 Authorization: Bearer <token>（token 在 " + TOKEN_FILE + "）"}, 401)
+        self._send(_R.err_body(_R.no_token_msg(TOKEN_FILE)), 401)
         return False
 
     def do_GET(self):
@@ -1501,18 +1502,18 @@ class H(BaseHTTPRequestHandler):
                 return
             self._send_text(metrics_text())
             return
-        self._send({"ok": False, "error": "未知路由，试 /health /metrics"}, 404)
+        self._send(_R.err_body("未知路由，试 /health /metrics"), 404)
 
     def do_POST(self):
         path = self.path.split("?")[0]
         if not path.startswith("/vision"):
-            self._send({"ok": False, "error": "未知路由，只有 POST /vision"}, 404)
+            self._send(_R.err_body("未知路由，只有 POST /vision"), 404)
             return
         try:
             n = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(n) or b"{}")
         except Exception as e:
-            self._send({"ok": False, "err": "body 不是 JSON：" + str(e)}, 400)
+            self._send(_R.err_body("body 不是 JSON：" + str(e)), 400)
             return
         if not self._auth():
             return
