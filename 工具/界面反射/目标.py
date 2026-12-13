@@ -37,7 +37,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 import 名字匹配 as _名字   # 名字判据唯一实现（债 locate-name-match-scatter）
-import 几何 as _几何           # 矩形几何唯一实现（area/iou/contains/inside/center/has_point/center_dist）
+import 几何 as _几何
+import 硬守卫 as _守卫       # 子进程 + 硬超时唯一骨架（债 locate-guarded-subprocess-dupe）           # 矩形几何唯一实现（area/iou/contains/inside/center/has_point/center_dist）
 PY = sys.executable
 HELPER = os.path.join(HERE, "uia_helper.exe")
 LEARNED = os.path.join(HERE, "学习到的元素.json")
@@ -885,15 +886,7 @@ sys.stdout.flush()
 
 def _uia_hard_timeout_ms():
     """硬超时毫秒数；<=0 表示关闭守卫（退回旧的内联行为）。"""
-    env = (os.environ.get("SPINE_UIA_HARD_TIMEOUT") or "").strip()
-    if not env:
-        return UIA_HARD_TIMEOUT_MS
-    if env.lower() in ("0", "off", "false", "no"):
-        return 0
-    try:
-        return max(200, min(10000, int(float(env))))
-    except Exception:
-        return UIA_HARD_TIMEOUT_MS
+    return _守卫.timeout_ms("SPINE_UIA_HARD_TIMEOUT", UIA_HARD_TIMEOUT_MS)
 
 
 def py_uia_find_guarded(win, name, type_=None, cls=None, budget_ms=1500, from_desktop=False,
@@ -912,17 +905,9 @@ def py_uia_find_guarded(win, name, type_=None, cls=None, budget_ms=1500, from_de
         diag = dict(diag or {})
         diag["guard"] = "off"
         return nodes, diag, err
-    try:
-        if budget_ms and int(budget_ms) > 0:
-            hard = max(hard, int(budget_ms) + BUDGET_LAUNCH_MS)
-    except Exception:
-        pass
-    if hard_ms:
-        # 2026-12-02（t6 审 H1）：原来是 hard = max(200, int(hard_ms)) —— 上面刚按
-        # budget+BUDGET_LAUNCH_MS 算好的余量被这一行整个盖掉。死线紧时调用方给的 300
-        # 会让子进程在预算 1200 还没跑完时被杀，diag 记 hard_timeout，回执降级成
-        # 「UIA 层硬超时」——正是 t1 要治的冷启动形态。这里改成三者取大。
-        hard = max(200, int(hard_ms or 0), int(budget_ms or 0) + BUDGET_LAUNCH_MS)
+    # 2026-12-02（t6 审 H1）：调用方给的 hard_ms 不许把 budget+launch 的余量盖掉，
+    # 三者取大——逻辑现在只在 硬守卫.deadline_ms 一处。
+    hard = _守卫.deadline_ms(hard, budget_ms, BUDGET_LAUNCH_MS, hard_ms)
     t0 = time.perf_counter()
     payload = json.dumps({"here": HERE, "file": os.path.basename(__file__),
                           "hwnd": int(win.get("hwnd") or 0), "win_cls": win.get("cls"),
@@ -930,23 +915,8 @@ def py_uia_find_guarded(win, name, type_=None, cls=None, budget_ms=1500, from_de
                           "name": name, "type": type_, "cls_opt": cls,
                           "budget_ms": budget_ms, "from_desktop": bool(from_desktop)},
                          ensure_ascii=False)
-    out, err = None, None
-    try:
-        r = subprocess.run([PY, "-c", _UIA_WORKER_SRC], input=payload.encode("utf-8"),
-                           capture_output=True, timeout=hard / 1000.0,
-                           creationflags=NOSPAWN)
-        txt = (r.stdout or b"").decode("utf-8", "replace")
-        for line in reversed(txt.splitlines()):
-            if line.startswith("__JSON__"):
-                out = json.loads(line[len("__JSON__"):])
-                break
-        if out is None:
-            err = "子进程没吐出结果（rc=%s）：%s" % (
-                r.returncode, ((r.stderr or b"").decode("utf-8", "replace") or txt)[-400:])
-    except subprocess.TimeoutExpired:
-        err = "UIA 层硬超时 %dms：子进程 COM 调用挂死，已杀进程，按 uia miss 降级" % hard
-    except Exception as e:
-        err = "UIA 层子进程失败：%s: %s" % (type(e).__name__, e)
+    out, err, _wall = _守卫.run_guarded(_UIA_WORKER_SRC, payload, hard, "UIA 层",
+                                       py=PY, creationflags=NOSPAWN)
     ms = int((time.perf_counter() - t0) * 1000)
     if out is None:
         diag = {"engine": "uia-py", "ms": ms, "guard": "hard", "hard_ms": hard,
@@ -3643,15 +3613,7 @@ sys.stdout.flush()
 
 def _text_hard_timeout_ms():
     """硬超时毫秒数；<=0 表示关闭守卫（退回旧行为）。"""
-    env = (os.environ.get("SPINE_TEXT_HARD_TIMEOUT") or "").strip()
-    if not env:
-        return TEXT_HARD_TIMEOUT_MS
-    if env.lower() in ("0", "off", "false", "no"):
-        return 0
-    try:
-        return max(200, min(10000, int(float(env))))
-    except Exception:
-        return TEXT_HARD_TIMEOUT_MS
+    return _守卫.timeout_ms("SPINE_TEXT_HARD_TIMEOUT", TEXT_HARD_TIMEOUT_MS)
 
 
 def text_find_guarded(win, needle, nth=0, timeout_ms=TEXT_TIMEOUT_MS, cap=TEXT_CAP_NODES,
@@ -3662,11 +3624,8 @@ def text_find_guarded(win, needle, nth=0, timeout_ms=TEXT_TIMEOUT_MS, cap=TEXT_C
     调用方照旧走 text_miss 降级。SPINE_TEXT_HARD_TIMEOUT=0 → 与 text_find 完全一致（加 guard=off）。
     hard_ms：调用方给更小的上限（总预算到点时用），不给就用 _text_hard_timeout_ms()。
     """
-    hard = _text_hard_timeout_ms()
-    if hard_ms:
-        # 2026-12-02（t6 审 H1 同源）：这里也曾把 hard_ms 直接当上限，子进程连
-        # 「探测时长 + 启动开销」都跑不完就被杀 → 必然 hard_timeout。至少留够 timeout+launch。
-        hard = max(200, int(hard_ms or 0), int(timeout_ms or 0) + BUDGET_LAUNCH_MS)
+    # 2026-12-02（t6 审 H1 同源）：调用方 hard_ms 不许盖掉 timeout+launch 的余量。
+    hard = _守卫.deadline_ms(_text_hard_timeout_ms(), timeout_ms, BUDGET_LAUNCH_MS, hard_ms)
     if hard <= 0:
         tr = text_find(win, needle, nth, timeout_ms=timeout_ms, cap=cap, ignore_case=ignore_case,
                        collect_nodes=collect_nodes)
@@ -3679,23 +3638,8 @@ def text_find_guarded(win, needle, nth=0, timeout_ms=TEXT_TIMEOUT_MS, cap=TEXT_C
                           "needle": needle, "timeout_ms": timeout_ms, "cap": cap,
                           "ignore_case": bool(ignore_case),
                           "collect_nodes": bool(collect_nodes)}, ensure_ascii=False)
-    tr, err = None, None
-    try:
-        r = subprocess.run([PY, "-c", _TEXT_WORKER_SRC], input=payload.encode("utf-8"),
-                           capture_output=True, timeout=hard / 1000.0,
-                           creationflags=NOSPAWN)
-        txt = (r.stdout or b"").decode("utf-8", "replace")
-        for line in reversed(txt.splitlines()):
-            if line.startswith("__JSON__"):
-                tr = json.loads(line[len("__JSON__"):])
-                break
-        if tr is None:
-            err = "子进程没吐出结果（rc=%s）：%s" % (
-                r.returncode, ((r.stderr or b"").decode("utf-8", "replace") or txt)[-400:])
-    except subprocess.TimeoutExpired:
-        err = "文本层硬超时 %dms：子进程 COM 调用挂死，已杀进程，按 text_miss 降级" % hard
-    except Exception as e:
-        err = "文本层子进程失败：%s: %s" % (type(e).__name__, e)
+    tr, err, _wall = _守卫.run_guarded(_TEXT_WORKER_SRC, payload, hard, "文本层",
+                                      py=PY, creationflags=NOSPAWN)
     if tr is None:
         tr = {"ok": False, "budget_mode": "hard", "hard_ms": hard, "err": err,
               "kind": "hard_timeout" if (err or "").startswith("文本层硬超时") else "helper_error"}
