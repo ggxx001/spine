@@ -425,9 +425,19 @@ def judge_bytes(ws_bytes, private_bytes):
     return max(int(ws_bytes or 0), int(private_bytes or 0))
 
 
+def _in_window(hist, now, window_s):
+    """只留 `now - window_s` 之内的时间戳，统一转 float。
+
+    债 sense-window-filter-triplicate（2026-12-14）：这段列表推导原来在 restart_plan / growth_step /
+    growth_hist_prune 三处各写一遍（其中一处忘了转 float），窗口边界有三个实现机会。现在只有这一份；
+    三处的差别只在 window_s 从哪取（模块默认 / 状态文件 / 调用方传入），由调用点决定。
+    """
+    return [float(t) for t in (hist or []) if (float(now) - float(t)) < float(window_s)]
+
+
 def restart_plan(history, now, max_n=RESTART_MAX, window_s=RESTART_WINDOW_S, steps=RESTART_BACKOFF_S):
     """重启预算：窗口内已重启 max_n 次就不许再重启（只告警）；否则给出第 n+1 次的退避秒数。"""
-    hist = [t for t in (history or []) if (float(now) - float(t)) < float(window_s)]
+    hist = _in_window(history, now, window_s)
     n = len(hist)
     if n >= int(max_n):
         return {"allow": False, "in_window": n, "nth": n + 1, "wait_s": 0}
@@ -672,7 +682,7 @@ def growth_step(st, *, used_bytes, now, dev, ready, loading, inflight, apply_act
     if int(st["growth_streak"]) < GROWTH_STREAK:
         return "none", "growth_streak(%d/%d)" % (int(st["growth_streak"]), GROWTH_STREAK), pct
     win = float(st.get("growth_window_s") or GROWTH_WINDOW_S)
-    hist = [t for t in (st.get("growth_actions") or []) if (float(now) - float(t)) < win]
+    hist = _in_window(st.get("growth_actions"), now, win)
     st["growth_actions"] = hist
     # 冷却也要认「上一代进程」做过的动作（历史文件里带过来的时间戳）
     last = max([float(st.get("growth_last_at") or 0.0)] + [float(t) for t in hist])
@@ -799,7 +809,7 @@ def growth_reset_lifetime(st):
 
 def growth_hist_prune(hist, now, window_s=GROWTH_WINDOW_S):
     """只留窗口内的动作时间戳（跨进程也用这一份口径）。"""
-    return [float(t) for t in (hist or []) if (float(now) - float(t)) < float(window_s)]
+    return _in_window(hist, now, window_s)
 
 
 def growth_hist_load(path=None):
