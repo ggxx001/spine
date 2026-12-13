@@ -8527,22 +8527,47 @@ _REFUSED_WHY_DETAIL = ("解析失败", "窗口没定位", "没有标题包含", 
 _REFUSED_WHY_TAIL = ("已拒绝", "不抢前台", "挡住")
 
 
+def _refused_basis(d):
+    """(是否拒绝, 依据)。**结构化字段优先**，中文 why 只是兼容旧回执的兜底（deprecated）。
+
+    2026-12-14 债 core-refused-chinese-substring：原来判据是「why 里含某几个中文串 / code 里含
+    两个英文串」，等于**改一句中文文案就改了 state 契约**。现在顺序是：
+      refused=True → stopped/blocked/guard_step → code=="owner_busy" → reason/code ∈ _REFUSED_REASONS
+      → code 以 handle_ 开头 → （兜底，仅旧回执）why 子串，且回执里打 `refused_by` 留痕。
+    动词侧还有一批只写中文 why 的老回执（rclick/dbl/click 内联字面量），兜底就是给它们的；
+    新动词请直接写 `reason`（枚举见 _REFUSED_REASONS，含 _GUARD_REASONS 全部）。
+    兜底可用 `SPINE_LEGACY_WHY_REFUSED=0` 关掉——关掉后仍未迁到 reason 的动词会落到 no_effect，
+    那正是要暴露的名单。
+    """
+    if d.get("refused") is True:
+        return True, "refused"
+    for k in ("stopped", "blocked", "guard_step"):
+        if d.get(k):
+            return True, k
+    code = str(d.get("code") or "")
+    reason = str(d.get("reason") or "")
+    if code == "owner_busy":
+        return True, "code:owner_busy"
+    for v in (reason, code):
+        if v and v in _REFUSED_REASONS:
+            return True, "reason:%s" % v
+    if code.startswith("handle_"):
+        return True, "code:handle_*"
+    why = str(d.get("why") or d.get("error") or "")
+    if os.environ.get("SPINE_LEGACY_WHY_REFUSED", "1").strip() != "0":
+        # 窗口/名字根本没解析出来 = 拒绝，不是「做了没效果」。（文案表在 _REFUSED_WHY_DETAIL 上方）
+        if any(k in why for k in _REFUSED_WHY_DETAIL):
+            d["refused_by"] = "why_legacy_detail"
+            return True, "why_legacy_detail"
+        if any(k in why for k in _REFUSED_WHY_TAIL):
+            d["refused_by"] = "why_legacy_tail"
+            return True, "why_legacy_tail"
+    return False, ""
+
+
 def _receipt_refused(d):
     """守卫 / STOP / 规则 / 归属 / 定位失败——动作没发出去，才叫 refused。"""
-    if d.get("stopped") or d.get("blocked"):
-        return True
-    if d.get("guard_step"):
-        return True
-    code = " ".join(str(d.get(k) or "") for k in ("reason", "code", "error"))
-    if str(d.get("code") or "") == "owner_busy":
-        return True
-    if any(k in code for k in ("window_not_found", "rel_window_missing")) or code.strip().startswith("handle_"):
-        return True
-    why = str(d.get("why") or d.get("error") or "")
-    # 窗口/名字根本没解析出来 = 拒绝，不是「做了没效果」。（文案表在 _REFUSED_WHY_DETAIL 上方）
-    if any(k in why for k in _REFUSED_WHY_DETAIL):
-        return True
-    return any(k in why for k in _REFUSED_WHY_TAIL)
+    return _refused_basis(d)[0]
 
 
 # 2026-11-28：守卫自己就把回执标成 no_effect（参数缺失、焦点不可编辑…），
@@ -8554,6 +8579,15 @@ _GUARD_REASONS = ("empty_text", "empty_keys", "focus_not_editable", "window_mini
                   # 2026-12-10 fix-4（m4）：宏的危险词闸也是「闸拒」不是「跑了没效果」。
                   # 不进这张表，被拦回执就落到 state=no_effect（review-3 实测），读起来像宏本身没作用。
                   "danger_verb_in_macro")
+
+
+# 2026-12-14 债 core-refused-chinese-substring：refused 的**结构化判据表**——reason/code 命中即拒。
+# 前段是守卫自己就会写的那批（_GUARD_REASONS），后段是定位/落点/弹窗/归属类（老回执写在 code 里）。
+# 新动词一律从这里取值，别再写中文 why 让下面两张文案表去猜。
+_REFUSED_REASONS = frozenset(_GUARD_REASONS) | frozenset({
+    "window_not_found", "rel_window_missing", "no_target_window", "no_covering_popup",
+    "owner_busy", "bad_point", "bad_dir", "use_cdp", "no_display",
+})
 
 
 def _receipt_state(d, rc):
@@ -8674,7 +8708,8 @@ _FIND_ACCT = {}
 # 2026-12-11 fix-core-1（B2）：**唯一一次赋值**，且是 frozenset——以前这张表在下面又被
 # 再用 `set(原名) | {...}` 重写一遍，同一常量两个来源，静态读代码无法确认
 # 最终集合。现在整张表在这里一次写全（宏/task 那一段紧接着往下写，不再另起赋值）。
-_RECEIPT_KEEP = frozenset({"ok", "state", "contract", "layer", "verb", "api_version", "name", "query", "window",
+_RECEIPT_KEEP = frozenset({"refused_by",  # 2026-12-14：refused 靠旧文案兜底才判出来的留痕（诊断字段）
+                           "ok", "state", "contract", "layer", "verb", "api_version", "name", "query", "window",
                  "at", "ms", "actual_ms", "over_budget", "budget_ms",
                  "reason", "why", "next", "code", "error", "rc", "evidence_dir",
                  # 2026-12-11（节点 b2b2afe9）：参数闸的判据本身。闸拒时这几个字段被 1500B
