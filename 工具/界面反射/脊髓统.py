@@ -2902,6 +2902,30 @@ _XGLOBALS = {
 }
 
 
+class _argv_ctx:
+    """临时把 sys.argv 换成另一组参数，退出时**无条件**换回来（异常也换）。
+
+    2026-12-14（core-argv-rewrite-reentry）：模块之间靠「改写 sys.argv 再重入 main()」传参，
+    原来每处都手写一遍 `_aold = sys.argv[:]` + `try/finally: sys.argv = _aold`，三处模板字面不同、
+    有一处还跨段复用了同一个 `_aold`（act 找目标那段设的、act 点那步恢复的）。现在统一走这个。
+
+    **只负责保存/恢复**，不做别的：不碰 _T、不碰事件流、不关文件——那些由调用方自己管。
+    """
+
+    def __init__(self, argv):
+        self.new = list(argv)
+        self.old = None
+
+    def __enter__(self):
+        self.old = sys.argv[:]
+        sys.argv = self.new
+        return self.new
+
+    def __exit__(self, exc_type, exc, tb):
+        sys.argv = self.old
+        return False
+
+
 def _setg(name, val):
     """跨动词模块级状态的**唯一**写入口。名字必须已在 _XGLOBALS 登记，否则 raise。
 
@@ -11483,8 +11507,6 @@ def _main_impl():
                                       state="refused",
                                       next="这个窗口比脊髓权限高，UIPI 会吞掉输入：请她本人点一下，或用管理员身份跑脊髓"),
                                  ensure_ascii=False)
-        _aold = sys.argv[:]
-
         try:
             _fa = ["脊髓统.py", "find", "--name", _anm]
             # 2026-11-29（T5）：act 要自己解析这一步的回执取重心点，所以必须要全量——
@@ -11497,13 +11519,11 @@ def _main_impl():
                 _fa += ["--by", arg("--by")]
             if has("--dry"):
                 _fa.append("--dry")
-            sys.argv = _fa
-            try:
-                _arc, _ab = main()
-            except SystemExit as _e:
-                _arc, _ab = int(getattr(_e, "code", 1) or 1), ""
-            finally:
-                sys.argv = _aold
+            with _argv_ctx(_fa):
+                try:
+                    _arc, _ab = main()
+                except SystemExit as _e:
+                    _arc, _ab = int(getattr(_e, "code", 1) or 1), ""
         except Exception as _e:
             return 1, json.dumps({"ok": False, "why": "act 找的那一步崩了：%s" % str(_e)[:200],
                                   "step": "find"}, ensure_ascii=False)
@@ -11544,22 +11564,19 @@ def _main_impl():
             if _cands and not has("--dry") and not has("--no-try"):
                 for _c0 in _cands[:_try_n]:
                     _rc6, _b6 = 1, ""
-                    _aold2 = sys.argv[:]
                     try:
                         _c6 = ["脊髓统.py", "click", "--x", str(_c0["at"][0]),
                                "--y", str(_c0["at"][1]), "--full"]
                         _t0 = str(_ad.get("window") or _aw or "").strip()
                         if _t0:
                             _c6 += ["--window", _t0]
-                        sys.argv = _c6
-                        try:
-                            _rc6, _b6 = main()
-                        except SystemExit as _e6:
-                            _rc6 = int(getattr(_e6, "code", 1) or 1)
+                        with _argv_ctx(_c6):
+                            try:
+                                _rc6, _b6 = main()
+                            except SystemExit as _e6:
+                                _rc6 = int(getattr(_e6, "code", 1) or 1)
                     except Exception:
                         _rc6 = 1
-                    finally:
-                        sys.argv = _aold2
                     _d6b = _parse_json_blob(str(_b6 or "")) or {}
                     _hit = bool(_d6b.get("changed_any") or _d6b.get("window_changed")
                                 or _d6b.get("effect") in ("screen", "screen_elsewhere", "state"))
@@ -11636,13 +11653,11 @@ def _main_impl():
         if has("--force"):
             _ca.append("--force")
         try:
-            sys.argv = _ca
-            try:
-                _crc, _cb = main()
-            except SystemExit as _e:
-                _crc, _cb = int(getattr(_e, "code", 1) or 1), ""
-            finally:
-                sys.argv = _aold
+            with _argv_ctx(_ca):
+                try:
+                    _crc, _cb = main()
+                except SystemExit as _e:
+                    _crc, _cb = int(getattr(_e, "code", 1) or 1), ""
         except Exception as _e:
             return 1, json.dumps({"ok": False, "why": "act 点的那一步崩了：%s" % str(_e)[:200],
                                   "step": "click", "at": [_ax, _ay]}, ensure_ascii=False)
