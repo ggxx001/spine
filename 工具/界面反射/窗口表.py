@@ -40,6 +40,7 @@ area int / z int（EnumWindows 里的序号，0 = 最上层）/ fg bool
 from __future__ import annotations
 
 import ctypes
+import 坐标 as _坐标
 from ctypes import wintypes
 
 __all__ = [
@@ -338,14 +339,18 @@ def _collect():
                     rec[key] = False
             rec["minimized"] = rec["iconic"]
             # 是否整块在虚拟屏幕外（弹窗判据 on_screen 用）
+            # 2026-12-14（债 core-screen-rect-clones）：虚拟屏矩形只问 坐标.virtual_screen_or_none()，
+            # 不在这里再读一遍 GetSystemMetrics(76..79)——取不到就照旧按「在屏上」兜底。
             try:
-                vx = int(u.GetSystemMetrics(76))      # SM_XVIRTUALSCREEN
-                vy = int(u.GetSystemMetrics(77))      # SM_YVIRTUALSCREEN
-                vw = int(u.GetSystemMetrics(78))      # SM_CXVIRTUALSCREEN
-                vh = int(u.GetSystemMetrics(79))      # SM_CYVIRTUALSCREEN
-                rec["on_screen"] = bool(ok) and not (rr <= l or bb <= t or l > vx + vw
-                                                     or t > vy + vh or rr < vx - 2000
-                                                     or bb < vy - 2000)
+                _vs = _坐标.virtual_screen_or_none()
+                if not _vs:
+                    rec["on_screen"] = True
+                else:
+                    vx, vy = int(_vs[0]), int(_vs[1])
+                    vw, vh = int(_vs[2]) - vx, int(_vs[3]) - vy
+                    rec["on_screen"] = bool(ok) and not (rr <= l or bb <= t or l > vx + vw
+                                                         or t > vy + vh or rr < vx - 2000
+                                                         or bb < vy - 2000)
             except Exception:
                 rec["on_screen"] = True
             out.append(rec)

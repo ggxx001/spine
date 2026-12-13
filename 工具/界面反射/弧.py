@@ -2,17 +2,20 @@
 # 用法: python 弧.py --list | python 弧.py <弧名> [--dry]
 import sys, os, json, time, subprocess, threading, contextlib
 
-# ==== DPI 感知（2026-11-20 知鱼知乐补）：保证坐标与截图同坐标系 ====
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+# ==== DPI 感知：唯一入口是 坐标.ensure_aware()（pmv2 → per-monitor → system 三档退路都在那里）====
+# 2026-12-14（债 arc-dpi-third-writer）：这里原来自带一条 shcore.SetProcessDpiAwareness(2)
+# → u32.SetProcessDPIAware() 的 try 链，与 坐标.py / 目标.py 各写一遍，谁先跑谁的生效，
+# 而 rect 全建立在 DPI 感知模式上。现在只调那一个入口。
 try:
-    import ctypes as _dpi_ct
-    try:
-        _dpi_ct.windll.shcore.SetProcessDpiAwareness(2)
-    except Exception:
-        _dpi_ct.windll.user32.SetProcessDPIAware()
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    import 坐标 as _坐标
+    _坐标.ensure_aware()
 except Exception:
     pass
 # ==== DPI 结束 ====
-HERE = os.path.dirname(os.path.abspath(__file__))
 PY = r"C:\Users\28579\AppData\Local\Programs\Python\Python311\python.exe"
 BASE = r"D:\嘎嘎大鱼"
 SHOTS = os.path.join(BASE, "训练", "ui-detect", "shots", "_手眼")
@@ -888,7 +891,10 @@ def _arc_body_pass(name, dry=False, start=1):
                                env=ENV, creationflags=NO_WIN, timeout=60)
             except Exception:
                 pass
-        if arc_careful and st.get("do") in ("type", "key"):   # 弧只有 type/key 这两种会动界面
+        # 2026-12-14（债 arc-step-kinds）：原来这里写死 ("type", "key") 并注「弧只有 type/key 两种
+        # 会动界面」——与 _STEP_KINDS 的登记矛盾（click/scroll/drag/rclick/dbl/seq/arc 都会动）。
+        # 判据改成派生的 _EFFECT_KINDS（会动界面），加新 do 只改 _STEP_KINDS 一行。
+        if arc_careful and st.get("do") in _EFFECT_KINDS:
             log("  [careful] 等界面稳定…")
             subprocess.run([PY, os.path.join(HERE, "手眼.py"), "stable"], capture_output=True, creationflags=NO_WIN, timeout=60)
         kind = st.get("do")
@@ -969,7 +975,7 @@ def _arc_body_pass(name, dry=False, start=1):
             # t18（2026-11-24）：落归属记录，弧结束的 finally 与 收尾清扫.py 靠它只关「我们自己起的」
             if launched_pid:
                 try:
-                    import 卫生
+                    import 进程归属 as 卫生
                     卫生.record_launch(launched_pid, st["path"],
                                        title=(TMP_STEM + ".txt") if st.get("tmpfile") else "",
                                        run_id=os.environ.get("SPINE_RUN_ID", ""))
@@ -989,7 +995,7 @@ def _arc_body_pass(name, dry=False, start=1):
             # 用唯一标题找回真实 pid 并补一条归属记录，卫生收尾/巡扫才知道「这个 pid 里有我们的窗口」。
             if ok and launched_pid:
                 try:
-                    import 卫生
+                    import 进程归属 as 卫生
                     if not 卫生.alive(launched_pid):
                         for _h, _p, _t in 卫生.find_by_title(titles):
                             if _p and _p != launched_pid:
@@ -1072,7 +1078,7 @@ def _arc_body_pass(name, dry=False, start=1):
             # 标题带 * 的未保存窗不碰（关它会弹保存框＝替她做决定）
             want = st.get("title") or TMP_STEM
             try:
-                import 卫生
+                import 进程归属 as 卫生
                 all_hits = 卫生.find_by_title(want)
                 hits = [x for x in all_hits if not 卫生.is_unsaved(x[2])]
                 if not dry:
@@ -1211,7 +1217,15 @@ def _arc_body_pass(name, dry=False, start=1):
         if (not ok) and kind in NON_IDEMPOTENT:
             # 动手步骤失败（含 rc=3 STOP 急停）：不重试。重试只对只读步骤有意义（见 NON_IDEMPOTENT 注释）
             log("  %d 不重试：%s 不是幂等步骤（note=%s）" % (i, kind, str(note)[:80]))
-        while (not ok) and kind not in NON_IDEMPOTENT and ("闸门" in note or "gate" in note.lower() or "rc=3" in note) and gate_retry < 3:
+        # 2026-12-14（债 arc-step-kinds）：原条件是 `kind not in NON_IDEMPOTENT and 闸字样`——
+        # kind 既然已排除会动界面的步骤，剩下能进来的只读步本来就不碰界面，闸不会挡它，等于
+        # 每轮白等 3s×3；而唯一真重放的 scroll 自己就在 NON_IDEMPOTENT 里，永远进不来。
+        # 现在按事实判：闸挡 = 本步一个字节都没发出去，于是「因闸被挡」才需要再问闸；
+        # 问通了只把结论记进 note，**不**在这里重放（各 kind 的命令构造不在这段）——
+        # 重放能力此前只有 scroll 一条且是死的，删掉它，别留一个进门不去的特例。
+        _gate_blocked = ("闸门" in note or "让位闸" in note or "闸拒绝" in note
+                         or "gate" in note.lower() or "rc=3" in note)
+        while (not ok) and _gate_blocked and gate_retry < 3:
             gate_retry += 1
             time.sleep(3)
             r = ps1("& '" + os.path.join(HERE, "动作.ps1") + "' -Action probe")
@@ -1224,9 +1238,9 @@ def _arc_body_pass(name, dry=False, start=1):
                 gate_block = "probe 实测 gate=false（%s）：%s" % (_pg["src"], _pg["why"] or "闸未给原因")
                 log("  %d 让位闸拦下，不重试：%s" % (i, gate_block))
                 break
-            if kind == "scroll":
-                r2 = ps1("& '" + os.path.join(HERE, "动作.ps1") + "' -Action scroll -Direction " + st.get("dir", "down") + " -Amount " + str(st.get("amount", 3)))
-                ok = r2.returncode == 0
+            gate_block = ""          # 闸已松：留着下一轮/上层决定要不要重跑本步
+            note = "%s｜闸已松（重探 %d 次后）" % (note, gate_retry)
+            break
         if gate_block:
             note = "让位闸拦下（%s）｜%s" % (gate_block, note)
         # ==== 2026-11-26：effect 观察值 ====
@@ -1413,12 +1427,14 @@ def run_arc(name, dry=False):
 def _run_arc_inner(name, dry=False):
     """外层（t18）：成功/失败/中断/STOP 都在 finally 收掉本次弧启动的应用——生产弧同样生效。
     SPINE_AUTOCLEAN=0 可临时关掉（只跑弧、不收尾）。"""
-    if os.environ.get("SPINE_AUTOCLEAN", "1") == "0":
+    # 2026-12-14（债 arc-hygiene-shim-dead）：dry 只推演，不许碰界面——收尾那步会发 WM_CLOSE，
+    # 所以 dry 一律跳过整个自动收尾（以前 dry 也会走进去，只是被 AttributeError 吞了）。
+    if dry or os.environ.get("SPINE_AUTOCLEAN", "1") == "0":
         return _run_arc_body(name, dry)
     run_id = "%s#%s-%s" % (name, time.strftime("%Y%m%d-%H%M%S"), os.getpid())
     os.environ["SPINE_RUN_ID"] = run_id
     try:
-        import 卫生
+        import 进程归属 as 卫生
         卫生.begin_run(run_id)   # 弧开始前快照窗口/pid，只关「弧启动后新出现的」
     except Exception:
         pass
@@ -1426,7 +1442,7 @@ def _run_arc_inner(name, dry=False):
         return _run_arc_body(name, dry)
     finally:
         try:
-            import 卫生
+            import 进程归属 as 卫生
             res = 卫生.close_run(run_id)
             if res.get("closed"):
                 log("  卫生：收掉本次弧启动的 %d 个应用（释放 %.1f MB）" % (res["closed"], res["freed_mb"]))

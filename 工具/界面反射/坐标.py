@@ -679,25 +679,6 @@ def elevation_gap(pid=None):
             "evidence": evidence, "target": t, "self": s}
 
 
-def elevation_gap_for_window(hwnd):
-    """窗口所属进程相对本进程是否提权；窗口 pid 读不到/判定异常 → blocked=None（判不了，不放行）。
-
-    2026-12-06 fix-4（m8）：原来这两种情况都返回 blocked=False（放行）。「查不清=放行」
-    与「漏判=点不动还报成功」是同一个毛病，所以改 fail-closed：None 由闸当拒绝处理。
-    """
-    try:
-        pid = wintypes.DWORD()
-        if not ctypes.windll.user32.GetWindowThreadProcessId(int(hwnd), ctypes.byref(pid)):
-            return {"blocked": None, "need_user": True, "reason": "窗口 %s 无效或 pid 读不到，判不了目标完整性"
-                    % hwnd, "target": {}, "self": {}}
-        if not pid.value:
-            return {"blocked": None, "need_user": True, "reason": "窗口 pid 读不到", "target": {}, "self": {}}
-        return elevation_gap(pid.value)
-    except Exception as e:
-        return {"blocked": None, "need_user": True, "reason": "elevation 判定异常：%s" % e,
-                "target": {}, "self": {}}
-
-
 def elevation_gate_hwnd(hwnd=0, pid=None):
     """提权闸的**唯一判定入口**（按窗口，或直接给 pid）：拦就给一张拒绝回执，放行给 None。
 
@@ -757,6 +738,59 @@ def _selfcheck():
         pass
     print(__import__("json").dumps(info, ensure_ascii=False, indent=1))
     return 0
+
+
+# ==== 进程身份：pid/hwnd → exe 路径或文件名（唯一实现） ====
+# 2026-12-14（债 core-exe-name-clones）：脊髓统 的 `_win_exe_full` / `_win_exe`、进程归属 的 `_pid_exe`
+# 各写一遍「GetWindowThreadProcessId → OpenProcess(0x1000) → QueryFullProcessImageNameW」，
+# 连 1024 缓冲、PROCESS_QUERY_LIMITED_INFORMATION 都靠复制。这里只留一份，上面那些降成转发/调用。
+def pid_of_hwnd(hwnd):
+    """hwnd → 属主 pid（取不到回 0）。"""
+    try:
+        hwnd = int(hwnd or 0)
+    except Exception:
+        return 0
+    if not hwnd:
+        return 0
+    pid = wintypes.DWORD(0)
+    ctypes.windll.user32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid))
+    return int(pid.value)
+
+
+def exe_path_of_pid(pid):
+    """pid → exe 全路径；取不到（进程已退、权限不够）回空串。"""
+    try:
+        pid = int(pid or 0)
+    except Exception:
+        return ""
+    if pid <= 0:
+        return ""
+    k = ctypes.windll.kernel32
+    k.OpenProcess.restype = wintypes.HANDLE
+    h = k.OpenProcess(0x1000, False, pid)          # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return ""
+    try:
+        buf = ctypes.create_unicode_buffer(1024)
+        n = wintypes.DWORD(1024)
+        if not k.QueryFullProcessImageNameW(wintypes.HANDLE(h), 0, buf, ctypes.byref(n)):
+            return ""
+        return buf.value
+    finally:
+        k.CloseHandle(wintypes.HANDLE(h))
+
+
+def exe_of_pid(pid):
+    """pid → exe 文件名（小写，比对用）。"""
+    return os.path.basename(exe_path_of_pid(pid)).lower()
+
+
+def exe_path_of_hwnd(hwnd):
+    return exe_path_of_pid(pid_of_hwnd(hwnd))
+
+
+def exe_of_hwnd(hwnd):
+    return os.path.basename(exe_path_of_hwnd(hwnd)).lower()
 
 
 def _hwnd_at_point(x, y):

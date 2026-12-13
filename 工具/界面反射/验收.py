@@ -272,10 +272,16 @@ def _user_busy():
     vals.sort()
     return vals[len(vals) // 2] < 1.5
 
+
+# 2026-12-14（债 sense-verify-runner-guard-dupe）：8 个 case_* 原来各抄一遍这三行守卫
+# （含逐字相同的 SKIP 文案）。SKIP 结果只在这里定义一份，调用处一行。
+_SKIP_BUSY = (True, [("SKIP 她在用键鼠",
+                      {"ok": True, "ms": 0, "rc": 0, "why": "让位闸按设计拒绝；她停手后再跑"})], True)
+
 def case_win32():
-    if _user_busy():
-        return True, [("SKIP 她在用键鼠", {"ok": True, "ms": 0, "rc": 0, "why": "让位闸按设计拒绝；她停手后再跑"})], True
     """Win32 经典：计算器（UIA 名字层）。"""
+    if _user_busy():
+        return _SKIP_BUSY
     ensure_calc()
     steps = [("focus 计算器", focus("计算器"))]
     steps.append(("find 七(uia)", run("find", "--name", "七", "--window", "计算器", "--by", "uia")))
@@ -293,9 +299,9 @@ def case_qt():
 
 
 def _case_qt():
-    if _user_busy():
-        return True, [("SKIP 她在用键鼠", {"ok": True, "ms": 0, "rc": 0, "why": "让位闸按设计拒绝；她停手后再跑"})], True
     """Qt：钉钉（Qt5）。只找/读，不点业务按钮。"""
+    if _user_busy():
+        return _SKIP_BUSY
     if not _ensure_win("钉钉", lambda: subprocess.Popen([r"C:\\Program Files (x86)\\DingDing\\DingtalkLauncher.exe"])):
         return True, [("SKIP 钉钉窗口不在", {"ok": True, "ms": 0, "rc": 0, "why": "没装/没登录，跳过可复现"})], True
     _f = focus("钉钉")
@@ -312,9 +318,9 @@ def _case_qt():
 
 
 def case_uwp():
-    if _user_busy():
-        return True, [("SKIP 她在用键鼠", {"ok": True, "ms": 0, "rc": 0, "why": "让位闸按设计拒绝；她停手后再跑"})], True
     """UWP：设置（UIA 无节点，靠 OCR 读字；窗口须真在前台，否则 PrintWindow 空白）。"""
+    if _user_busy():
+        return _SKIP_BUSY
     if not _ensure_win("设置", lambda: os.startfile("ms-settings:")):
         return True, [("SKIP 设置窗口不在", {"ok": True, "ms": 0, "rc": 0, "why": "ms-settings 起不来/没出现"})], True
     _f = focus("设置")
@@ -348,9 +354,9 @@ def case_uwp():
 
 
 def case_canvas():
-    if _user_busy():
-        return True, [("SKIP 她在用键鼠", {"ok": True, "ms": 0, "rc": 0, "why": "让位闸按设计拒绝；她停手后再跑"})], True
     """自绘：canvas 里画的字，DOM 读不到，只能 OCR。"""
+    if _user_busy():
+        return _SKIP_BUSY
     if not ensure_canvas_page():
         return True, [("SKIP 画布页起不来", {"ok": True, "ms": 0, "rc": 0, "why": "Edge 测试页没开出来"})], True
     steps = [("focus 画布字", focus("画布字"))]
@@ -363,9 +369,9 @@ def case_canvas():
 
 
 def case_web():
-    if _user_busy():
-        return True, [("SKIP 她在用键鼠", {"ok": True, "ms": 0, "rc": 0, "why": "让位闸按设计拒绝；她停手后再跑"})], True
     """Chromium：CSS 选择器点击 + DOM 读结果。"""
+    if _user_busy():
+        return _SKIP_BUSY
     if not _ensure_edge("网页点击测试页", "_edgeprofile_测试", 9333, "_测试页_网页点击.html"):
         return True, [("SKIP 网页页起不来", {"ok": True, "ms": 0, "rc": 0, "why": "Edge 测试页没开出来"})], True
     # 最小化的窗口没有渲染子窗，CDP 找不到 page：先还原再聚焦（focus 不会把最小化的窗口拉出来）
@@ -389,9 +395,9 @@ def case_web():
 
 
 def case_electron():
-    if _user_busy():
-        return True, [("SKIP 她在用键鼠", {"ok": True, "ms": 0, "rc": 0, "why": "让位闸按设计拒绝；她停手后再跑"})], True
     """Electron：DSH（CDP 未开端口，走名字层+模板+UIA 读字）。"""
+    if _user_busy():
+        return _SKIP_BUSY
     steps = [("focus DSH", focus("DeepSeek Harness"))]
     steps.append(("find 对话(auto)", run("find", "--window", "DeepSeek Harness", "--name", "对话", "--by", "auto")))
     # DSH 面板文字不在焦点控件里，UIA 读不全；窗口在前台时用 OCR 读界面。
@@ -403,7 +409,7 @@ def case_pet():
     """透明、没有 CDP 的 Electron（dsh-pet 桌宠）：DOM/UIA 都读不到，只能截图+OCR。
     验收口径是「能截到图、能读出字、且在 4 秒内」——不按名字，因为气泡文案一直在换。"""
     if _user_busy():
-        return True, [("SKIP 她在用键鼠", {"ok": True, "ms": 0, "rc": 0, "why": "让位闸按设计拒绝；她停手后再跑"})], True
+        return _SKIP_BUSY
     win = "dsh-pet 桌宠（桌面模式）"
     w, _ = 目标.pick_window(win)
     if not w:
@@ -426,7 +432,7 @@ def case_pet():
 def case_notepad():
     """原生文本控件：记事本里打字 → 用 UIA 文本读回来（验「输入落地」这条路）。"""
     if _user_busy():
-        return True, [("SKIP 她在用键鼠", {"ok": True, "ms": 0, "rc": 0, "why": "让位闸按设计拒绝；她停手后再跑"})], True
+        return _SKIP_BUSY
     import subprocess as _sp
     if not _ensure_win("Notepad", opener=lambda: _sp.Popen(["notepad.exe"])):
         return True, [("SKIP 记事本起不来", {"ok": True, "ms": 0, "rc": 0, "why": "notepad.exe 没起来"})], True

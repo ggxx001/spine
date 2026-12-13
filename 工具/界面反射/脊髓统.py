@@ -6825,32 +6825,23 @@ def _type_state_verdict(d, tb, ta):
 def _win_exe_full(hwnd):
     """窗口所属进程的 exe 全路径 + 修改时间 → 身份里的 build。
     为什么需要 build：pid/hwnd 只能证明「这个进程还活着」；exe 被换掉（重装 / 更新 /
-    同名替身）时 pid 可能照样对得上，build 会变。返回 (path, pid, mtime)。"""
-    import ctypes
-    from ctypes import wintypes
-    k = ctypes.windll.kernel32
-    u = ctypes.windll.user32
-    pid = wintypes.DWORD()
-    u.GetWindowThreadProcessId(wintypes.HWND(int(hwnd)), ctypes.byref(pid))
-    if not pid.value:
+    同名替身）时 pid 可能照样对得上，build 会变。返回 (path, pid, mtime)。
+
+    2026-12-14（债 core-exe-name-clones）：取 pid/exe 的实现搬进 坐标（`pid_of_hwnd` /
+    `exe_path_of_pid`），这里只剩「加 mtime」这一步。
+    """
+    import 坐标 as _C
+    pid = _C.pid_of_hwnd(hwnd)
+    if not pid:
         return "", 0, 0.0
-    k.OpenProcess.restype = wintypes.HANDLE
-    h = k.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION
-    if not h:
-        return "", pid.value, 0.0
-    try:
-        buf = ctypes.create_unicode_buffer(1024)
-        n = wintypes.DWORD(1024)
-        if not k.QueryFullProcessImageNameW(wintypes.HANDLE(h), 0, buf, ctypes.byref(n)):
-            return "", pid.value, 0.0
-        path = buf.value
-    finally:
-        k.CloseHandle(wintypes.HANDLE(h))
+    path = _C.exe_path_of_pid(pid)
+    if not path:
+        return "", pid, 0.0
     try:
         mt = os.path.getmtime(path)
     except Exception:
         mt = 0.0
-    return path, pid.value, mt
+    return path, pid, mt
 
 
 def _ident_of_hwnd(hwnd):
@@ -7731,24 +7722,11 @@ def _msg_whitelist():
 
 
 def _win_exe(hwnd):
-    import ctypes
-    from ctypes import wintypes
-    k = ctypes.windll.kernel32
-    u = ctypes.windll.user32
-    pid = wintypes.DWORD()
-    u.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid))
-    k.OpenProcess.restype = wintypes.HANDLE
-    h = k.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION
-    if not h:
-        return "", pid.value
-    try:
-        buf = ctypes.create_unicode_buffer(1024)
-        n = wintypes.DWORD(1024)
-        if not k.QueryFullProcessImageNameW(wintypes.HANDLE(h), 0, buf, ctypes.byref(n)):
-            return "", pid.value
-        return os.path.basename(buf.value), pid.value
-    finally:
-        k.CloseHandle(wintypes.HANDLE(h))
+    """窗口属主的 exe 文件名（保持原大小写）+ pid。实现归 坐标（债 core-exe-name-clones）。"""
+    import 坐标 as _C
+    pid = _C.pid_of_hwnd(hwnd)
+    path = _C.exe_path_of_pid(pid) if pid else ""
+    return (os.path.basename(path) if path else ""), pid
 
 
 def _win_basic(hwnd):
@@ -8523,6 +8501,19 @@ def _receipt_hwnd(d):
         return 0
 
 
+# 2026-12-14（债 core-refused-chinese-substring）：下面两组中文串是「动作没发出去」的**文案判据**——
+# 动词侧（rclick:5134 / dbl:5235 等）把它们当内联字面量写进 why，这里再按子串认回来。这不是好契约
+# （改一句中文就改了 state 归类），但动词还没统一给 `reason` 码，先把它**收到一处、写清代价**：
+#   · 想改这些文案 → 必须同时改这里，否则 refused 会静默变成 no_effect（账本上「没做」和
+#     「做了没效果」就分不开了）；
+#   · 新动词请直接写 `reason`（进 _GUARD_REASONS 表或 window_not_found 那一类），别再靠文案。
+_REFUSED_WHY_DETAIL = ("解析失败", "窗口没定位", "没有标题包含", "找不到窗口", "找不到目标窗口",
+                       "请写更精确的名字",
+                       # 2026-11-28：参数不合法也是「没发出去」，别记成 no_effect
+                       "缺坐标或坐标非法", "方向非法")
+_REFUSED_WHY_TAIL = ("已拒绝", "不抢前台", "挡住")
+
+
 def _receipt_refused(d):
     """守卫 / STOP / 规则 / 归属 / 定位失败——动作没发出去，才叫 refused。"""
     if d.get("stopped") or d.get("blocked"):
@@ -8535,13 +8526,10 @@ def _receipt_refused(d):
     if any(k in code for k in ("window_not_found", "rel_window_missing")) or code.strip().startswith("handle_"):
         return True
     why = str(d.get("why") or d.get("error") or "")
-    # 窗口/名字根本没解析出来 = 拒绝，不是「做了没效果」。
-    if any(k in why for k in ("解析失败", "窗口没定位", "没有标题包含", "找不到窗口", "找不到目标窗口",
-                              "请写更精确的名字",
-                              # 2026-11-28：参数不合法也是「没发出去」，别记成 no_effect
-                              "缺坐标或坐标非法", "方向非法")):
+    # 窗口/名字根本没解析出来 = 拒绝，不是「做了没效果」。（文案表在 _REFUSED_WHY_DETAIL 上方）
+    if any(k in why for k in _REFUSED_WHY_DETAIL):
         return True
-    return any(k in why for k in ("已拒绝", "不抢前台", "挡住"))
+    return any(k in why for k in _REFUSED_WHY_TAIL)
 
 
 # 2026-11-28：守卫自己就把回执标成 no_effect（参数缺失、焦点不可编辑…），
@@ -13130,20 +13118,11 @@ def _main_impl():
         # 2026-11-22（#cddedc 剪辑线报的边界）：点列表项时焦点从搜索框移到该项、画面与控件身份都不变。
         # 放宽，但只认「焦点落到的正是落点上的那个控件」——类型相同、名字互为前缀。
         # 不认「只要焦点变了」（那会把点空白也算成功）。
-        def _same_control(a, b):
-            if not a or not b:
-                return False
-            ta, na = (a.split(":", 1) + [""])[:2]
-            tb, nb = (b.split(":", 1) + [""])[:2]
-            if ta != tb:
-                return False
-            na, nb = (na or "").strip(), (nb or "").strip()
-            if not na or not nb:
-                return False
-            return na.startswith(nb) or nb.startswith(na)
-
+        # 2026-12-14（债 core-same-control-duplicate）：这里原来内嵌一份同职责的局部函数，
+        # 与模块级 _same_ctrl（:4691，dbl 的焦点判据用）逐字相同。同一套「焦点是否落在落点
+        # 控件上」判两次、两份实现，改一处另一处就悄悄不一致——现在只调模块级那一个。
         # 焦点落在「落点控件链」上的任意一层都算命中（按钮里的文字标签/列表项都覆盖）
-        _focus_is_at_point = bool(rc6 == 0 and _fi and any(_same_control(_fi, c) for c in _chain_after))
+        _focus_is_at_point = bool(rc6 == 0 and _fi and any(_same_ctrl(_fi, c) for c in _chain_after))
         d6["focused_before"] = _fi0
         d6["focused_after"] = _fi
         d6["focus_rect"] = list(_rect_f) if _rect_f else None
@@ -14497,10 +14476,26 @@ def main():
         return rc, _receipt_wrap(rc, blob, elapsed_ms=int((time.time() - _t0) * 1000))
     except Exception as e:
         try:
-            sys.stderr.write("[receipt] 包装失败，原样返回：%s\n" % str(e)[:200])
+            sys.stderr.write("[receipt] 包装失败，补最小契约头后返回：%s\n" % str(e)[:200])
         except Exception:
             pass
-        return rc, blob
+        # 2026-12-14（债 core-contract-escape-paths）：包装自己炸了，以前是 `return rc, blob`——
+        # 调用方按 contract/state/verb 读字段拿到 None，而这条恰恰是「程序自己出问题」时唯一的输出。
+        # 这里手工补最小契约头；**不动业务字段**（ok/why/结果照原样），只多给可机读的五项 + 失败原因。
+        try:
+            _d = json.loads(blob)
+            if not isinstance(_d, dict):
+                _d = {"ok": rc == 0, "result": _d}       # 数组/标量：包一层，别丢内容
+        except Exception:
+            _d = {"ok": rc == 0, "why": str(blob or "")[:300]}
+        _d.setdefault("contract", _receipt_api_version())
+        _d.setdefault("api_version", _receipt_api_version())
+        _d.setdefault("state", "ok" if rc == 0 else "failed")
+        _d.setdefault("layer", "verb")
+        _d.setdefault("verb", _receipt_cmd())
+        _d.setdefault("ms", int((time.time() - _t0) * 1000))
+        _d["receipt_wrap_error"] = str(e)[:200]
+        return rc, json.dumps(_d, ensure_ascii=False)
 
 
 if __name__ == "__main__":
