@@ -19,6 +19,8 @@
 import argparse, hashlib, hmac, io, itertools, json, os, queue, re, secrets, socket, subprocess, sys, threading, time
 import urllib.error, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import 日志  # 2026-12-14
+import 落盘 as _落盘  # 2026-12-14 债 core-jsonl-writer-two-impls：一行 JSON 原子落盘只在 落盘.py 实现一次（core-log-file-two-writers-no-rotation）：反射日志.txt 唯一写入口（带轮转、认 SPINE_LOG_FILE）
 
 # ==== DPI 感知（2026-11-20 知鱼知乐补）：保证坐标与截图同坐标系 ====
 try:
@@ -937,13 +939,12 @@ def log(m):
     HTTP handler 的调用链上 → 请求本身被打成 500。日志是旁路，写不出去顶多丢一行。
     因此：文件写失败吞、stdout 写失败吞，两条都失败时把原因落到 stderr——
     绝不让调用者（submit/resume/worker）看到异常。
+
+    2026-12-14（core-log-file-two-writers-no-rotation）：落盘改走 `日志.append(..., p=LOG)`，
+    路径仍是 LOG（`--log-file` 照旧可换），多了超 8MB 自动滚 `.1/.2/.3`。
     """
     try:
-        line = time.strftime("%m-%d %H:%M:%S") + "  " + m
-    except Exception:
-        line = str(m)
-    try:
-        with open(LOG, "a", encoding="utf-8") as f: f.write(line + "\n")
+        日志.append(m, p=LOG)
     except Exception:
         pass
     try:
@@ -2462,6 +2463,9 @@ def _start_vision_prewarm():
     threading.Thread(target=_run, name="spine-vision-prewarm", daemon=True).start()
 
 
+_CODE_YIELD_MS = None   # 闸门.MIN_USER_IDLE 的代码现值（毫秒），首次 _yield_gate 时记下
+
+
 def _yield_gate():
     """让位闸：问她是不是在动键鼠。返回 (ok, why)。
 
@@ -2477,6 +2481,17 @@ def _yield_gate():
         if HERE not in sys.path:
             sys.path.insert(0, HERE)
         import 闸门 as _gate_mod
+        # 2026-12-14 债 act-declared-only-policy-keys：yield_gate_ms 真接线。
+        # 每次调用都按当前策略显式设（有值用值、没值恢复代码现值）：只设不还原，会在
+        # 「策略改回默认/删掉」后把旧阈值留在进程里。阈值判据本身仍归 闸门.py。
+        global _CODE_YIELD_MS
+        try:
+            if _CODE_YIELD_MS is None:
+                _CODE_YIELD_MS = int(round(float(getattr(_gate_mod, "MIN_USER_IDLE", 4.0)) * 1000))
+            _ms = _pos_int((_POLICY_RAW or {}).get("yield_gate_ms")) if POLICY_SRC == "file" else None
+            _gate_mod.MIN_USER_IDLE = (_ms if _ms is not None else _CODE_YIELD_MS) / 1000.0
+        except Exception:
+            pass
         rc, why = _gate_mod.check()
         return (rc == 0), (why or "")
     except Exception as e:
@@ -3050,29 +3065,6 @@ def _drain_jobs():
         return 0
 
 
-def _append_jsonl_atomic(path, obj):
-    """一行 JSON 原子落盘：先写同目录临时文件 + fsync，再 append 到目标 + fsync。
-
-    2026-12-05 M5：原来直接 open("a")+write+flush，强杀/断电时末行可能截断。
-    临时文件保证「这一行」本身在 append 之前已经完整落盘；解析端仍容忍末行损坏。
-    """
-    rec = json.dumps(obj, ensure_ascii=False) + "\n"
-    d = os.path.dirname(path) or "."
-    tmp = os.path.join(d, ".interrupt.%d.%d.tmp" % (os.getpid(), threading.get_ident()))
-    with open(tmp, "w", encoding="utf-8") as tf:
-        tf.write(rec)
-        tf.flush()
-        os.fsync(tf.fileno())
-    with open(path, "a", encoding="utf-8") as f:
-        f.write(rec)
-        f.flush()
-        os.fsync(f.fileno())
-    try:
-        os.remove(tmp)
-    except OSError:
-        pass
-
-
 def _interrupt_unfinished(reason):
     """把还没终态的任务各写一行 JSONL（临时文件 + fsync 后 append，不靠进程退出的缓冲）。
     返回写入条数。tag 与 serial 的任务标签同构（task/<verb>@<owner>），方便和 反射日志.txt 对行。
@@ -3115,7 +3107,7 @@ def _interrupt_unfinished(reason):
                 "reason": "interrupted_by_shutdown",
                 "how": str(reason or "shutdown")}
         try:
-            _append_jsonl_atomic(INTERRUPT_LOG, line)
+            _落盘.append_line_atomic(INTERRUPT_LOG, line)
             n += 1
             log("DRAIN 中断任务 %s（%s，%s，age=%ss）已记入 %s" % (tid, line["tag"], line["was"], _age, INTERRUPT_LOG))
         except Exception as e:
@@ -3167,7 +3159,7 @@ def _job_drain_record(reason):
                      % (owner, tid)) if alive else
                     ("没有活的 runner 握锁：落盘 running 是残留，重启后 GET /job 会判 interrupted，可 POST /job/%s/resume 续跑" % tid)}
     try:
-        _append_jsonl_atomic(INTERRUPT_LOG, line)
+        _落盘.append_line_atomic(INTERRUPT_LOG, line)
         log("DRAIN job %s（step=%s，runner=%s）已记入 %s"
             % (tid, line["step"] or "-", ("活 pid=%d" % owner) if alive else "无锁主", INTERRUPT_LOG))
         return 1
@@ -3230,7 +3222,7 @@ def _request_drain_record(reason, snaps):
                 "how": str(reason or "shutdown"),
                 "note": _note}
         try:
-            _append_jsonl_atomic(INTERRUPT_LOG, line)
+            _落盘.append_line_atomic(INTERRUPT_LOG, line)
             n += 1
             log("DRAIN 界面动作 %s（seq=%s，%s，age=%ss，%s）已记入 %s"
                 % (line["tag"], seq, _was, _age, line["outcome"], INTERRUPT_LOG))
@@ -3349,8 +3341,11 @@ def _parse_max_jobs(raw):
 # ==== 2026-12-09（节点 b37afe1a）：策略.json 层 ====
 # 口径（整个服务只在这一处读这份文件，别处不要再读一遍）：
 #   · 只有 max_jobs 真生效：SPINE_MAX_JOBS > 策略.json:max_jobs > 默认 4；source 如实报 env/file/default。
-#   · danger_words / memory_budget_mb / yield_gate_ms / vision_mode **只声明、不接线**：
-#     回执里 effective 一律报代码现值，note 写明 declared-only；不改闸门判据、不改任何动词行为。
+#   · yield_gate_ms **真接线**（2026-12-14 债 act-declared-only-policy-keys）：策略.json 给了
+#     正整数就覆盖 闸门.MIN_USER_IDLE（进程内，_yield_gate 每次调用前设），回执 effective 报生效值。
+#   · danger_words / memory_budget_mb / vision_mode **不接**：它们在别的进程/别的层生效
+#     （危险词在 恢复.DANGER_WORDS、视觉模式在 SPINE_VISION_MODE/视觉分档.json、内存预算无实现），
+#     策略.json 写它们只进 policy_unsupported_keys，回执 supported:false + 真值出处，不当旋钮。
 #   · forbid_zero_concurrency 代码恒 true：策略写 false 也不采纳，回执 override_refused:true。
 #   · 文件缺失 / 坏 JSON / 字段缺 → 默认值 + policy_src="default"，不抛、不阻断启动。
 POLICY_FILE = os.path.join(SPINE_DIR, "策略.json")
@@ -3466,17 +3461,27 @@ def _policy_report():
     if MAX_JOBS_SRC == "env" and POLICY_SRC == "file" and _pos_int(_POLICY_RAW.get("max_jobs")) is not None:
         note += "；策略.json 的 %s 被 env 覆盖" % _POLICY_RAW.get("max_jobs")
     out["max_jobs"] = {"value": MAX_JOBS, "source": MAX_JOBS_SRC, "effective": MAX_JOBS, "note": note}
-    for key in ("danger_words", "memory_budget_mb", "yield_gate_ms", "vision_mode"):
+    # yield_gate_ms：真接线（_yield_gate 每次调用前写 闸门.MIN_USER_IDLE）。value/source/effective 同值。
+    _code_ms = _code_policy_value("yield_gate_ms")
+    _want_ms = _pos_int(_POLICY_RAW.get("yield_gate_ms")) if POLICY_SRC == "file" else None
+    _eff_ms = _want_ms if _want_ms is not None else _code_ms
+    out["yield_gate_ms"] = {
+        "value": _eff_ms, "source": ("file" if _want_ms is not None else "default"),
+        "effective": _eff_ms,
+        "note": ("真接线：覆盖 闸门.MIN_USER_IDLE=%dms（判据仍在 闸门.py，fail-closed 不变）" % _eff_ms)
+                if _want_ms is not None
+                else "策略.json 未声明；报代码现值（写正整数即生效）"}
+    # 这三个不接：真值在别的进程/别的层，写进策略.json 不算数 —— supported:false + 出处
+    for key, home in (("danger_words", "恢复.DANGER_WORDS（脊髓统进程内生效，反射服务改不到）"),
+                      ("memory_budget_mb", "代码里没有强制预算实现（注释里的 <300MB 只是目标）"),
+                      ("vision_mode", "SPINE_VISION_MODE 环境变量 / 视觉分档.json（启动期解析，早于 策略.json）")):
         code = _code_policy_value(key)
-        if POLICY_SRC == "file" and key in _POLICY_RAW:
-            val = _POLICY_RAW.get(key)
-            same = (val == code)
-            out[key] = {"value": val, "source": "file", "effective": code,
-                        "note": ("declared-only（本节点不接线；与代码现值%s）"
-                                 % ("相同" if same else "不同，真值仍是 effective"))}
-        else:
-            out[key] = {"value": code, "source": "default", "effective": code,
-                        "note": "策略.json 未声明；报代码现值（只声明项，不接线）"}
+        declared = (POLICY_SRC == "file" and key in _POLICY_RAW)
+        out[key] = {"value": (_POLICY_RAW.get(key) if declared else code),
+                    "source": ("file" if declared else "default"),
+                    "effective": code, "supported": False,
+                    "note": ("策略.json 写了 %r 但不支持：真值在 %s" % (_POLICY_RAW.get(key), home))
+                            if declared else ("不支持这个旋钮；真值在 %s" % home)}
     # forbid_zero_concurrency：代码恒 true
     fc = {"value": True, "source": "code", "effective": True,
           "note": "并发预算恒为正数（0 不是「不限」，是「关掉预算」）"}

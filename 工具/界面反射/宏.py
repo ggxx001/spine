@@ -13,6 +13,7 @@ library 只写 宏\ 下的模板/索引，不改引擎文件（弧.py / 脊髓�
 import argparse, contextlib, glob, io, json, os, re, statistics, subprocess, sys, tempfile, time
 
 SP = os.path.dirname(os.path.abspath(__file__))
+import 子进程尾 as _尾  # 债 flow-subprocess-json-tail-parse-dup：stdout 末个 JSON 回执只在这一处解析
 RE = os.path.join(r"D:\嘎嘎大鱼", "训练", "ui-detect", "真实事件")
 ARCF = os.path.join(SP, "弧.json")
 OUTD = os.path.join(SP, "宏")
@@ -200,8 +201,16 @@ def compile_arc(name, out=None, dry=False, window=None):
         # key/type 没有 --dry（真发键、真打字），所以含这两类动词时只做静态校验，绝不执行
         unsafe = [o["do"] for o in ops if o["do"] in ("key", "type", "msg", "drag")]
         if unsafe:
-            res["dry_run"] = {"mode": "static_only", "why": "含 %s，无 --dry 语义，不执行" % ",".join(sorted(set(unsafe))),
-                              "n_ops": len(ops)}
+            # 2026-12-14 债 act-macro-dry-static-only：不再只给一句 mode——把「哪几步不可预演、
+            # 为什么、能预演几步」列成显式清单，改一次参数不用先真跑一遍才知道覆盖到哪。
+            _blocked = [{"i": i, "do": o.get("do"), "why": "该动词没有 --dry 语义（会真发键/真打字/真拖/发消息）"}
+                        for i, o in enumerate(ops) if o.get("do") in ("key", "type", "msg", "drag")]
+            res["dry_run"] = {"mode": "static_only",
+                              "why": "含 %s，无 --dry 语义，不执行" % ",".join(sorted(set(unsafe))),
+                              "n_ops": len(ops),
+                              "not_previewable": _blocked,
+                              "previewable_n": max(0, len(ops) - len(_blocked)),
+                              "hint": "要整条预演：删掉/替换这些步再 dry；它们只能在真跑时验证"}
             print(json.dumps(res, ensure_ascii=False))
             return 0
         flat = []
@@ -263,13 +272,7 @@ def _live_probe(op):
         r = subprocess.run([sys.executable, "-X", "utf8", os.path.join(SP, "目标.py"), "resolve",
                             "--window", str(op["window"]), "--name", str(op["name"])],
                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
-        tail = (r.stdout or "").strip().splitlines()
-        d = {}
-        for L in reversed(tail):
-            try:
-                d = json.loads(L); break
-            except Exception:
-                continue
+        d = _尾.last_json(r.stdout) or {}
         cen = d.get("center") or d.get("at")
         return {"rc": r.returncode, "ok": bool(d.get("ok")), "at": cen, "rect": d.get("rect"),
                 "why": d.get("why"), "ms": d.get("ms"), "via": "resolve"}
@@ -283,14 +286,7 @@ def _live_probe(op):
             args += ["--" + k, str(v)]
     args.append("--dry")
     r = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
-    tail = (r.stdout or "").strip().splitlines()
-    d = {}
-    for L in reversed(tail):
-        try:
-            d = json.loads(L)
-            break
-        except Exception:
-            continue
+    d = _尾.last_json(r.stdout) or {}
     res = d.get("resolved") or {}
     return {"rc": r.returncode, "ok": bool(d.get("ok")), "at": d.get("at") or res.get("center"),
             "rect": res.get("rect"), "why": d.get("why"), "ms": d.get("ms")}
@@ -306,14 +302,7 @@ def _bake_probe(op):
             _args += ["--by", str(op["by"])]  # 网页/Electron 目标必须显式 --by web，否则 auto 不走网页层
         r = subprocess.run(_args,
                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
-        tail = (r.stdout or "").strip().splitlines()
-        d = {}
-        for L in reversed(tail):
-            try:
-                d = json.loads(L)
-                break
-            except Exception:
-                continue
+        d = _尾.last_json(r.stdout) or {}
         res = d.get("resolved") or {}
         return {"rc": r.returncode, "ok": bool(d.get("ok")), "at": d.get("at") or res.get("center"),
                 "rect": res.get("rect"), "handle": d.get("handle"), "by": res.get("by"),
@@ -329,14 +318,7 @@ def _probe_handle(op, handle, refind=False):
     if refind:
         args += ["--refind", "1"]
     r = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
-    tail = (r.stdout or "").strip().splitlines()
-    d = {}
-    for L in reversed(tail):
-        try:
-            d = json.loads(L)
-            break
-        except Exception:
-            continue
+    d = _尾.last_json(r.stdout) or {}
     res = d.get("resolved") or {}
     return {"rc": r.returncode, "ok": bool(d.get("ok")), "at": d.get("at") or res.get("center"),
             "rect": res.get("rect"), "why": d.get("why"), "reason": d.get("reason"),
@@ -477,13 +459,9 @@ def _ops_local(ops):
     r = subprocess.run([sys.executable, "-X", "utf8", os.path.join(SP, "脊髓统.py"), "ops",
                         "--ops", json.dumps({"ops": ops}, ensure_ascii=False), "--allow-write"],
                        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
-    lines = (r.stdout or "").strip().splitlines()
-    for ln in reversed(lines):
-        if ln.startswith("{"):
-            try:
-                return json.loads(ln)
-            except Exception:
-                continue
+    v = _尾.last_json(r.stdout)
+    if v is not None:
+        return v
     return {"ok": False, "rc": r.returncode, "why": "ops 子进程没有回 JSON：%s" % (r.stderr or "")[:300]}
 
 
@@ -988,14 +966,7 @@ def _run_sub(cmd, timeout):
     r = _sp.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
     lines = [L for L in (r.stdout or "").strip().splitlines() if L.strip()]
     tail = lines[-3:]
-    d = {}
-    for L in reversed(tail):
-        try:
-            d = json.loads(L)
-            break
-        except Exception:
-            continue
-    return r, d, tail
+    return r, (_尾.last_json(r.stdout) or {}), tail
 
 
 def _merge_params(t, sets):
@@ -1033,13 +1004,7 @@ def _ops_inline(ops, identity, owner):
         with contextlib.redirect_stdout(buf):
             rc = run(p, owner)
         txt = buf.getvalue().strip()
-        d = {}
-        for L in reversed(txt.splitlines()):
-            try:
-                d = json.loads(L)
-                break
-            except Exception:
-                continue
+        d = _尾.last_json(txt) or {}
         after = _read_json(p, {}) or {}
         return {"rc": rc, "ok": bool(d.get("ok")), "out": d,
                 "identity": after.get("identity"), "tail": txt[-400:]}
@@ -1147,10 +1112,11 @@ def _macro_kind_steps(steps):
 def _run_ok(rc, blob, expect=None):
     """子进程步的成败：rc==0 且（声明了 expect 时）输出里含它。
 
-    与 序列.py:2039（run 分支）同一条规则。序列 没把这条规则抽成模块级函数，本轮又不许改 序列.py，
-    所以它在 宏 里只留这**一处**拷贝——两边改动要一起看（报告里记了这条残差）。
+    2026-12-14（flow-macro-run-ok-last-copy）：这条规则现在只有一份实现——序列.run_step_ok。
+    这里只做转发，不再自带一份拷贝（原来两份并存，改一边忘另一边就会两个入口给相反答案）。
     """
-    return rc == 0 and ((expect in blob) if expect else True)
+    import 序列 as _S
+    return _S.run_step_ok(rc, blob, expect)
 
 
 def _macro_finish_step(T, S, tid, i, st, norm, item, ok, ms, run_id, started_at):
@@ -1428,6 +1394,7 @@ def _lib_run(a):
 
     # —— dry：只出计划。不建任务、不落盘、不执行（回执照旧，键一个不少）——
     if a.dry:
+        would_pause = False
         for i, st in enumerate(steps, 1):
             do = st.get("do")
             item = {"i": i, "do": do}
@@ -1447,12 +1414,18 @@ def _lib_run(a):
                 args = [str(x) for x in (st.get("args") or [])]
                 item.update({"verb": verb, "args": args, "ok": True, "would": _spine_cmd(verb, args)})
             elif do == "human":
-                item.update({"ok": True, "would": "停链交回人：" + str(st.get("text"))})
+                # 2026-12-14 债 act-macro-dry-step-ok-true：真跑时 human 步是 ok=False、paused=True
+                # 后 break 停链；dry 下原来记 ok=True 且 out.paused 恒 False，下游按 step.ok 汇总
+                # 会把「会停链」的计划读成全部通过。dry 只出计划，不给 pass——ok 记 None。
+                item.update({"ok": None, "would": "停链交回人：" + str(st.get("text")),
+                             "paused": True})
+                would_pause = True
             res.append(item)
         if post:
             post_res = [{"kind": p.get("kind"), "ok": None, "would": p} for p in post]
         out = {"ok": True, "dry": True, "id": t["id"], "risk": risk, "params": params, "n": n,
-               "ok_n": 0, "paused": False, "total_ms": int((time.time() - t0) * 1000),
+               "ok_n": 0, "paused": would_pause, "plan_paused": would_pause,
+               "total_ms": int((time.time() - t0) * 1000),
                "steps": res, "warnings": warns, "post": post_res, "post_fail": False,
                "note": "dry：只出计划，没有执行任何脚本/动作"}
         print(json.dumps(out, ensure_ascii=False, indent=1))

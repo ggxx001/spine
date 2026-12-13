@@ -181,6 +181,29 @@ def inject(receipt, verb, schema=None):
     return receipt
 
 
+_UNSET = object()
+
+
+def build(verb, layer, ok, why="", state=_UNSET, ms=None, **extra):
+    """动作层回执的唯一构造点（2026-12-14 债 act-receipt-missing-layer-contract-state）。
+
+    contract / layer / state 三字段不再靠每个出口自己记得写：
+      ok=True 且没显式给 state → state=True；ok=False 且没给 → state=False。
+    要表达三态里的 null（「不适用/没读到」）就显式传 state=None——这里不把 None 折成 False。
+    verb 与 layer 是必填位置参数：回执必须能说出「谁在哪一层、做了什么」。
+    只做字段拼装，不校验（热路径）：校验走 validate()，补 api_version 走 inject()。
+    """
+    d = {"ok": bool(ok), "verb": verb, "layer": layer,
+         "contract": api_version(),
+         "state": (bool(ok) if state is _UNSET else state)}
+    if why:
+        d["why"] = why
+    if ms is not None:
+        d["ms"] = int(ms)
+    d.update(extra)
+    return d
+
+
 def _main(argv):
     args = list(argv)
     path = None
