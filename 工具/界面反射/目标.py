@@ -1354,6 +1354,8 @@ def registered_ports():
 
 def _register_debug_port(port, pid, exe, window, url):
     """web_page_for_window 成功绑定 page 后，登记这个调试端口（覆盖更新）。"""
+    if locate_readonly():
+        return
     try:
         d = _read_debug_ports()
         d[str(port)] = {"pid": pid, "exe": exe or "", "window": (window or "")[:80],
@@ -1366,6 +1368,8 @@ def _register_debug_port(port, pid, exe, window, url):
 
 def _register_debug_port_fail(port, err):
     """端口绑定失败（超时/拒绝/复位，DEAD）时记 last_fail（不覆盖成功记录）。"""
+    if locate_readonly():
+        return
     try:
         d = _read_debug_ports()
         e = d.setdefault(str(port), {})
@@ -1947,6 +1951,21 @@ def _web_gate_refused(action, why, gate_kind, **扩展):
               "holder": "", "retry_after_ms": None, "retryable": False, "waiter": ""}
         _d.update(_ext)
         return _d
+
+
+# ==== 定位层只读闸（2026-12-14 债 locate-persist-side-effects）====
+# 定位（find/resolve/web_*）本该是只读动作，但历史上它会顺手落两份持久状态：
+# 调试端口.json（CDP 绑定成功/失败）与 学习到的元素.json（L0 缓存、视觉/UIA 回填）。
+# 这两处写的开关原来只靠「每个调用点自己记得传 dry / no_write」，新加一条查找路径忘传，
+# dry 试跑就会污染知识库。现在把 dry 提成进程内的显式状态：resolve 一进来就设，
+# 写入函数自己问 locate_readonly()，不再依赖调用点记不记得。
+_LOCATE_DRY = [False]
+
+def locate_readonly():
+    """此刻定位层是否只读（dry 上下文，或 SPINE_LOCATE_READONLY=1 强制全只读）。"""
+    if _LOCATE_DRY[0]:
+        return True
+    return os.environ.get("SPINE_LOCATE_READONLY", "").strip().lower() in ("1", "true", "yes", "on")
 
 
 RECLICK_TOL_PX = 2.0   # 点完复核的像素容差：tag 相同 + 四边最大偏差 <= 2px 才算「还是同一个」
@@ -2677,6 +2696,8 @@ def _l0_load():
 
 
 def _l0_save():
+    if locate_readonly():
+        return
     st = _l0_store()
     if not st.dirty:
         return
@@ -3160,6 +3181,10 @@ def _lib_load():
 
 
 def _lib_save(d, why):
+    if locate_readonly():
+        return {"action": why, "items": len(d.get("items") or []),
+                "version": d.get("version"), "windows": len(d.get("windows") or {}),
+                "backup": os.path.basename(BACKFILL_BAK), "skipped": "locate_readonly"}
     if not os.path.exists(BACKFILL_BAK):
         try:
             with open(LEARNED, "rb") as f:
@@ -4452,6 +4477,7 @@ def resolve(opt):
         except Exception:
             return _json({"ok": False, "why": "nth=%s 不是非负整数" % nth_raw, "next": "--nth 0"}, 2)
     dry = bool(opt.get("dry"))
+    _LOCATE_DRY[0] = dry          # 定位层只读闸：写入函数自己问，不靠调用点传参
     # 2026-11-30：整次查找的总预算（毫秒）。脊髓统.py 传下来；到点就跳过后面更贵的层，
     # 而不是让「视觉冷启 5s / 文本扫描 3s」把一条 find 拖到十几秒。
     try:
