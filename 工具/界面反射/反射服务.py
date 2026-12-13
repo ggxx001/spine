@@ -3119,6 +3119,45 @@ def _capabilities_doc():
                         "rss_mb": rss_mb, "rss_ok": rss_ok},
             "ms": int((time.time() - _t0) * 1000) % 100000}
 _JOBS = {}          # tid -> {"owner","started","pid","resume"}：本服务里在飞的 job（唯一权威）
+
+def _jobs_snapshot():
+    """`_JOBS` 的锁内快照。**读 _JOBS 一律走它**——直接 `set(_JOBS)` 会在别的线程
+    `_JOBS[tid] = …` 时抛 "dictionary changed size during iteration"（2026-12-14 核出 /ps 就这么读的）。
+    """
+    with _JOB_LOCK:
+        return dict(_JOBS)
+
+
+def _inflight():
+    """「现在有什么在飞」的**同源**四数：tasks（/task 提交即返回，内存） + jobs（本服务在跑的 job，
+    内存） + queued（serial 单 worker 队列里排着的） + leases（运行\\租约.json 里的活租约）。
+
+    2026-12-14（core-inflight-four-registries）：这四份本来就是四个域（TASKS / _JOBS / serial 队列 /
+    租约表），不该合并成一张——`/task` 提交即返回、`/job` 是有生命周期的对象、serial 是执行位、
+    租约是「谁在动手」的短租。这张表只做一件事：**同一个时刻、一次取齐**，让 /tasks、/jobs、/ps、
+    /metrics 回答「有几个在飞」时给的是同一份数，而不是各读各的。
+    """
+    with _TASK_LOCK:
+        n_tasks = len(TASKS)
+    n_jobs = len(_jobs_snapshot())
+    try:
+        with _QLOCK:
+            n_queued = len(_QLIVE)
+    except Exception:
+        n_queued = -1
+    try:
+        import 租约 as _L          # 函数内 import：反射服务模块级不背它，这一个计数是最轻的用法
+        n_lease = len(_L.listing())
+    except Exception as _e:
+        n_lease = -1
+        try:
+            log("INFLIGHT 租约计数失败：%s" % _e)
+        except Exception:
+            pass
+    return {"tasks": n_tasks, "jobs": n_jobs, "queued": n_queued, "leases": n_lease,
+            "max_jobs": MAX_JOBS, "read_in": "one-shot"}
+
+
 # 2026-12-08（review-1 m5）：启动扫描的收口结果，/health 里能看（每次启动重算）。
 _SWEEP = {"at": "", "scanned": 0, "cleared": [], "interrupted": [], "skipped_alive": [],
           "reaped": [], "reap_scanned": 0}
@@ -3990,7 +4029,7 @@ class H(BaseHTTPRequestHandler):
                                 "task": _e.get("task", ""), "remaining_s": _rem,
                                 "human": "%s 正在用 %s，剩 %ds" % (_e.get("owner"), _t, _rem)})
             self._send({"ok": True, "count": len(items), "tasks": items[-50:], "owners": _own_stats(_wl),
-                        "humans": _humans})
+                        "humans": _humans, "inflight": _inflight()})
             return
         if path.startswith("/task/"):
             tid = path[len("/task/"):].strip()
@@ -4017,14 +4056,15 @@ class H(BaseHTTPRequestHandler):
                 all_ = ("all=1" in self.path)
                 # 2026-12-08（review-3 m2/m3）：把服务自己手里在飞的 task_id 一并交给 ps_rows，
                 # 「服务在跑的」不受 mtime/状态两个过滤条件影响（默认视图里必须看得见）。
-                _keep = set(_JOBS)
+                _snap = _jobs_snapshot()
+                _keep = set(_snap)
                 rows = T.ps_rows(all_=all_, keep_ids=_keep)
                 for _r in rows:
                     _r["in_service"] = str(_r.get("task_id") or "") in _keep
                     if "running_in_service" not in _r:
                         _r["running_in_service"] = bool(_r["in_service"])
                 self._send({"ok": True, "count": len(rows), "rows": rows,
-                            "in_flight": len(_JOBS), "max_jobs": MAX_JOBS,
+                            "in_flight": len(_snap), "inflight": _inflight(), "max_jobs": MAX_JOBS,
                             "max_jobs_why": MAX_JOBS_WHY,
                             "running": sum(1 for x in rows if str(x.get("status")) == "running"),
                             "zombie": sum(1 for x in rows if str(x.get("status")) == "zombie")})
@@ -4043,7 +4083,7 @@ class H(BaseHTTPRequestHandler):
                 rows = T.recent(max(1, min(200, n)))
                 for _r in rows:
                     _r["state"] = _r.get("status")   # 别名，和 /job/<id> 保持一致
-                self._send({"ok": True, "count": len(rows), "jobs": rows})
+                self._send({"ok": True, "count": len(rows), "jobs": rows, "inflight": _inflight()})
             except Exception as e:
                 self._send({"ok": False, "error": str(e)}, 500)
             return
