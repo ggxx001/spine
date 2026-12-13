@@ -530,6 +530,13 @@ def budget_step(st, *, ws_bytes, private_bytes, now, dev, apply_action=None):
     return action, reason
 
 
+# 2026-12-14（sense-growth-baseline-mega）：growth_baseline 有 10 个出口，原来只有两个出口写
+# growth_gate，其余出口让它保留上一次的值——「现在是哪个阶段」只能靠猜。这里给每个出口一个
+# growth_stage 名（与 growth_gate 分开：growth_gate 是「最近一次判据原因」，会被 growth_step 覆写）。
+GROWTH_STAGES = ("not_ready", "warmup", "warm_seed", "warm_frozen", "wait_inflight",
+                 "wait_settle", "cold_seed", "frozen", "freeze_now", "warm_move", "steady")
+
+
 def growth_baseline(st, *, used_bytes, now, ready, loading, inflight, ready_at,
                     calls=0, settle_s=GROWTH_SETTLE_S):
     """给本次生命期定基线：ready、不在加载、无在飞请求、且 ready 已稳定 settle_s 秒。
@@ -543,6 +550,7 @@ def growth_baseline(st, *, used_bytes, now, ready, loading, inflight, ready_at,
     """
     used = int(used_bytes or 0)
     if not ready or loading:
+        st["growth_stage"] = "not_ready"
         return False
     # ==== 2026-12-07 fix-9（review-7 C1 / 指挥者 D1）：预热窗口不做判定 ====
     # 窗口 = [ready_at, ready_at+growth_warmup_s)。窗口内只把判据最大值记进 growth_settle_max，
@@ -558,6 +566,7 @@ def growth_baseline(st, *, used_bytes, now, ready, loading, inflight, ready_at,
         if not lo or used < lo:
             st["growth_base_min"] = used
         st["growth_gate"] = "warmup(%.0f/%.0fs)" % (float(now) - float(ready_at), warmup_s)
+        st["growth_stage"] = "warmup"
         return False
     # 预热窗口刚结束：把基线钉在窗口内的判据最大值（没有样本就用当前值）并直接冻结——
     # 窗口已经覆盖了加载爬坡与首次推理的常驻抬升，再走「静默 300s 才冻结」只会把稳态等成基线上移。
@@ -569,11 +578,13 @@ def growth_baseline(st, *, used_bytes, now, ready, loading, inflight, ready_at,
         st["growth_streak"] = 0
         st["baseline_source"] = "warm"
         st["growth_gate"] = "warm_baseline"
+        st["growth_stage"] = "warm_seed"
         return True
     if warmup_s > 0.0 and int(st.get("growth_base_bytes") or 0):
         # warm 基线已定：不再回抬、不再重算，冻结由上面那一步直接给出。
         st["baseline_source"] = "warm"
         if st.get("growth_frozen"):
+            st["growth_stage"] = "warm_frozen"
             return False
     if not int(st.get("growth_base_bytes") or 0):
         # 2026-12-06 fix-4（C4 端到端复测发现）：旧代码只要 inflight>0 就整段跳过，于是「请求连成一片」
@@ -597,9 +608,11 @@ def growth_baseline(st, *, used_bytes, now, ready, loading, inflight, ready_at,
     blind = bool(ready_at) and (float(now) - float(ready_at)) >= fb_s
     if int(inflight or 0) > 0:
         if not (blind and not int(st.get("growth_base_bytes") or 0)):
+            st["growth_stage"] = "wait_inflight"
             return False
         used = int(st.get("growth_settle_max") or 0) or int(st.get("growth_base_min") or used)
     if ready_at and (float(now) - float(ready_at)) < float(settle_s):
+        st["growth_stage"] = "wait_settle"
         return False
     # 2026-12-06（fix-1 复测发现）：只按「前 3 次识别」冻结太早——首次识别后还有一段常驻抬升，
     # 一轮识别完就冻结会把 1052→1165MB 这种台阶算成「增长」，restart 完又是同一个台阶，变成
@@ -616,8 +629,10 @@ def growth_baseline(st, *, used_bytes, now, ready, loading, inflight, ready_at,
         # 所以首次只定基线值，冻结统一走下面的「静默/强制」判定。
         st["growth_frozen"] = False
         st["growth_streak"] = 0
+        st["growth_stage"] = "cold_seed"
         return True
     if st.get("growth_frozen"):
+        st["growth_stage"] = "frozen"
         return False
     base0 = int(st["growth_base_bytes"])
     moved = False
@@ -642,7 +657,9 @@ def growth_baseline(st, *, used_bytes, now, ready, loading, inflight, ready_at,
     # 兜住「warm 窗口内识别数一直不足」的极端情况）。
     if aged and (int(calls or 0) >= GROWTH_WARM_CALLS or forced):
         st["growth_frozen"] = True
+        st["growth_stage"] = "freeze_now"
         return True
+    st["growth_stage"] = "warm_move" if moved else "steady"
     return moved
 
 
@@ -1413,6 +1430,9 @@ def health():
             # 否则长跑日志里只有「动作」没有「不动」，无法复盘。
             "growth_streak": int(_BUDGET.get("growth_streak") or 0),
             "growth_gate": str(_BUDGET.get("growth_gate") or ""),
+        # 2026-12-14：growth_baseline 的 10 个出口各写一个阶段名，这里透出来——
+        # growth_gate 是「最近判据原因」（会被 growth_step 覆写），这个是「定基线走到哪一步」。
+        "growth_stage": str(_BUDGET.get("growth_stage") or ""),
             # fix-9（D1/D2）：基线来源与预热窗口剩余、峰值涨幅——跑 A/跑 B 的读数都从这里取。
             "baseline_source": str(_BUDGET.get("baseline_source") or "cold"),
             "growth_warmup_s": float(_BUDGET.get("growth_warmup_s") or 0.0),
