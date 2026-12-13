@@ -931,13 +931,20 @@ def run_step_ok(rc, blob, expect=None):
     return rc == 0 and ((expect in blob) if expect else True)
 
 
-def _recover_attach(r, i, name, st_text, tr, evidence_path="", target=None):
-    """把恢复链判定（分类/策略/放弃）附到失败回执 r 上（原地改）。target 是定位目标短名。"""
+def _recover_attach(r, i, name, st_text, tr, evidence_path="", target=None, count=False):
+    """把恢复链判定（分类/策略/放弃）附到失败回执 r 上（原地改）。target 是定位目标短名。
+
+    `count=True` 表示**这条路上没有 恢复.drive**，本函数要负责把失败记进 Tracker（见下）。
+    """
     if _恢复 is None:
         return
     cls = _恢复.classify(r)
-    # 计数只由 恢复.drive 做（它负责重试与放弃）；这里再记一次会让同目标失败被算成 2 次，
-    # 真机上表现为「第一次失败就直接放弃、一次重试都没有」（2026-11-28 18:05 实测踩到）。
+    # 2026-12-14（债 flow-two-recovery-drivers）：任务模式（run_task）也挂 Tracker，但它没有
+    # 恢复.drive，没人 on_failure —— 于是 tr 永远 consecutive=0、should_give_up() 恒 False，
+    # 「失败计数」在任务模式里是空的。这里加参数而不是无条件计数：drive 那条路自己会记，
+    # 再记一次会让同目标失败被算成 2 次（2026-11-28 18:05 实测：第一次失败直接放弃）。
+    if count and tr is not None:
+        tr.on_failure(cls, target)
     pol = _恢复.retry_policy(cls, name, st_text)
     r["recovery"] = _恢复.receipt(
         cls, ok=False,
@@ -1954,7 +1961,7 @@ def _step_settle(i, name, st, before, pre_img, pt, t_ms, ok, msg, careful, pf, r
     return r, good, moved, pt   # pt 也带出去：重试换过落点，_plan 记的是最后那一下
 
 
-def _step_close(i, name, st, r, good, hooks, tr, results, before):
+def _step_close(i, name, st, r, good, hooks, tr, results, before, tr_count=False):
     """一步的收口：钩子 after（证明门）→ 恢复计数 → 时延行 → 追加回执。返回最终的 good。
 
     2026-12-07（任务对象 C2 复核门）：钩子可以把 good 翻成 False（断言不成立 → failed），
@@ -1971,7 +1978,8 @@ def _step_close(i, name, st, r, good, hooks, tr, results, before):
     if good and tr is not None:
         tr.on_success()
     if not good and tr is not None:
-        _recover_attach(r, i, name, json.dumps(st, ensure_ascii=False), tr, evidence_path=_ev(before))
+        _recover_attach(r, i, name, json.dumps(st, ensure_ascii=False), tr,
+                       evidence_path=_ev(before), count=tr_count)
     _step_timing_log(i, name, r.get("prof") or {}, r.get("ms"))
     if _TRACE_TIMING:
         _trace_print(i, name, r)
@@ -1995,7 +2003,7 @@ def _step_close(i, name, st, r, good, hooks, tr, results, before):
     return good
 
 
-def _run_once(steps, base=0, tr=None, _compile_off=False, hooks=None):
+def _run_once(steps, base=0, tr=None, _compile_off=False, hooks=None, tr_count=False):
     # 模式：显式 --careful 或清单里出现 gate/发布类 run → 自动 careful（多重验证）
     careful_flags = [s.get("mode") == "careful" or ("gate" in s) or ("run" in s and "投稿" in str(s.get("run"))) for s in steps]
     careful = ("--careful" in sys.argv) or any(careful_flags)
@@ -2141,7 +2149,7 @@ def _run_once(steps, base=0, tr=None, _compile_off=False, hooks=None):
         # 收进 _step_close——快路共用同一份字段，回执形状没有第二种。
         r, good, moved, _pt = _step_settle(i, name, st, before, _pre_img, _pt, _t_ms, ok, msg,
                                            careful, _pf, retried0=_type_repaste, moved=moved)
-        good = _step_close(i, name, st, r, good, hooks, _tr, results, before)
+        good = _step_close(i, name, st, r, good, hooks, _tr, results, before, tr_count=tr_count)
         if not good: return results, i
         _plan.append({"i": i, "kind": name, "at": _pt, "window": (st.get("window") or None), "rect": _rect_plan})
     if base == 0 and not _compile_off and _编译 is not None and _plan:
@@ -3516,7 +3524,7 @@ def run_task(task_id, steps, resume=False):
         else:
             res, failed = _run_once([st for _i, st in pending], base, tr,
                                     _compile_off=(base != 0),
-                                    hooks=_hooks)
+                                    hooks=_hooks, tr_count=True)
     except _TrueSourceWriteFault as _ft:
         # 2026-12-13（E3 / review-batchE2 C1）：真源写失败的唯一收口点。不许再穿出 _main_task。
         _ci = int(getattr(_ft, "step", 0) or _state.get("cur") or 0)
@@ -3538,6 +3546,19 @@ def run_task(task_id, steps, resume=False):
                                      (_state["stop"] or {}).get("reason")))
         return results, failed
     last = results[-1] if results else {}
+    # 2026-12-14（债 flow-two-recovery-drivers）：把任务模式自己的失败计数与「该不该放弃」
+    # 写进日志。**不据此停**——任务模式的停止语义是「失败即交人（_paused_row）」，比无任务
+    # 模式的「连续 3 步才停」更严；这里只让那套判据在任务模式下也有读数可查。
+    # 注意：**不许**在这里调 tr.should_give_up()——它有副作用（置 gave_up / give_up_reason），
+    # 而 gave_up 会被 _recover_attach 的 receipt 读进回执，测试按「第 1 步应跑完」直接判红。
+    if tr is not None and failed:
+        _tr_snap = tr.snapshot()
+        _would = (bool(_tr_snap.get("consecutive", 0) >= tr.max_consecutive)
+                  or any(c >= tr.max_same_target for c in (_tr_snap.get("target_fails") or {}).values())
+                  or bool(_tr_snap.get("gave_up")))
+        log("任务 %s 失败计数：连续 %d / 同目标 %s / 累计 %d；恢复链判「该放弃」=%s" % (
+            task_id, _tr_snap.get("consecutive"), _tr_snap.get("target_fails"),
+            _tr_snap.get("total"), _would))
     if failed and last.get("human_required"):
         return results, failed          # 交人：状态已由 _paused_row 转 paused，不再改
     if failed:
