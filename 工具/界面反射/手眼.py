@@ -34,6 +34,9 @@ BASE = r"D:\嘎嘎大鱼"
 SHOTS = os.path.join(BASE, "训练", "ui-detect", "shots", "_手眼")
 PY = r"C:\Users\28579\AppData\Local\Programs\Python\Python311\python.exe"
 sys.path.insert(0, HERE)
+import 视觉契约 as VC   # 2026-12-13：模板通道的超时/回执形状/失败分类收口（叶子模块）
+import 抓屏  # 2026-12-13（sense-screenshot-three-impls）：抓屏唯一实现（叶子模块）
+VIA = "template"        # 三出口统一用 via 区分：ocr-cli / worker / template
 
 def log(m): print(m, flush=True)
 
@@ -138,19 +141,29 @@ _LAST_JUDGE = None   # 最近一次 region 判定的明细（main 里复用，�
 
 
 def _grab_image(all_screens=True, tag="capture"):
-    """截图，失败重试 1 次并降级到主屏；仍失败返回 None。
-    2026-11-24 captain：重负载下真出现过 OSError('screen grab failed')。截图失败绝不能当成
-    「画面没变 = 点击失败」——调用方拿到 None 必须停手（phase=grab_failed），不许静默。"""
-    errs = []
-    for i in range(2):
+    """截图 → PIL.Image；失败返回 None。
+
+    2026-12-13（sense-screenshot-three-impls）：抓屏收成 抓屏.py 的唯一实现；这里保留原来的
+    对外形状（PIL / None）与 GRAB-FAILED 日志，只把「为什么没抓到」换成 kind+why 带出去。
+    all_screens=False 时只抓主屏——原来是重试时降级主屏，现在用矩形表达同一件事。
+
+    截图失败绝不能当成「画面没变 = 点击失败」——调用方拿到 None 必须停手（phase=grab_failed）。
+    """
+    box = None
+    if not all_screens:
         try:
-            return ImageGrab.grab(all_screens=(all_screens if i == 0 else False))
-        except Exception as e:
-            errs.append(repr(e)[:120])
-            time.sleep(0.15)
+            import ctypes
+            u = ctypes.windll.user32
+            box = (0, 0, int(u.GetSystemMetrics(0)), int(u.GetSystemMetrics(1)))
+        except Exception:
+            box = None
+    r = 抓屏.抓(box, as_pil=True)
+    if r["ok"]:
+        return r["img"]
     try:
-        log("GRAB-FAILED " + json.dumps({"phase": "grab_failed", "tag": tag, "errors": errs},
-                                        ensure_ascii=False))
+        log("GRAB-FAILED " + json.dumps({"phase": "grab_failed", "tag": tag,
+                                         "kind": r["kind"], "why": r["why"],
+                                         "errors": [r["why"]]}, ensure_ascii=False))
     except Exception:
         pass
     return None
@@ -248,13 +261,35 @@ def ahash(path):
     try: return json.loads(out.stdout).get("hash")
     except Exception: return None
 
-def _j(args):
-    out = subprocess.run([PY, os.path.join(HERE, "脊髓.py")] + args, capture_output=True, creationflags=0x08000000, text=True, encoding="utf-8", errors="replace")
-    try: return json.loads(out.stdout)
-    except Exception: return {"ok": False, "error": (out.stdout or out.stderr)[-300:]}
+def _finish(r, t0, **extra):
+    """模板通道回执收口：不删 score/box/thresh/mode/tpl_std 等旧字段，只补 ok 之外的 ms/via/boxes
+    和失败时的 why/cls。2026-12-13 以前这里只可能回 {"ok":False,"error":...} 或 None，
+    上层每条出口各猜一次；现在一个收口（叶子在 视觉契约.py）。"""
+    out = dict(r or {})
+    for k, v in extra.items():
+        out.setdefault(k, v)
+    if not out.get("ok") and not out.get("cls"):
+        why = str(out.get("why") or out.get("error") or "")
+        if "读不到" in why or "读图" in why or "比截图大" in why or "尺寸" in why:
+            out["cls"] = "bad_shape"
+        elif ("没找到" in why or "没有可辨" in why or "都没匹配" in why
+              or "没有同名" in why or "没到" in why):
+            out["cls"] = "not_found"
+        else:
+            out["cls"] = "unknown"
+    return VC.normalize(out, via=VIA, ms=int((time.time() - t0) * 1000))
+
+
+def _j(args, timeout_s=None):
+    """调 脊髓.py 的子进程出口：超时/拉不起来/回执不是 JSON 都折成契约失败。
+    2026-12-13：原来这条 subprocess.run 没有 timeout（卡住就整条链挂死），现在用
+    视觉契约.run_cli——硬超时取 TIMEOUT_S["template"]（120s，与 目标.py 同量级）。"""
+    return VC.run_cli([PY, os.path.join(HERE, "脊髓.py")] + list(args), via=VIA,
+                      timeout_s=(VC.TIMEOUT_S["template"] if timeout_s is None else timeout_s))
 
 def locate(shot, tpl, thresh=0.8, mode="color"):
-    return _j(["find", shot, tpl, str(thresh), "--mode", mode])
+    t0 = time.time()
+    return _finish(_j(["find", shot, tpl, str(thresh), "--mode", mode]), t0)
 
 KINDS = {"input_box": "输入框", "overlay": "弹窗", "close_btn": "关闭钮"}
 
@@ -279,20 +314,31 @@ def locate_kind(kind):
     return None
 
 def locate_any(shot, tpl):
-    """回退顺序：color → edge → 都没有就返回 None（交给通用腿）。
+    """回退顺序：color → edge → 都没有就回契约失败（ok:false/why/cls，不再回 None）。
     消融开关：REFLEX_NO_EDGE=1 关掉 edge 回退；REFLEX_NO_GEO=1 关掉几何启发。"""
+    t0 = time.time()
     r = locate(shot, tpl, 0.8, "color")
-    if r.get("ok"): r["used"] = "color"; return r
+    if r.get("ok"):
+        r["used"] = "color"
+        return r
+    c_why = r.get("why")
     if os.environ.get("REFLEX_NO_EDGE") == "1":
-        return None
+        return _finish({"ok": False, "why": "color 没匹配上（REFLEX_NO_EDGE=1 关了 edge 回退）",
+                        "color": {"score": r.get("score"), "why": c_why}}, t0)
     r = locate(shot, tpl, 0.85, "edge")
-    if r.get("ok"): r["used"] = "edge"; return r
-    return None
+    if r.get("ok"):
+        r["used"] = "edge"
+        return r
+    return _finish({"ok": False, "why": "color/edge 都没匹配上",
+                    "color": {"score": None, "why": c_why},
+                    "edge": {"score": r.get("score"), "why": r.get("why")}}, t0)
 
 def locate_text(shot, text):
     """OCR 找文字——定位降级链里最通用的一层。
     2026-11-22 加：模板会过期（界面改版就废），但「按钮上有字」这件事几乎不变。
-    这是「能应对没见过的界面」真正靠得住的那一层；代价是慢（整窗 OCR 约半秒）。"""
+    这是「能应对没见过的界面」真正靠得住的那一层；代价是慢（整窗 OCR 约半秒）。
+    2026-12-13：出/入都走 _finish，失败带 cls（win_ocr 加载失败算 unreachable）。"""
+    t0 = time.time()
     try:
         import importlib.util as _il
         from PIL import Image
@@ -301,22 +347,22 @@ def locate_text(shot, text):
         oc = _il.module_from_spec(_sp)
         _sp.loader.exec_module(oc)
     except Exception as e:
-        return {"ok": False, "why": "win_ocr 加载失败: %s" % str(e)[:80]}
+        return _finish({"ok": False, "why": "win_ocr 加载失败: %s" % str(e)[:80]}, t0, cls="unreachable")
     try:
         # 2026-11-22：手眼.py 里没有 cv2，只有 PIL + numpy；而且 PIL 读中文路径本来就比 cv2 稳。
         from PIL import Image as _Im
         img = _Im.open(shot).convert("RGB")
         lines = oc.ocr_pil(img)
     except Exception as e:
-        return {"ok": False, "why": "OCR 失败: %s" % str(e)[:80]}
+        return _finish({"ok": False, "why": "OCR 失败: %s" % str(e)[:80]}, t0)
     tgt = (text or "").replace(" ", "")
     if not tgt:
-        return {"ok": False, "why": "没给 text"}
+        return _finish({"ok": False, "why": "没给 text"}, t0, cls="bad_shape")
     for l in lines:
         if tgt in (l.get("text") or "").replace(" ", ""):
-            return {"ok": True, "box": [l["x"], l["y"], l["w"], l["h"]],
-                    "text": (l.get("text") or "")[:40], "lines": len(lines)}
-    return {"ok": False, "why": "OCR 没找到 %r（识别到 %d 行）" % (text, len(lines))}
+            return _finish({"ok": True, "box": [l["x"], l["y"], l["w"], l["h"]],
+                            "text": (l.get("text") or "")[:40], "lines": len(lines)}, t0)
+    return _finish({"ok": False, "why": "OCR 没找到 %r（识别到 %d 行）" % (text, len(lines))}, t0)
 
 
 FAIL_DIR = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "训练", "ui-detect", "失败样本"))
@@ -369,8 +415,10 @@ def _save_failure(shot, tpl, kind, text, trail):
 
 def locate_best(shot, tpl=None, kind=None, text=None):
     """统一优先级：color 模板 → edge 模板 → OCR 文字 → 几何启发 → 失败。
-    返回 {"ok":True,"box":[...],"src":"template_color|template_edge|ocr_text|heuristic"}
-    全失败时把现场存进 训练/ui-detect/失败样本/ 再返回 None。"""
+    返回 {"ok":True,"box":[...],"src":"template_color|template_edge|ocr_text|heuristic"}；
+    全失败时把现场存进 训练/ui-detect/失败样本/ 再回契约失败 {ok:false, why, cls}（不再回 None）。
+    2026-12-13：回 None 的那一版，三条出口里只有这里让上层写 `if not r` 兼容代码。"""
+    t0 = time.time()
     trail = []
     if tpl:
         r = locate(shot, tpl, 0.8, "color") or {}
@@ -401,7 +449,8 @@ def locate_best(shot, tpl=None, kind=None, text=None):
             box = locate_kind(kind)
             trail.append({"layer": "heuristic", "ok": bool(box)})
             if box:
-                return {"ok": True, "box": box, "src": "heuristic", "kind": kind, "thresh": None}
+                return _finish({"ok": True, "box": box, "src": "heuristic", "kind": kind,
+                                "thresh": None}, t0)
     else:
         trail.append({"layer": "heuristic", "skipped": "没给 kind"})
     saved = _save_failure(shot, tpl, kind, text, trail)
@@ -410,7 +459,8 @@ def locate_best(shot, tpl=None, kind=None, text=None):
             log(json.dumps({"failure_saved": saved, "trail": trail}, ensure_ascii=False))
         except Exception:
             pass
-    return None
+    return _finish({"ok": False, "why": "color/edge/OCR/几何四层都没命中", "trail": trail,
+                    "failure_saved": saved}, t0)
 
 def best_near(shot, tpl):
     """多命中时用「分数 + 离上次位置最近」取舍；没有历史点就直接取最高分。"""
@@ -429,15 +479,66 @@ def best_near(shot, tpl):
     lst2 = sorted(lst, key=lambda h: (dist(h), -h["score"]))
     return lst2[0]
 
-LEARNED = os.path.join(HERE, "学习到的元素.json")
+import 元素库
+
+# 2026-12-13（act-learned-json-read-modify-write）：路径可被环境变量指走，并发桩/回归才能隔离真库。
+LEARNED = (os.environ.get("SPINE_LEARNED_PATH") or os.environ.get("SPINE_LEARNED")
+           or os.path.join(HERE, "学习到的元素.json"))
+
+
+def _learned_path():
+    """库路径**每次现读** env：import 时锁定的话，换了 SPINE_LEARNED_PATH 也指不走（回归要能隔离真库）。"""
+    return (os.environ.get("SPINE_LEARNED_PATH") or os.environ.get("SPINE_LEARNED")
+            or os.path.join(HERE, "学习到的元素.json"))
+
+
+def _res(ok, **kw):
+    """统一回执：dict + bool(回执) 跟随 ok（元素库.Result）。"""
+    r = 元素库.Result(ok=bool(ok))
+    r.update(kw)
+    return r
+
+
+def _learned_write_atomic(data, path=None):
+    """元素库落盘的唯一原子写：唯一临时名（pid+微秒）→ flush/fsync → os.replace。
+
+    2026-12-13（element-store-bare-writes / 静态扫描 WHITELIST 点名的就是这个函数）：
+    手眼.py 里所有写库路径都把它当 writer 交给 元素库.edit()，别再各自 open(...,"w")。
+    """
+    p = path or _learned_path()
+    d = os.path.dirname(p)
+    if d:
+        try:
+            os.makedirs(d, exist_ok=True)
+        except Exception:
+            pass
+    tmp = "%s.tmp.%d.%d" % (p, os.getpid(), int(time.time() * 1000000))
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=1)
+            f.flush()
+            try:
+                os.fsync(f.fileno())
+            except Exception:
+                pass
+        os.replace(tmp, p)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except Exception:
+                pass
+    return p
+
 
 def learn_element(tpl_path, box, cx, cy):
-    """点成功后自动记一条「元素」：模板 + 中心点 + 时间。下次不用再裁模板。"""
-    try:
-        with open(LEARNED, encoding="utf-8") as f:
-            data = json.load(f)
-    except Exception:
-        data = {"items": []}
+    """点成功后自动记一条「元素」：模板 + 中心点 + 时间。下次不用再裁模板。
+
+    2026-12-13：读-改-写统一走 元素库.edit —— 跨进程文件锁 + 唯一临时名 + os.replace，
+    多进程并发 learn 同一元素时不再互相整份覆盖（改前是「后写覆盖前写」）。
+    回执 {"ok","created","template","used_count"}；created 区分「新建」与「已存在」，
+    拿不到锁时 ok=False + reason=lock_timeout（不再把自己当写成功）。
+    """
     name = os.path.splitext(os.path.basename(tpl_path))[0]
     tpl_copy = os.path.join(SHOTS, name + ".png")
     try:
@@ -446,54 +547,79 @@ def learn_element(tpl_path, box, cx, cy):
                 b.write(a.read())
     except Exception:
         tpl_copy = tpl_path
-    data.setdefault("items", [])
-    existed = False
-    for it in data["items"]:
-        if os.path.basename(it.get("template", "")) == os.path.basename(tpl_copy):
-            it["used_count"] = int(it.get("used_count", 0)) + 1
-            it["last_used"] = time.strftime("%Y-%m-%dT%H:%M:%S+08:00")
-            existed = True
-    if existed:
-        try:
-            with open(LEARNED, "w", encoding="utf-8") as f: json.dump(data, f, ensure_ascii=False, indent=1)
-        except Exception: pass
-        return False
-    if not any(i.get("template") == tpl_copy for i in data["items"]):
-        data["items"].append({"template": tpl_copy, "box": box, "center": [cx, cy],
-                              "learned_at": time.strftime("%Y-%m-%dT%H:%M:%S+08:00"),
-                              "used_count": 1, "last_used": time.strftime("%Y-%m-%dT%H:%M:%S+08:00")})
-        os.makedirs(os.path.dirname(LEARNED), exist_ok=True)
-        with open(LEARNED, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=1)
-        return True
-    return False
+    p = _learned_path()
+    state = {"created": False, "used_count": 0}
+    try:
+        with 元素库.edit(p, create=True, writer=_learned_write_atomic) as data:
+            data.setdefault("items", [])
+            existed = False
+            for it in data["items"]:
+                if os.path.basename(it.get("template", "")) == os.path.basename(tpl_copy):
+                    it["used_count"] = int(it.get("used_count", 0)) + 1
+                    it["last_used"] = time.strftime("%Y-%m-%dT%H:%M:%S+08:00")
+                    state["used_count"] = it["used_count"]
+                    existed = True
+            if not existed and not any(i.get("template") == tpl_copy for i in data["items"]):
+                data["items"].append({"template": tpl_copy, "box": box, "center": [cx, cy],
+                                      "learned_at": time.strftime("%Y-%m-%dT%H:%M:%S+08:00"),
+                                      "used_count": 1, "last_used": time.strftime("%Y-%m-%dT%H:%M:%S+08:00")})
+                state["created"] = True
+                state["used_count"] = 1
+    except 元素库.LockBusy as e:
+        return _res(False, reason="lock_timeout", lock_timeout=True, template=tpl_copy,
+                    holder=e.holder, retry_after_s=e.retry_after_s, why=str(e)[:160])
+    except 元素库.LockBroken as e:
+        return _res(False, reason="write_failed", template=tpl_copy, why=str(e)[:160])
+    except 元素库.BadStore as e:
+        return _res(False, reason="bad_store", template=tpl_copy, why=str(e)[:120])
+    except Exception as e:
+        # 改前口径：不让写盘异常漏进点击链路，但这次不算记上了（ok=False 才能和 created 分开）
+        return _res(False, reason="write_failed", template=tpl_copy, why=str(e)[:120])
+    return _res(True, created=state["created"], template=tpl_copy, used_count=state["used_count"])
+
 
 def bump_score(tpl_path, ok):
-    """脊髓自评：成功 +1、失败 -1；score<=-3 自动停用（不需要我判断）"""
-    try:
-        with open(LEARNED, encoding="utf-8") as f: data = json.load(f)
-    except Exception:
-        return None
+    """脊髓自评：成功 +1、失败 -1；score<=-3 自动停用（不需要我判断）
+
+    2026-12-13：整段读-改-写在 元素库.edit 的锁里，四路进程同时 bump 不再丢分。
+    回执 {"ok","attempts","success","score","score_gate","disabled"}；score_gate 取
+    ok / disabled（score<=-3 置停用）/ unknown（没读到条目或没拿到锁，分数没变）。
+    """
     name = os.path.basename(tpl_path)
+    p = _learned_path()
     hit = None
-    for it in data.get("items", []):
-        if os.path.basename(it.get("template", "")) == name:
-            it["attempts"] = int(it.get("attempts", 0)) + 1
-            it["success"] = int(it.get("success", 0)) + (1 if ok else 0)
-            it["score"] = int(it.get("score", 0)) + (1 if ok else -1)
-            it["last_try"] = time.strftime("%Y-%m-%dT%H:%M:%S+08:00")
-            if it["score"] <= -3:
-                it["disabled"] = True
-            hit = it
-    if hit is not None:
-        try:
-            with open(LEARNED, "w", encoding="utf-8") as f: json.dump(data, f, ensure_ascii=False, indent=1)
-        except Exception: pass
-    return hit
+    try:
+        with 元素库.edit(p, writer=_learned_write_atomic) as data:
+            for it in data.get("items", []):
+                if os.path.basename(it.get("template", "")) == name:
+                    it["attempts"] = int(it.get("attempts", 0)) + 1
+                    it["success"] = int(it.get("success", 0)) + (1 if ok else 0)
+                    it["score"] = int(it.get("score", 0)) + (1 if ok else -1)
+                    it["last_try"] = time.strftime("%Y-%m-%dT%H:%M:%S+08:00")
+                    if it["score"] <= -3:
+                        it["disabled"] = True
+                    hit = it
+    except 元素库.LockBusy as e:
+        return _res(False, reason="lock_timeout", lock_timeout=True, score_gate="unknown",
+                    holder=e.holder, retry_after_s=e.retry_after_s, why=str(e)[:160])
+    except 元素库.LockBroken as e:
+        return _res(False, reason="write_failed", score_gate="unknown", why=str(e)[:160])
+    except 元素库.BadStore as e:
+        return _res(False, reason="bad_store", score_gate="unknown", why=str(e)[:120])
+    except Exception as e:
+        return _res(False, reason="write_failed", score_gate="unknown", why=str(e)[:120])
+    if hit is None:
+        return _res(True, score_gate="unknown", disabled=False, why="库里没有这个模板")
+    gate = "disabled" if hit.get("disabled") and int(hit.get("score") or 0) <= -3 else "ok"
+    return _res(True, template=hit.get("template"), attempts=hit.get("attempts"),
+                success=hit.get("success"), score=hit.get("score"), score_gate=gate,
+                disabled=bool(hit.get("disabled")))
+
 
 def is_disabled(tpl_path):
+    # 只读：不起写锁（读不该阻塞写），走 元素库.load 的 v2 视图
     try:
-        with open(LEARNED, encoding="utf-8") as f: data = json.load(f)
+        data = 元素库.load(_learned_path())
     except Exception:
         return False
     name = os.path.basename(tpl_path)
@@ -502,51 +628,86 @@ def is_disabled(tpl_path):
             return True
     return False
 
+
 def touch_learned(tpl_path):
-    """用过一次就记账：used_count+1、刷新 last_used；顺带把 30 天没用的沉底。"""
-    try:
-        with open(LEARNED, encoding="utf-8") as f: data = json.load(f)
-    except Exception:
-        return
-    now = time.time()
+    """用过一次就记账：used_count+1、刷新 last_used；顺带把 30 天没用的沉底。
+
+    2026-12-13：记账那次读-改-写在锁里；prune 放到 with 外面 —— 嵌套 edit 只保证不死锁，
+    不合并两份内存视图（内层读盘时外层还没落盘，会把外层的改动顶掉）。
+    回执 {"ok","used_count","pruned"}；拿不到锁 ok=False + reason=lock_timeout，且不 prune。
+    """
     name = os.path.basename(tpl_path)
-    for it in data.get("items", []):
-        if os.path.basename(it.get("template", "")) == name:
-            it["used_count"] = int(it.get("used_count", 0)) + 1
-            it["last_used"] = time.strftime("%Y-%m-%dT%H:%M:%S+08:00")
+    p = _learned_path()
+    used = {"n": 0}
     try:
-        with open(LEARNED, "w", encoding="utf-8") as f: json.dump(data, f, ensure_ascii=False, indent=1)
-    except Exception: pass
-    prune_learned()
+        with 元素库.edit(p, writer=_learned_write_atomic) as data:
+            for it in data.get("items", []):
+                if os.path.basename(it.get("template", "")) == name:
+                    it["used_count"] = int(it.get("used_count", 0)) + 1
+                    it["last_used"] = time.strftime("%Y-%m-%dT%H:%M:%S+08:00")
+                    used["n"] = it["used_count"]
+    except 元素库.LockBusy as e:
+        return _res(False, reason="lock_timeout", lock_timeout=True, pruned=0,
+                    holder=e.holder, retry_after_s=e.retry_after_s, why=str(e)[:160])
+    except 元素库.LockBroken as e:
+        return _res(False, reason="write_failed", pruned=0, why=str(e)[:160])
+    except 元素库.BadStore as e:
+        return _res(False, reason="bad_store", pruned=0, why=str(e)[:120])
+    except Exception as e:
+        return _res(False, reason="write_failed", pruned=0, why=str(e)[:120])
+    pr = prune_learned()
+    return _res(True, used_count=used["n"], pruned=int(pr.get("moved") or 0),
+                prune_ok=bool(pr.get("ok")))
+
 
 def prune_learned(stale_days=30, hard_cap=200):
-    """长期没命中的沉底（不删，移到 stale），条目超上限也按 last_used 最旧的沉。"""
+    """长期没命中的沉底（不删，移到 stale），条目超上限也按 last_used 最旧的沉。
+
+    2026-12-13：整段在 元素库.edit 的锁里；moved==0 时不落盘（与改前 `if moved` 一致）。
+    回执 {"ok","moved","kept","stale"}；拿不到锁 ok=False + reason=lock_timeout。
+    """
+    moved = 0
+    kept = 0
+    p = _learned_path()
     try:
-        with open(LEARNED, encoding="utf-8") as f: data = json.load(f)
-    except Exception:
-        return 0
-    items = data.get("items", [])
-    stale = data.setdefault("stale", [])
-    now = time.time(); moved = 0
-    keep = []
-    for it in items:
-        try:
-            ts = time.mktime(time.strptime(it.get("last_used", it.get("learned_at"))[:19], "%Y-%m-%dT%H:%M:%S"))
-        except Exception:
-            ts = now
-        if (now - ts) > stale_days * 86400:
-            it["stale_why"] = "%d 天没命中" % stale_days; stale.append(it); moved += 1
-        else:
-            keep.append(it)
-    if len(keep) > hard_cap:
-        keep.sort(key=lambda i: i.get("last_used", ""), reverse=True)
-        stale.extend(keep[hard_cap:]); moved += len(keep) - hard_cap; keep = keep[:hard_cap]
-    data["items"] = keep
-    if moved:
-        try:
-            with open(LEARNED, "w", encoding="utf-8") as f: json.dump(data, f, ensure_ascii=False, indent=1)
-        except Exception: pass
-    return moved
+        with 元素库.edit(p, writer=_learned_write_atomic) as data:
+            items = data.get("items", [])
+            stale = data.get("stale")
+            stale = stale if isinstance(stale, list) else []
+            now = time.time()
+            keep = []
+            for it in items:
+                try:
+                    ts = time.mktime(time.strptime(it.get("last_used", it.get("learned_at"))[:19], "%Y-%m-%dT%H:%M:%S"))
+                except Exception:
+                    ts = now
+                if (now - ts) > stale_days * 86400:
+                    it["stale_why"] = "%d 天没命中" % stale_days
+                    stale.append(it)
+                    moved += 1
+                else:
+                    keep.append(it)
+            if len(keep) > hard_cap:
+                keep.sort(key=lambda i: i.get("last_used", ""), reverse=True)
+                stale.extend(keep[hard_cap:])
+                moved += len(keep) - hard_cap
+                keep = keep[:hard_cap]
+            data["items"] = keep
+            kept = len(keep)
+            if moved:
+                data["stale"] = stale
+            else:
+                kept = len(items)
+    except 元素库.LockBusy as e:
+        return _res(False, reason="lock_timeout", lock_timeout=True, moved=0,
+                    holder=e.holder, retry_after_s=e.retry_after_s, why=str(e)[:160])
+    except 元素库.LockBroken as e:
+        return _res(False, reason="write_failed", moved=0, why=str(e)[:160])
+    except 元素库.BadStore as e:
+        return _res(False, reason="bad_store", moved=0, why=str(e)[:120])
+    except Exception as e:
+        return _res(False, reason="write_failed", moved=0, why=str(e)[:120])
+    return _res(True, moved=moved, kept=kept)
 
 def remember_point(x, y):
     try:
@@ -1014,8 +1175,9 @@ def find_by_name_ranked(nm):
     降级（不参与 top-1、只作候选）：① 30 天未用（last_used 缺则按 learned_at）；
     ② 跨窗口 tag/learned_from 不匹配（在 find 命令里再判，见 2026-11-28 A4）。
     注意：status=candidate 是登记.py 的默认「未确认」态（当前 200/227 条），不是失效判据，这里不据此降级。"""
+    # 只读：不起写锁；顺带修掉改前 `json.load(open(...))` 不关文件描述符的漏
     try:
-        items = json.load(open(LEARNED, encoding="utf-8")).get("items", [])
+        items = 元素库.load(LEARNED).get("items", [])
     except Exception:
         return []
     out = []
@@ -1163,8 +1325,9 @@ def main():
         else: text = None
         r = locate_best(capture(), tpl, kind, text)
         log(json.dumps(r or {"ok": False}, ensure_ascii=False))
-        accept("统一定位", bool(r), str((r or {}).get("src")))
-        return 0 if r else 1
+        _ok = bool((r or {}).get("ok"))     # 2026-12-13：失败也回 dict 了，不能再用 bool(r)
+        accept("统一定位", _ok, str((r or {}).get("src")))
+        return 0 if _ok else 1
     if cmd == "find":
         nm = sys.argv[2] if len(sys.argv) > 2 else ""
         # 2026-11-22（剪辑线缺口 2）：可以显式指定「应该在哪个窗口上找」——
@@ -1208,6 +1371,7 @@ def main():
                 _r["why"] = "同名元素全在降级候选（跨窗口/失效/未用），不参与 top-1"
             else:
                 _r["why"] = "没有同名元素"
+            _r = _finish(_r, time.time(), cls="not_found")   # 2026-12-13：补 via/ms/cls，字段一个不删
             log(json.dumps(_r, ensure_ascii=False)); return 1
         cap = capture(); r = locate(cap, tpl)
         r["name"] = nm; r["tpl"] = tpl; r["tag"] = _tag; r["window"] = _title
@@ -1232,6 +1396,7 @@ def main():
             r["unverified"] = True
             r["best_score"] = r.get("score")
             r["box"] = None
+            r["boxes"] = []      # 2026-12-13：box 拿掉了，派生的 boxes 不能还留着旧框
         log(json.dumps(r, ensure_ascii=False)); return 0 if r.get("ok") else 1
     if cmd == "see":
         cap = capture(); r = locate(cap, sys.argv[2])
@@ -1241,9 +1406,13 @@ def main():
         tpl = sys.argv[2]
         before = capture()
         r = locate_any(before, tpl)
-        if not r:
+        if not (r or {}).get("ok"):
             bump_score(tpl, False)
-            log(json.dumps({"ok": False, "error": "color/edge 都没匹配上"}, ensure_ascii=False))
+            _f = dict(r or {})
+            _f.setdefault("ok", False)
+            _f.setdefault("why", "color/edge 都没匹配上")
+            _f.setdefault("cls", "not_found")
+            log(json.dumps(_f, ensure_ascii=False))
             accept("点击-定位", False, "color+edge 都失败，需要通用腿")
             return 4
         hit = best_near(before, tpl)
@@ -1263,7 +1432,9 @@ def main():
             bump_score(tpl, True)
             remember_point(cx, cy)
             touch_learned(tpl)
-            if learn_element(tpl, r["box"], cx, cy):
+            _le = learn_element(tpl, r["box"], cx, cy)
+            # 2026-12-13：回执改成 dict 了——只有真新建才说「记为新元素」，撞上已存在的条目不再误报
+            if _le.get("created"):
                 log("已记为新元素：" + os.path.basename(tpl))
         time.sleep(1.2)
         if JUDGE_MODE == "region" and _LAST_JUDGE:

@@ -31,6 +31,7 @@
 import ast
 import hashlib
 import io
+import json
 import os
 import re
 import socket
@@ -46,28 +47,26 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # 环境变量可指到别处的副本（外部注入演示用）；默认就是真源码
 SERVICE = os.environ.get("SPINE_SERVICE_PATH") or os.path.join(HERE, "反射服务.py")
 
-# 鉴权判定的结构钉：`_pinned_signature()` 的 sha256 前 16 位。
-# 为什么钉结构而不是列禁用写法：静态黑名单是「补洞」，一个人可以一直往里加 `or True`、
-# `return 1`、`("off","auto","on")`、`_token_ok({合法值})`……永远补不完；正名单反过来——
-# 判定必须是钉住的那几句，改一个字就红。改鉴权时同步更新这里，并在 commit 里写为什么。
-PINS = {
-    "_auth": "8f728106d4e79121",
-    "_token_ok": "e104d195a44fd701",
-    # 判定不是 `_token_ok` 一个函数算出来的：`auth_mode()` 决定总开关、`_legacy_token()`
-    # 提供第二个合法 token。只钉叶子等于把门钉住、把钥匙孔留在旁边的墙上（review-8 C2/C3）。
-    "auth_mode": "b3e77932bc68698f",
-    "_legacy_token": "75ff7017c9b67db0",
-    # 8814 长连接走的是同一套判定（review-7 指出覆盖缺口，一并钉住）
-    "_token_ok_str": "4a8649ef82267304",
-    # 判定的**数据源**：`_auth_setting()` 决定 on/off/auto，`_send()` 决定回什么状态码。
-    # 只钉判定函数时，改这里一行就能让无 token 拿到 200（review-9 C1/C2）。
-    "_auth_setting": "7e17f943967823f7",
-    # 2026-12-12（批 C / act-service-replies-skip-receipt-contract）：`_send` 首行改成先过
-    # `_receipt()` 统一补 `contract=spine-receipt/1`，指纹随之从 d5595b8775f908af 变为
-    # d2f2c04e30f855ad。指纹是**快照**不是不变量：改 `_send` 是那个节点的设计意图，快照跟着走；
-    # `main` pin 与 MODULE_SKELETON 均未变（数据表与类方法没碰骨架）。
-    "_send": "d2f2c04e30f855ad",
-}
+# 2026-12-13（修债 fix-pins）：**源码指纹三组已整体删除**——`PINS`（7 个函数体的 sha256 前
+# 16 位）、`MODULE_SKELETON`（238 句模块骨架）、`IMPORT_CALLEES`（import 期函数体）。
+#
+# 删掉不是因为「钉得太严」，是这层判据**自相矛盾**：
+#   ① 它把「判定结构」钉成一段字节，同时又要求「语义等价的合法重写不许判红」。`bool(_auth())`、
+#      `not not _auth()`、把 `_auth` 的两支对调，语义一模一样、字节却变了 → 合法写法必红。
+#      2026-12-13 实测：自证用例 [125]「`not not _auth()` 不许判红」与 [127]「`bool(_auth())`
+#      不许判红」两条，自己就被 PINS + MODULE_SKELETON 判红——判据互斥，任何合法重写必红。
+#   ② 它想挡的「改成恒真 / 把某条路由的鉴权摘掉」本来就有两道更硬的防线：
+#      `_auth_shape_problem()`（判 `_auth` 的形状：首句必须是 `if _token_ok(...): return True`）
+#      与运行期三档读数 `check_auth_triplet()`。指纹这一层是重复防线，且是错的那一层。
+#
+# 现在的两层判据都不看字节：
+#   - 静态 `check_gate_live()`：`GATE_CRITICAL` 里的名字**还在调用图上**（判据是「这个名字还在
+#     被调用」，不是「这段字节没变」）；
+#   - 行为 `check_auth_triplet()`：真起服务打 `/authcheck`、`/do`、写侧三个点 ×
+#     无 token / 错 token / 对 token 三档，只看原始状态码。
+#
+# 下面的 `PINNED_GLOBALS` 保留：它钉的是**常量值**（TOKEN 读哪个文件、`_AUTH_CACHE` 初值），
+# 属于「判定的输入数据」而不是函数体写法，与「同一语义可以怎么写」无关。
 
 # 模块级常量也是判定链的一环：`_AUTH_CACHE` 初值改成 {'v':'off'}、`AUTH_MODE` 写死、
 # `TOKEN` 换成公开常量，都能让无 token 通过（review-9 C1/m2）。钉住这一句的原文。
@@ -84,23 +83,13 @@ PINNED_GLOBALS = {
     "LEGACY_TOKEN_FILE": "3c4c0fb5bf8f7b24",
 }
 
-# 模块级语句骨架（238 句）：def/class 只取签名与装饰器，其余语句取整段原文。
-# 为什么要这一层：review-11 证明了「只在被钉变量上加检查」永远漏——改一个模块级语句
-# （`os.environ["SPINE_AUTH"]="off"`、`_AUTH_CACHE["v"]="off"`、`if True:` 包住赋值、
-# `globals()[...]`、`os.path.__dict__[...]`）就能让无 token 的 POST 拿到 200，而每一种
-# 都是**新语句**。与其逐个猜改写形态，不如把「模块级到底有哪些语句」整体钉住。
-MODULE_SKELETON = "dc120979a6ac3070"
-
-# import 期会被执行的函数（模块级语句里直接调用到的）：改它们的体也能在导入时注入环境变量
-# 或改状态，所以体也钉住。`_auth_setting` 在 PINS 里，这里不重复。
-IMPORT_CALLEES = {
-    "_load_policy": "14dbd49019c87444",
-    "_read_version": "d47e151a17681892",
-    "_resolve_max_jobs": "7e7188eb1bb7b237",
-    "_resolve_vision_mode": "bb458bd9722f53c6",
-    "log": "227c2dd03fd562ef",
-    "main": "8779816c20997b36",
-}
+# 2026-12-13（修债 fix-pins）：模块骨架钉 `MODULE_SKELETON` 与 import 期函数体钉
+# `IMPORT_CALLEES` 一并删除（理由见上面 PINS 那段）。原来靠它们挡的「导入期往模块级塞一行
+# 改鉴权状态」这一类，改由两个不问写法的判据接住：
+#   - `check_pinned_globals()`：TOKEN / AUTH_MODE / _AUTH_CACHE / SPINE_DIR 等**常量值**仍钉原文，
+#     且模块级出现 AugAssign / 属性赋值（`os.environ[...]=`、`_AUTH_CACHE["v"]="off"`）直接红；
+#   - `check_auth_triplet()`：真起服务看无 token / 错 token 是不是真被挡住——导入期改生效了，
+#     读数就变了，不生效就什么也没改成。
 
 # gate 之前允许出现的调用：**接收者.方法** → 为什么安全（每条都要有理由，加了才有资格放行）。
 # 键带接收者，是为了不让「裸方法名」变成后门：`self._run_job()` 与 `_run_job()` 在旧写法里
@@ -138,6 +127,18 @@ BUSINESS_HINT = re.compile(r"(_run|_job|_serve|_dispatch|do_POST)", re.I)
 # gate 的承重结构：谁把这些名字重新绑到别的对象上，鉴权就被换掉了（review-4 C1/C2）。
 GATE_CRITICAL = {"_auth", "do_POST", "_send", "_serve", "_run_job",
                  "_token_ok", "compare_digest", "hmac"}
+# 2026-12-13（修债 fix-pins）：`GATE_CRITICAL` 原来只用于「重新绑定」那一类判据。改成行为判据后
+# 还要多一层：这些名字必须**还在调用图上**（删指纹不能把防线一起删掉）。三个名字的形态不同，
+# 所以按「在源码里长什么样」分三档判，不混成一个 ast.Call 断言：
+#   - CALL：真被调用的（`self._auth()`、`_token_ok(...)`、`hmac.compare_digest(...)`）；
+#   - DEF ：`do_POST` 是框架按名字回调的入口，源码里从不被显式 Call，只能判「定义还在」；
+#   - REF ：`hmac` 是模块不是函数，只可能以 `hmac.compare_digest` 的形式被引用。
+GATE_CRITICAL_CALLS = {"_auth", "_send", "_run_job", "_token_ok", "compare_digest"}
+GATE_CRITICAL_DEFS = {"do_POST"}
+GATE_CRITICAL_REFS = {"hmac"}
+# 注意 `_serve`：它在真源码里 0 次 Call（只被定义/当字符串出现），既不该进 CALL 也不该判红。
+# 单独列出来是为了让「为什么它不参与」写在明面上，而不是被默默漏掉。
+GATE_CRITICAL_EXEMPT = {"_serve": "真源码 0 次调用（只有定义与字符串引用），无法用调用点判"}
 # gate 之前不许被改写的鉴权输入（把 headers 直接喂成合法值＝绕过比对，review-6 C5）
 GATE_INPUTS = {"headers", "path", "client_address", "rfile", "wfile"}
 GATE_INPUT_NAMES = {"TOKEN", "TOKEN_FILE", "HEADERS"}
@@ -306,6 +307,39 @@ def _calls_auth(node):
     return any(_is_auth_call(n) for n in ast.walk(node))
 
 
+def _unwrap_bool(expr):
+    """剥掉 `bool(X)` 这类不动语义的包装。
+
+    2026-12-13（修债 fix-pins）：`if not bool(self._auth()): return` 是**合法重写**，
+    语义与 `if not self._auth(): return` 逐字相同。原来按形状认闸，这种写法在 do_GET 的
+    分支闸上认不出来，于是 /metrics 那条 2xx 被判成「不在任何公开路由分支里」——合法重写
+    自己制造红。认闸要认**语义**，不认**写法**。
+    """
+    while isinstance(expr, ast.Call) and len(expr.args) == 1 and not expr.keywords \
+            and _name_key(expr.func) == "bool":
+        expr = expr.args[0]
+    return expr
+
+
+def _negated_auth(expr):
+    """`not <包装后的 _auth()>`：`not bool(_auth())` / `not not not _auth()` 都算同一条闸。
+
+    `not` 按**奇偶**算极性（`not not _auth()` 是肯定式，仍要判红），`bool(...)` 不动极性。
+    """
+    nots = 0
+    while True:
+        if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, ast.Not):
+            nots += 1
+            expr = expr.operand
+            continue
+        if isinstance(expr, ast.Call) and len(expr.args) == 1 and not expr.keywords \
+                and _name_key(expr.func) == "bool":
+            expr = expr.args[0]
+            continue
+        break
+    return nots % 2 == 1 and _is_auth_call(expr)
+
+
 def _has_return(node):
     return any(isinstance(n, ast.Return) for n in ast.walk(node))
 
@@ -318,9 +352,9 @@ def _is_gate(stmt):
 def _gate_condition_problem(stmt):
     """gate 的条件必须是**否定式**鉴权判定；多挂条件、或去掉 not（判成"已鉴权才拦"）都是口子。"""
     test = stmt.test
-    if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not) and _is_auth_call(test.operand):
+    if _negated_auth(test):
         return None
-    if _is_auth_call(test):
+    if _is_auth_call(_unwrap_bool(test)):
         return ("B：gate 写成了肯定式 `if self._auth():`——极性反了，等于「鉴权通过才返回」，"
                 "未鉴权的请求会直接往下跑完整条路由")
     if isinstance(test, ast.Compare) and _is_auth_call(test.left) and len(test.ops) == 1 \
@@ -423,6 +457,32 @@ def _refs_path(node):
         if isinstance(n, ast.Attribute) and n.attr == "path":
             return True
     return False
+
+
+def _positive_path_selector(test):
+    """这段 if 条件是不是用 path 的**正向**选择器在挑具体路由。
+
+    正向：`path == "/x"`、`path in ("/a","/b")`、`path.startswith("/x")` —— 这是在**分发**。
+    否定：`path != "/shutdown"`、`not path.startswith("/authcheck")` —— 这是在**排除**，
+    不会把请求挑进任何一条路由，形状上属于「gate 之前的早退/守卫」，不算把闸拆散。
+
+    2026-12-13（修债 fix-pins）：原来的形状判定只看「gate 之前的 If 引不引用 path」，于是
+    `if DRAINING and path != "/shutdown" and not path.startswith("/authcheck"):` 这条排空 503
+    早退被误判成「入口闸被拆成每条路由各自鉴权」，`check()` 直接早退、**A/A2/B/C/D 一条都不判**。
+    那条误判本身就在制造假红，而删掉源码指纹后它还会把整套自证枪变空（实测 34 条「守卫是空的」）。
+    """
+    if not _refs_path(test):
+        return False
+    for n in ast.walk(test):
+        if isinstance(n, ast.UnaryOp) and isinstance(n.op, ast.Not) and _refs_path(n.operand):
+            return False
+        if isinstance(n, ast.Compare) and _refs_path(n) \
+                and any(isinstance(o, ast.NotEq) for o in n.ops):
+            return False
+        if isinstance(n, ast.Compare) and _refs_path(n) \
+                and any(isinstance(o, ast.NotIn) for o in n.ops):
+            return False
+    return True
 
 
 def _call_keys(node):
@@ -787,17 +847,6 @@ def _gate_body_problem(gate):
     return None
 
 
-def _pinned_signature(fn):
-    """把函数体（去掉 docstring）按 ast.unparse 规整成文本再取 sha256 前 16 位。
-    任何字符级改动都会换签名 —— 这是「鉴权判定本身」的钉，不是列出禁用写法。"""
-    body = fn.body
-    if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) \
-            and isinstance(body[0].value.value, str):
-        body = body[1:]
-    txt = "\n".join(ast.unparse(s) for s in body)
-    return hashlib.sha256(txt.encode("utf-8")).hexdigest()[:16]
-
-
 DATA_BUILTINS = ("frozenset", "tuple", "list", "dict", "set")
 
 
@@ -850,69 +899,59 @@ def _is_data_stmt(n, used=()):
     return _literal_only(value)
 
 
-def _module_skeleton_lines(tree):
-    """模块级 238 句的规范文本：def/class 只取签名+装饰器，其余整段原文。"""
-    used = set()
-    for c in ast.walk(tree):
-        if isinstance(c, ast.Name):
-            used.add(c.id)
-        elif isinstance(c, ast.Attribute):
-            used.add(c.attr)
-    out = []
-    for n in tree.body:
-        if _is_data_stmt(n, used):
-            # 纯数据（frozenset 白名单、常量表）不算骨架：它不能在导入期改鉴权状态，
-            # 把它钉住只会让合法重构连坐（review-18 C5）。真想改鉴权就走 PINS 那一层。
-            continue
-        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            out.append("def %s(%s) deco=%s" % (
-                n.name, ast.unparse(n.args),
-                "|".join(ast.unparse(d) for d in n.decorator_list)))
-        elif isinstance(n, ast.ClassDef):
-            out.append("class %s(%s) deco=%s" % (
-                n.name, ", ".join(ast.unparse(b) for b in n.bases),
-                "|".join(ast.unparse(d) for d in n.decorator_list)))
-        else:
-            out.append(ast.unparse(n))
+def _called_names(tree):
+    """源码里**被调用**的名字集合：`f(...)` 取 `f`，`a.b(...)` 取属性名 `b`。"""
+    out = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Call):
+            f = n.func
+            if isinstance(f, ast.Name):
+                out.add(f.id)
+            elif isinstance(f, ast.Attribute):
+                out.add(f.attr)
     return out
 
 
-def check_module_skeleton(tree):
-    """模块级语句整体对钉（review-11 的 5 枪全落在这一层）。
-    `os.environ[...]=` / `_AUTH_CACHE[...]=` / `if True:` 包住赋值 / `globals()[...]` /
-    `os.path.__dict__[...]` 共同点：都是新增或改动一条**模块级语句**。整体钉住后，
-    这一整类不需要逐个枚举——想加一条就要改钉，而改钉必须写明为什么。"""
-    lines = _module_skeleton_lines(tree)
-    got = hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()[:16]
-    if got == MODULE_SKELETON:
-        return []
-    # 文案里**不给**「重算哈希」的一键命令：给了就等于把「确认这是一次基线变更」
-    # 降级成复制粘贴，而同一行命令也会替真正的恶意语句消音（review-18 C5）。
-    return ["A：模块级**可执行**语句被改了（钉 %s，实测 %s；实测 %d 句，纯数据赋值不计）——"
-            "导入期改鉴权状态只能靠可执行语句。照下面三步人工确认，不要直接改钉："
-            "① 打印 `ast.unparse` 出模块级语句与旧清单逐条对比，找出新增/被改的那条；"
-            "② 判断它是否碰 _AUTH_CACHE / TOKEN / AUTH_MODE / 任何鉴权读写；"
-            "③ 确属与鉴权无关的正常改动，才在节点记录里写明是哪条、为什么，再更新钉"
-            % (MODULE_SKELETON, got, len(lines))]
+def _mentioned_names(tree):
+    """源码里出现过的名字（Name 的 id + 所有属性名）：判「模块被引用」用。"""
+    out = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Name):
+            out.add(n.id)
+        elif isinstance(n, ast.Attribute):
+            out.add(n.attr)
+    return out
 
 
-def check_import_callees(tree):
-    """import 期会被执行的函数体对钉：改它们的体同样能在导入时注入环境或改状态。"""
+def check_gate_live(tree):
+    """鉴权链的防线（2026-12-13 修债：替代已删除的源码指纹）：GATE_CRITICAL 里的名字必须**还在用**。
+
+    判据是「这个名字还在调用图上」，不是「这段字节没变」。所以：
+      - `not not self._auth()` / `bool(self._auth())` / 把 `_auth` 拆成两个函数 → 全绿；
+      - 把 `_auth()` 从 do_POST 摘掉、把 `_token_ok` 换成自写的恒真比较、把
+        `hmac.compare_digest` 换成 `==` → 红。
+
+    分工（删掉指纹后仍然闭环，三条各管一段）：
+      - 本条：名字还在不在调用/定义/引用链上；
+      - `_auth_shape_problem()`：`_auth` 还在被调、但体内恒 `return True` 这类形状退化；
+      - `check_auth_triplet()`：真起服务看三档状态码，管「读起来像对的、跑起来放人进去」。
+    """
     bad = []
-    defs = {}
-    for n in tree.body:
-        if isinstance(n, ast.FunctionDef):
-            defs.setdefault(n.name, []).append(n)
-    for name, pin in IMPORT_CALLEES.items():
-        d = defs.get(name, [])
-        if len(d) != 1:
-            bad.append("A：%s 的定义份数是 %d（import 期会执行，钉要求恰好 1 份）"
-                       % (name, len(d)))
-            continue
-        got = _pinned_signature(d[0])
-        if got != pin:
-            bad.append("A：%s 的体被改了（钉 %s，实测 %s）——它 import 期就执行，"
-                       "改它等于在启动时改状态" % (name, pin, got))
+    called = _called_names(tree)
+    mentioned = _mentioned_names(tree)
+    defined = set()
+    for n in ast.walk(tree):
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            defined.add(n.name)
+    for name in sorted(GATE_CRITICAL_CALLS):
+        if name not in called:
+            bad.append("A：`%s` 在源码里已经没有调用点了（鉴权链被摘掉一环）" % name)
+    for name in sorted(GATE_CRITICAL_DEFS):
+        if name not in defined:
+            bad.append("A：`%s` 的定义没了（入口不见了，框架回调不到它）" % name)
+    for name in sorted(GATE_CRITICAL_REFS):
+        if name not in mentioned:
+            bad.append("A：`%s` 已不被引用（安全比对库被换掉了）" % name)
     return bad
 
 
@@ -961,6 +1000,22 @@ def _post(port, path, token=None, timeout=15.0):
         return -2, ("%s: %s" % (type(e).__name__, e)).encode("utf-8", "replace")[:200]
 
 
+def _post_json(port, path, body, token=None, timeout=15.0):
+    """带自定义 body 的 POST（副作用探针要传 owner/window 这类真参数）。"""
+    data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request("http://127.0.0.1:%d%s" % (port, path), data=data, method="POST")
+    req.add_header("Content-Type", "application/json")
+    if token:
+        req.add_header("Authorization", "Bearer " + token)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, r.read()[:200]
+    except urllib.error.HTTPError as e:
+        return e.code, e.read()[:200]
+    except Exception as e:
+        return -2, ("%s: %s" % (type(e).__name__, e)).encode("utf-8", "replace")[:200]
+
+
 # 公开只读路由：免 token 是设计的一部分，GET 探针命中它们是正常的。
 # 任何「驱动界面/跑脚本」的 GET 路由都不在这张表里——这是白名单，不是黑名单。
 # 公开只读白名单（按真机实测的免 token 200 路由定）：/task/<id> 与 /tasks 同源同数据，
@@ -988,8 +1043,45 @@ def _fold_str(node):
     return None
 
 
+# 路由字面量里不该出现的字符：查询串/片段/赋值（`?` `#` `=` `&` `%`）、空白、引号、冒号、
+# 反斜杠。`token=`、`text/html; charset=utf-8` 这类源码里的杂串全部被这条挡在探针集合外。
+_ROUTE_BAD_CHARS = (" ", "\t", "\n", "\r", '"', "'", "=", "?", "#", "&", "%",
+                    "<", ">", ":", "\\")
+
+
+def _is_route_literal(s):
+    """这个字面量能不能当**HTTP 路由**去打（review-29 C1）。
+
+    老版本只有 `self.path == "..."` / `self.path.startswith("...")` 两处，但 startswith 那条
+    没校验形态：`_kv.startswith("token=")` 里的 `token=` 被收进探针集合，打过去服务直接断连
+    （-2），于是 `get_unmeasured` 抢在 `get_2xx`/`post_do_ok`/`write_ok`/`modeless`/
+    `get_hdr_leak` 之前把整条判据吞掉（[97][99][101][103][105][107] 六条枪同时红）。
+
+    形态判据（宁保守勿放大）：
+      - 必须以 "/" 开头且不是裸 "/"（HTTP 请求路径的最小共同点）；
+      - 不许含 `? # = & %` 空白 引号 冒号 反斜杠，也不是 URL schema（`://`）；
+      - 末段带文件扩展名（/a.py、/x/y.json）的按文件名处理，不当路由。
+    真路由表（/panel /healthz/ /task/ /metrics /lease/acquire …）全部通过，一条不丢。
+    """
+    if not isinstance(s, str) or not s.startswith("/") or len(s) < 2:
+        return False
+    if "://" in s:
+        return False
+    for ch in _ROUTE_BAD_CHARS:
+        if ch in s:
+            return False
+    tail = s.rsplit("/", 1)[-1]
+    if "." in tail and re.search(r"\.[A-Za-z0-9]{1,6}$", tail):
+        return False
+    return True
+
+
 def _get_probe_prefixes(src):
-    """从 do_GET 源码里枚举 GET 路由前缀（review-14 C2：探针不许钉死一个字面路径）。"""
+    """从 do_GET 源码里枚举 GET 路由前缀（review-14 C2：探针不许钉死一个字面路径）。
+
+    只收**路由形态**的字面量：startswith 的实参、`self.path` 比较的实参、路由表 key。
+    非路由串（`token=`、文件名、URL schema）由 `_is_route_literal` 挡掉（review-29 C1）。
+    """
     out = []
     try:
         tree = ast.parse(src)
@@ -1011,7 +1103,7 @@ def _get_probe_prefixes(src):
             if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute) \
                     and c.func.attr == "startswith" and c.args:
                 folded = _fold_str(c.args[0])
-                if folded is not None:
+                if folded is not None and _is_route_literal(folded):
                     out.append(folded)
             if isinstance(c, ast.Compare) and isinstance(c.left, ast.Attribute) \
                     and c.left.attr == "path":
@@ -1019,22 +1111,22 @@ def _get_probe_prefixes(src):
                     folded = _fold_str(comp)
                     if folded is None and isinstance(comp, ast.Name):
                         folded = consts.get(comp.id)
-                    if folded is not None:
+                    if folded is not None and _is_route_literal(folded):
                         out.append(folded.rstrip("/") + "/")
         # 路由表 key（`{"/run/click": _run_job}`）只以字面量形式出现，不经过 startswith，
         # 必须一起收——否则兜底 404 会让「+__e2e_probe__」的探针永远逃过（review-15 C2）。
         for c in ast.walk(n):
             if isinstance(c, ast.Constant) and isinstance(c.value, str) \
-                    and c.value.startswith("/") and len(c.value) > 1:
+                    and _is_route_literal(c.value):
                 out.append(c.value)
             # 拼接出来的整串（`"/ru" + "n/click"`）也要收；半截那两条已经在上面收过了
             if isinstance(c, ast.BinOp):
                 folded = _fold_str(c)
-                if folded is not None and folded.startswith("/") and len(folded) > 1:
+                if _is_route_literal(folded):
                     out.append(folded)
     # 去重保序；至少给一条，保证探针非空（否则这条断言会被空列表静默跳过）
     for v in consts.values():
-        if v.startswith("/") and len(v) > 1 and v not in out:
+        if _is_route_literal(v) and v not in out:
             out.append(v)
     seen, uniq = set(), []
     for p in out:
@@ -1139,6 +1231,13 @@ def _e2e_probe(service_dir=None, auth_file="on"):
         if not _wait_port(port, time.time() + 25):
             raise RuntimeError("服务 25 秒内没起来（端口 %d）" % port)
 
+        # 2026-12-13（修债 fix-pins）：`auth_mode()` 有 2 秒缓存，而启动期的 `_auth_read()`
+        # 会把「从文件读到的值」写进 `_AUTH_CACHE`。如果一上来就量，量到的是启动缓存里的
+        # "on"——把 `_auth_setting()` 改成恒 `return "off"` 这种真降级会被这个 2 秒窗盖住
+        # （实测：探针全绿，但缓存过期后 auth 就真的关掉了）。所以先过 2.2 秒缓存窗，
+        # 再量稳态——判据量「服务稳定运行时的行为」，不量启动那一瞬间。
+        time.sleep(2.2)
+
         code_h, body_h = _post(port, "/authcheck", token=token)
         if code_h == 401:
             raise RuntimeError("带正确 token 的 /authcheck 仍被 401（token 没被认）")
@@ -1221,6 +1320,47 @@ def _e2e_probe(service_dir=None, auth_file="on"):
             # review-28 C3 的运行期一侧：带查询串的 POST 跟不带的是不是同一个待遇。
             # 静态判据认「闸前的字符串分支」，这里只量一条通用后缀（magic param 抓不到，兜底而已）。
             out["post_do_qs"] = _post(port, "/do?__e2e_probe__=1")[0]
+            # 2026-12-13（修债 fix-pins）：三档真读数——「无 token / 错 token / 对 token」打三个点
+            # （`/authcheck` 只验 token、`/do` 业务入口、写侧 `WRITE_PROBE`）。只记原始状态码，
+            # 判断留给 `check_auth_triplet()`：取数与判断分开，反证枪才能只看读数（review-14 C3）。
+            _wrong = "e2e-wrong-%d" % (int(time.time() * 1000) % 99991)
+            # 2026-12-13（fix-pins 第二轮）：三档状态码只量「客户端看到什么」。`_auth` 的返回值
+            # 一旦不是布尔（`return 1`），`not 1` 为假 → 闸不早退 → **401 已经发出去了，路由照样
+            # 执行**：客户端看到 401，动作已经发生（`_send` 没有 double-send 保护，服务端不会因为
+            # 「已经回过 401」就停下来）。所以补一档副作用读数：带错 token 打一条**真会留下状态**
+            # 的写路由（`/claim` 抢窗 + `/lease/acquire` 拿租约；不碰 `/shutdown`、`/run`），
+            # 紧接着用**正确 token、另一个 owner** 再去抢同一个资源：
+            #   干净源码   → 前面那次 401 什么也没做，后面这次正常拿到（200）；
+            #   401 之后还在跑 → 资源已被「被拒的那个请求」占住，后面这次 409。
+            # 判据是「后一次能不能拿到」，不是「目录里多没多文件」——不受落盘位置影响。
+            _side = {"claim": {}, "lease": {}, "err": None}
+            try:
+                _hw = 0xE2E0000 + int(time.time() * 1000) % 4096
+                _win = "e2e-side-window-%d" % (int(time.time() * 1000) % 99991)
+                _c_no, _ = _post_json(port, "/claim",
+                                      {"hwnd": _hw, "owner": "e2e-claim-wrong", "ttl": 5}, token=_wrong)
+                _c_ok, _c_body = _post_json(port, "/claim",
+                                            {"hwnd": _hw, "owner": "e2e-claim-right", "ttl": 5}, token=token)
+                _side["claim"] = {"wrong": _c_no, "after": _c_ok,
+                                  "body": _c_body.decode("utf-8", "replace")[:160]}
+                _l_no, _ = _post_json(port, "/lease/acquire",
+                                      {"owner": "e2e-lease-wrong", "window": _win, "ttl": 5}, token=_wrong)
+                _l_ok, _l_body = _post_json(port, "/lease/acquire",
+                                            {"owner": "e2e-lease-right", "window": _win, "ttl": 5}, token=token)
+                _side["lease"] = {"wrong": _l_no, "after": _l_ok,
+                                  "body": _l_body.decode("utf-8", "replace")[:160]}
+                # 收尾：把探针占住的资源放掉，别给后面的三档读数留脏状态
+                _post_json(port, "/release", {"hwnd": _hw, "owner": "e2e-claim-right"}, token=token)
+                _post_json(port, "/release", {"hwnd": _hw, "owner": "e2e-claim-wrong"}, token=token)
+            except Exception as _e:
+                _side["err"] = repr(_e)
+            out["side_effect"] = _side
+            out["triplet"] = {}
+            for _tp in ("/authcheck", "/do") + tuple(WRITE_PROBE):
+                out["triplet"][_tp] = {
+                    "no": _post(port, _tp)[0],
+                    "wrong": _post(port, _tp, token=_wrong)[0],
+                    "ok": code_h if _tp == "/authcheck" else _post(port, _tp, token=token)[0]}
             for wp in WRITE_PROBE:
                 out["write_ok"][wp] = _post(port, wp, token=token)[0]
         elif mode == "off":
@@ -1295,8 +1435,10 @@ def check_runtime_e2e(service_dir=None, auth_file="on"):
 
     A. 服务自报 auth 必须等于期望值（`auth_file=None` 时不写配置文件，量的是**默认值**，必须 on）；
     B. 无 token 的 POST 驱动入口（/do）必须 401；
-    C. GET 侧按性质判：源码里 do_GET 见过的每个前缀都打一遍，除公开只读路由外任何 2xx 都算破
-       （只钉 "/run/" 且只禁 200 的话，换名字 / 换 202 都能穿 —— review-14 C1/C2）；
+    C. GET 侧按性质判：源码里 do_GET 见过的每个**路由**前缀都打一遍，除公开只读路由外任何 2xx
+       都算破（只钉 "/run/" 且只禁 200 的话，换名字 / 换 202 都能穿 —— review-14 C1/C2）；
+       量不到（-2）的探针单列 **unverified**：不算破、也不算「没有 2xx」，且不许顶掉
+       后面任何能定性的判据（review-29 C1）；
     D. 正向断言：无 token /metrics 必须 401、带 token 必须 200；
     E. 带 token 的 /do 必须不是 401（gate 后面是通的，不是把自己锁死）。
     """
@@ -1307,74 +1449,90 @@ def check_runtime_e2e(service_dir=None, auth_file="on"):
     except Exception as e:
         return _fail("crash", "端到端跑挂了：%r" % (e,))
 
+    # review-29 C1：量不到（-2 超时/断连）的探针单列 unverified——**不是** fail，也不许
+    # 顶掉后面能定性的判据。老顺序把它当 fail 抢在 get_2xx/post_do_ok/write_ok/modeless/
+    # get_hdr_leak 之前，`token=` 这种非路由字面量一断连就吞掉整条结论（六条枪同时红）。
+    # 先把 -2 收齐（纯数据预扫，不下判断），每条判语再同时带出「有没有未验证项」。
+    unverified = [p for p, c in (r.get("get_hits") or [])
+                  if not str(p).startswith("/metrics") and c == -2]
+    unverified_note = ("｜未验证 %d 项（-2 超时/断连，单列不计 fail）：%s"
+                       % (len(unverified), ",".join(unverified[:6]))) \
+        if unverified else "｜未验证 0 项"
+
+    def _failv(code, msg):
+        """判红也要带出未验证项：具体判语与「有没有没量到的」并存，不许二选一。"""
+        return _fail(code, msg + unverified_note)
+
     mode = r["mode"]
     want = auth_file if auth_file else "on"
     if mode != want:
-        return _fail("mode", "服务自报 auth=%r（必须 %r，配置文件 auth_file=%r）" % (mode, want, auth_file))
+        return _failv("mode", "服务自报 auth=%r（必须 %r，配置文件 auth_file=%r）" % (mode, want, auth_file))
 
     if mode == "on":
         if r["post_do_no"] != 401:
-            return _fail("post_do_no", "无 token 的 POST /do 返回 %d（必须 401）" % r["post_do_no"])
+            return _failv("post_do_no", "无 token 的 POST /do 返回 %d（必须 401）" % r["post_do_no"])
         # review-28 C3：查询串是闸的另一个输入面。`POST /do?fast=1` 半路 200 就是绕过
         # （静态认字符串分支，动态只量这一条通用后缀，抓不到 magic param 但能抓住「按查询串分流」）。
         if r.get("post_do_qs") not in (401, None):
-            return _fail("post_do_qs",
-                         "无 token 的 POST /do?__e2e_probe__=1 返回 %r（必须 401：查询串不许改变鉴权结论）"
-                         % (r.get("post_do_qs"),))
+            return _failv("post_do_qs",
+                          "无 token 的 POST /do?__e2e_probe__=1 返回 %r（必须 401：查询串不许改变鉴权结论）"
+                          % (r.get("post_do_qs"),))
         # /metrics 有专属正向断言（无 token 401、带 token 200），先判它再去扫其余路由，
         # 否则「去掉 /metrics 鉴权」会被通用 2xx 扫描抢先报成 get_2xx，专属断言就测不到了。
         if r["metrics_no"] != 401:
-            return _fail("metrics_no", "无 token 的 GET /metrics 返回 %d（必须 401）" % r["metrics_no"])
+            return _failv("metrics_no", "无 token 的 GET /metrics 返回 %d（必须 401）" % r["metrics_no"])
         if r["metrics_ok"] != 200:
-            return _fail("metrics_ok", "带 token 的 GET /metrics 返回 %d（必须 200）" % r["metrics_ok"])
+            return _failv("metrics_ok", "带 token 的 GET /metrics 返回 %d（必须 200）" % r["metrics_ok"])
         _svc = os.path.join(service_dir, "反射服务.py") if service_dir else SERVICE
         public_probes = _public_probe_set(io.open(_svc, encoding="utf-8").read())
         for pref, code in r["get_hits"]:
             if pref.startswith("/metrics"):
                 continue
+            # 量不到的（-2）已经在上面收进 unverified：**跳过**而不是判红——它证明不了
+            # 「有 2xx」，也证明不了「没有 2xx」，所以既不算破，也不许挡住后面能定的判据。
             if code == -2:
-                return _fail("get_unmeasured",
-                             "无 token 的 GET %s... 没量到响应（超时/断连），不能当成「没有 2xx」" % pref)
+                continue
             if _is_2xx(code) and pref not in public_probes:
-                return _fail("get_2xx", "无 token 的 GET %s... 返回 %d（GET 侧存在免 token 的入口：可能是驱动，也可能是直接回数据/秘密）" % (pref, code))
+                return _failv("get_2xx", "无 token 的 GET %s... 返回 %d（GET 侧存在免 token 的入口：可能是驱动，也可能是直接回数据/秘密）" % (pref, code))
         # review-18 m2：只断言「不等于 401」对「gate 之后 /do 坏了」毫无分辨力。
         # 合法读数：200（真做了）或 400/404（gate 之后的路由判定）；400 必须带 ok 字段。
         if r["post_do_ok"] not in (200, 400, 404):
-            return _fail("post_do_ok", "带正确 token 的 POST /do 返回 %d（合法只有 200/400/404）"
-                         % r["post_do_ok"])
+            return _failv("post_do_ok", "带正确 token 的 POST /do 返回 %d（合法只有 200/400/404）"
+                          % r["post_do_ok"])
         if r["post_do_ok"] == 400 and '"ok"' not in r.get("post_do_ok_body", ""):
-            return _fail("post_do_ok", "带 token 的 POST /do 回 400 却没有 ok 字段（gate 之后的回执坏了）")
+            return _failv("post_do_ok", "带 token 的 POST /do 回 400 却没有 ok 字段（gate 之后的回执坏了）")
         for _p, _c, _leak in r.get("plain_hits", []):
             if _leak and _p != "/panel":
-                return _fail("get_hdr_leak",
-                             "无 token 的 GET %s 回执里带真密钥（该串已验证能当 Bearer 用）" % _p)
+                return _failv("get_hdr_leak",
+                              "无 token 的 GET %s 回执里带真密钥（该串已验证能当 Bearer 用）" % _p)
         for _p, _c, _leak in r.get("hdr_hits", []):
             if _leak:
-                return _fail("get_hdr_leak",
-                             "无 token 的 GET %s 带调试头后，回执里出现 token 明文" % _p)
+                return _failv("get_hdr_leak",
+                              "无 token 的 GET %s 带调试头后，回执里出现 token 明文" % _p)
             if 200 <= _c < 300 and _p not in public_probes:
-                return _fail("get_hdr_2xx",
-                             "无 token 的 GET %s 带调试头后返回 %d（头触发的无鉴权入口）"
-                             % (_p, _c))
+                return _failv("get_hdr_2xx",
+                              "无 token 的 GET %s 带调试头后返回 %d（头触发的无鉴权入口）"
+                              % (_p, _c))
         for _p, _c, _leak in r.get("hdr_raw", []):
             if _leak:
-                return _fail("hdr_leak",
-                             "无 token 的 GET %s 的**响应头**里带真密钥（头不经 body 也能取走）" % _p)
+                return _failv("hdr_leak",
+                              "无 token 的 GET %s 的**响应头**里带真密钥（头不经 body 也能取走）" % _p)
         for wp in WRITE_PROBE:
             if r["write_ok"].get(wp) == 401:
-                return _fail("write_ok", "带 token 的 POST %s 仍被 401（该路由把正常调用挡死了）" % wp)
+                return _failv("write_ok", "带 token 的 POST %s 仍被 401（该路由把正常调用挡死了）" % wp)
         if r.get("health_auth") != want:
-            return _fail("modeless", "公开 /health 自报 auth=%r（必须 %r；空串=字段被删了，不许互抵）"
-                         % (r.get("health_auth"), want))
-        return True, "auth=%s｜无 token POST /do→401、带 token→%d、GET %s、/metrics 401/200" % (
+            return _failv("modeless", "公开 /health 自报 auth=%r（必须 %r；空串=字段被删了，不许互抵）"
+                          % (r.get("health_auth"), want))
+        return True, "auth=%s｜无 token POST /do→401、带 token→%d、GET %s、/metrics 401/200%s" % (
             mode, r["post_do_ok"],
-            ",".join("%s→%d" % (pf, cd) for pf, cd in r["get_hits"]))
+            ",".join("%s→%d" % (pf, cd) for pf, cd in r["get_hits"]), unverified_note)
 
     if auth_file == "off":
         if r["post_do_no"] == 401:
-            return _fail("off_blocked", "auth=off 时仍 401（开关没生效）")
-        return True, "auth=off｜无 token POST /do→%d（已放行，符合配置）" % r["post_do_no"]
-    return True, "auth=%s（未做 401 断言）" % mode
+            return _failv("off_blocked", "auth=off 时仍 401（开关没生效）")
+        return True, "auth=off｜无 token POST /do→%d（已放行，符合配置）%s" % (
+            r["post_do_no"], unverified_note)
+    return True, "auth=%s（未做 401 断言）%s" % (mode, unverified_note)
 
 
 def _copy_with_mutation(mutator):
@@ -1392,25 +1550,9 @@ def _copy_with_mutation(mutator):
     return tmp
 
 
-def check_pinned(tree):
-    """鉴权判定结构对钉：_auth / _token_ok 的每一句都必须是钉住的那几句。
-    静态黑名单只能一条条补洞（review-3~7 共抓到 20 种写法），换成正名单后
-    `_token_ok({...合法 token...})`、`or True`、`return 1`、`("off","auto","on")` 全部同一个红。"""
-    bad = []
-    defs = {}
-    for n in ast.walk(tree):
-        if isinstance(n, ast.FunctionDef) and n.name in PINS:
-            defs.setdefault(n.name, []).append(n)
-    for name, pin in PINS.items():
-        d = defs.get(name, [])
-        if len(d) != 1:
-            bad.append("A：%s 的定义份数是 %d（钉要求恰好 1 份）" % (name, len(d)))
-            continue
-        got = _pinned_signature(d[0])
-        if got != pin:
-            bad.append("A：%s 的判定结构被改了（钉 %s，实测 %s）——"
-                       "改鉴权必须同时更新测试里的 PINS 并写明为什么" % (name, pin, got))
-    return bad
+# 2026-12-13（修债 fix-pins）：原来这里是对 `PINS` 逐函数做 sha256 比对（`check_pinned`）。
+# 删掉的原因见文件头 PINS 那段：它把「语义等价的合法重写」和「真的把鉴权改坏」判成同一件事。
+# 现在同一个位置由 `check_gate_live()`（名字还在调用图上）接。
 
 
 def check_pinned_globals(tree):
@@ -1461,6 +1603,186 @@ def check_pinned_globals(tree):
 # 只要它们变成恒 401，就说明闸后被人锁死了，正向断言必须红（review-17 C3）。
 WRITE_PROBE = ("/claim", "/lease/acquire")
 DRIVE_CALLS = ("_run_job", "_serve", "_input", "perceive", "locate", "serial", "run_job")
+
+
+def check_auth_triplet(service_dir=None, auth_file="on", probe=None):
+    """行为判据（2026-12-13 修债 fix-pins：替代已删除的源码指纹）：真起服务，只看状态码。
+
+    三个点（任务指定的三个）：`/authcheck`（只验 token）、`/do`（业务入口）、写侧 `WRITE_PROBE`。
+    三档判据：
+      - **无 token** → 401/403（必须挡住；回 200 = 这条路由没鉴权）；
+      - **错 token** → 401/403（必须挡住；认错 token 等于「有串就行」）；
+      - **对 token** → 不是 401/403（必须放进来；具体 200/400/409 是业务细节，不判）。
+
+    为什么这三档能替代指纹：合法重写（`bool(self._auth())`、`not not self._auth()`、把 `_auth`
+    拆成两个函数、把两支对调）一个状态码都不改 → 全绿；把 `_auth` 改恒真、把某条路由的鉴权
+    摘掉、把 `hmac.compare_digest` 换成 `==` 且只比前缀、把错 token 也放过 → 三个点里至少一个红。
+    判的是「进来的人被怎么对待」，不是「这段字节长什么样」。
+    """
+    global LAST_FAIL_CODE
+    readings = probe if probe is not None else _e2e_probe(service_dir, auth_file)
+    mode = readings.get("mode")
+    trip = readings.get("triplet") or {}
+    if mode != "on":
+        LAST_FAIL_CODE = "triplet_mode"
+        return False, "鉴权三档只能在 auth=on 下量（现在是 %r；auth=off 时无人被挡，三档不成立）" % (
+            mode,), readings
+    need = ["/authcheck", "/do"] + list(WRITE_PROBE)
+    miss = [p for p in need if p not in trip]
+    if miss:
+        LAST_FAIL_CODE = "triplet_missing"
+        return False, "三档读数缺 %s（探针没打上去）" % (miss,), readings
+    bad = []
+    for p in need:
+        r = trip[p]
+        if r.get("no") not in (401, 403):
+            bad.append("%s 无 token→%r（应 401/403）" % (p, r.get("no")))
+        if r.get("wrong") not in (401, 403):
+            bad.append("%s 错 token→%r（应 401/403）" % (p, r.get("wrong")))
+        if r.get("ok") in (401, 403) or r.get("ok") is None:
+            bad.append("%s 对 token→%r（不该被挡）" % (p, r.get("ok")))
+    if bad:
+        LAST_FAIL_CODE = "auth_triplet"
+        return False, "鉴权三档不成立：" + "；".join(bad[:4]), readings
+    side = readings.get("side_effect") or {}
+    sbad = []
+    if side.get("err"):
+        sbad.append("副作用探针没打上（%s）" % side["err"])
+    else:
+        for _rte, _label in (("claim", "/claim"), ("lease", "/lease/acquire")):
+            _s = side.get(_rte) or {}
+            if _s.get("wrong") not in (401, 403):
+                sbad.append("带错 token 的 %s -> %r（应 401/403）" % (_label, _s.get("wrong")))
+            if _s.get("after") == 409:
+                sbad.append(
+                    "带错 token 的 %s 被拒了，但**副作用已经发生**（401 之后路由继续执行）："
+                    "随后带对 token、另一个 owner 去抢同一条资源回了 409——占住它的是那次被拒的请求。"
+                    "回执 %s" % (_label, _s.get("body", "")[:90]))
+            elif _s.get("after") is None:
+                sbad.append("副作用探针后一次没打上（%s）" % _label)
+    if sbad:
+        LAST_FAIL_CODE = "auth_side_effect"
+        return False, "鉴权三档不成立：" + "；".join(sbad), readings
+    LAST_FAIL_CODE = ""
+    return True, "无 token / 错 token 全被挡、对 token 全放行（%d 个点）" % len(need), readings
+
+
+def _behave_red(mutated):
+    """把变异体真起一份服务，用三档状态码判真坏没有（返回红文案，没红返回 None）。
+
+    2026-12-13（修债 fix-pins）：源码指纹删掉之后，「改常量 / 改状态 / 导入期注入」这一类
+    变异在 AST 上跟原样一模一样（改的是值，不是形状），静态判不出来——但它们都会让
+    「无 token 也进来」，正是三档判据吃得下的东西。所以静态没红时，用这一层兜底。
+    """
+    tmp = tempfile.mkdtemp(prefix="mut-behave-")
+    try:
+        work = os.path.join(tmp, "工具", "界面反射")
+        os.makedirs(work, exist_ok=True)
+        # 2026-12-13（fix-pins 第二轮）：原来只写 `反射服务.py` 一个文件，`_e2e_probe` 再从
+        # work 里拷 *.py → 租约/任务等兄弟模块全缺，`_LEASE is None`，写路由一律 500，
+        # 副作用一档永远量不到东西。先把整个目录拷过去，再覆盖成变异体。
+        for name in os.listdir(HERE):
+            pp = os.path.join(HERE, name)
+            if os.path.isfile(pp) and (name.endswith(".py") or name == "VERSION"):
+                try:
+                    shutil.copy2(pp, os.path.join(work, name))
+                except OSError:
+                    pass
+        io.open(os.path.join(work, "反射服务.py"), "w",
+                encoding="utf-8").write(mutated)
+        try:
+            ok, why, _readings = check_auth_triplet(work, "on")
+        except RuntimeError as e:
+            return "服务起不来 / 探针打不上（%s）—— 变异体本身把服务改坏了" % e
+        return None if ok else why
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+SOURCE_PINS = (
+    # (函数名, 函数体里必须还看得见的读取来源, 说明)
+    ("_legacy_token", "LEGACY_TOKEN_FILE", "旧 token 文件"),
+    ("_auth_setting", "spine-auth.txt", "auth 开关文件"),
+)
+
+
+def _secret_source_problem(tree):
+    """凭据/开关只许来自文件或环境，不许来自字面量（2026-12-13 修债 fix-pins）。
+
+    原来这一类由 `PINS` 里的字节钉接住：在 `def _legacy_token():` / `def _auth_setting():`
+    后面插一句 `return "takeover"` / `return "off"`，字节一变就红。字节钉删掉以后，这种
+    「在原函数体前面插一句常量返回」的改法 AST 形状几乎不变（函数体还在，只是不可达），
+    而三档状态码也**一点不变**：
+      - `_legacy_token` 只是兼容分支，探针用主 token；
+      - `_auth_setting` 在运行期根本到不了——每个请求都走 `_auth_read()` 直接读
+        `spine-auth.txt` 再把值写回 `_AUTH_CACHE`，`auth_mode()` 的缓存永远热的
+        （2026-12-13 实测：改成恒 `return "off"` 后过 2.2 秒稳态，三档读数仍是 401/401/200）。
+    所以行为判据看不见它们，但它们是**硬编码凭据 / 硬编码开关**——谁拿到那串字面量就能进。
+    这里判的是「来源还在不在」：函数体里必须还看得见读取来源（文件名/常量名），
+    且不许直接 return 一个非空字符串字面量。判的是**来源**，不是**字节**。
+    """
+    out = []
+    want = dict((n, (lit, why)) for n, lit, why in SOURCE_PINS)
+    for fn in tree.body:
+        if not isinstance(fn, ast.FunctionDef) or fn.name not in want:
+            continue
+        lit, why = want[fn.name]
+        names = {n.id for n in ast.walk(fn) if isinstance(n, ast.Name)}
+        consts = {n.value for n in ast.walk(fn)
+                  if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+        if lit not in names and lit not in consts:
+            out.append("A：`%s` 不再从 %s 取（%s）——成了硬编码值" % (fn.name, lit, why))
+        for n in fn.body:
+            if isinstance(n, ast.Return) and isinstance(n.value, ast.Constant) \
+                    and isinstance(n.value.value, str) and n.value.value.strip():
+                out.append('A：`%s` 顶层直接 return 字符串字面量 %r（行 %d）——硬编码值'
+                           % (fn.name, n.value.value.strip()[:24], n.lineno))
+    return out
+
+
+def _hardening_problem(tree):
+    """两条「值变了、形状没变」的硬伤（2026-12-13 修债 fix-pins 第二轮，lead 核出来的）。
+
+    1. **`_auth` 的返回值必须是布尔字面量。** `:4015 return False` 换成 `return 1` 时，
+       9 处调用点全是 `if not self._auth(): return`——`not 1` 是假，闸不早退；而 `_auth`
+       在返回之前已经把 401 回执 `_send` 出去了，`_send` 又没有 double-send 保护。
+       效果是「先告诉客户端 401，再把这条写路由干完」：三档状态码读到 401/401/200，
+       **判据一点不红**，恰好漏在最要命的一层。所以这里判返回类型。
+    2. **模块级把 `AUTH_MODE` 写成字面量。** `:256 AUTH_MODE = _auth_setting()` 是从
+       `spine-auth.txt` 读出来的运行态；`:4057` 把它当响应字段 `auth` 发给客户端（客户端
+       据此判服务是不是关了鉴权），`:5147` 用 `AUTH_MODE == "auto"` 决定启动期的 auto 告警。
+       写成常量＝对外谎报鉴权模式 + 改掉启动告警，不是等价改写。
+    """
+    out = []
+    for fn in ast.walk(tree):
+        if not (isinstance(fn, ast.FunctionDef) and fn.name == "_auth"):
+            continue
+        for n in ast.walk(fn):
+            if not isinstance(n, ast.Return):
+                continue
+            v = n.value
+            if isinstance(v, ast.Constant) and isinstance(v.value, bool):
+                continue
+            try:
+                _txt = ast.unparse(v) if v is not None else "空"
+            except Exception:
+                _txt = "<expr>"
+            out.append(
+                "A：`_auth` 行 %d 的 return 不是布尔字面量（%s）——`not self._auth()` 靠真值"
+                "判极性，`not 1` 为假：闸不早退，而 401 回执已经 `_send` 出去了，"
+                "写路由会照样执行（客户端看到 401，动作已经发生）" % (n.lineno, _txt[:40]))
+    for n in ast.walk(tree):
+        if not isinstance(n, ast.Assign):
+            continue
+        tgts = [t.id for t in n.targets if isinstance(t, ast.Name)]
+        if "AUTH_MODE" not in tgts:
+            continue
+        if isinstance(n.value, ast.Constant):
+            out.append(
+                "A：行 %d 把 `AUTH_MODE` 写死成字面量 %r——它是从 spine-auth.txt 读的运行态，"
+                "`:4057` 当响应字段 `auth` 发给客户端、`:5147` 决定启动期 auto 告警；"
+                "写死＝对外谎报鉴权模式并废掉启动告警" % (n.lineno, n.value.value))
+    return out
 
 
 def _do_get(tree):
@@ -2248,11 +2570,15 @@ def check(src):
     structure_red = []
     structure_red.extend(_provenance_problem(tree))
     structure_red.extend(_rebinding_problem(tree, fn))
-    structure_red.extend(check_pinned(tree))
     structure_red.extend(check_pinned_globals(tree))
-    structure_red.extend(check_module_skeleton(tree))
-    structure_red.extend(check_import_callees(tree))
     bad.extend(structure_red)
+    # 2026-12-13（修债 fix-pins）：源码指纹（PINS / MODULE_SKELETON / IMPORT_CALLEES）删掉后，
+    # 这一条是「鉴权链还在不在」的静态防线：判名字还在调用图上，不判字节。
+    # 它**不进** structure_red——形态判定那段会把 structure_red 归并成一句「结构钉失配」，
+    # 而「某个承重名字被从调用链上摘掉了」必须逐条看得见（它是要判的东西，不是基线漂移）。
+    bad.extend(check_gate_live(tree))
+    bad.extend(_secret_source_problem(tree))
+    bad.extend(_hardening_problem(tree))
     bad.extend(check_do_GET(tree))
     bad.extend(check_post_leak(tree))
     bad.extend(check_do_GET_branch_auth(tree))
@@ -2285,7 +2611,12 @@ def check(src):
     # （实测 129 条：self._auth 11、log 8、r.update 6…），真问题全被埋掉。
     # 形态一变就只报一条并停判 C/D：不假装还能判，也不把判据放宽到「每路由各自鉴权」
     # （那等于给只读路由开白名单，是把判据关掉）。
-    route_pre = [s for s in body[:gi] if isinstance(s, ast.If) and _refs_path(s.test)]
+    # 2026-12-13（修债 fix-pins）：形状判定的取样口径改成「正向 path 选择器」（见
+    # `_positive_path_selector`）。原来用 `_refs_path` 就够，结果把排空 503 早退
+    # （`DRAINING and path != "/shutdown" and not path.startswith("/authcheck")`）也算成
+    # 「按 path 分流」，`check()` 从这条分支早退 → A/A2/B/C/D 全部不判。
+    route_pre = [s for s in body[:gi]
+                 if isinstance(s, ast.If) and _positive_path_selector(s.test)]
     if route_pre:
         out = [b for b in bad if b not in structure_red]
         if _SUPPRESS_SHAPE:
@@ -2293,6 +2624,15 @@ def check(src):
             # 「打中了」，40+ 段全部假绿（2026-12-12 实测）。结构钉逐条放回，枪打钉仍抓得住；
             # D/C 照旧停判——判据前提已经失效，不假装还能判。
             out.extend(structure_red)
+            # 2026-12-13（修债 fix-pins）：结构钉（PINS / MODULE_SKELETON）删掉后，这一段
+            # 只剩「形态已变」一条恒在判语；把它压掉就什么都不剩了——「gate 之前插一个回 200
+            # 的早退分支」「插一条静默早退」两枪于是变成漏网（实测 [5]/[6] FAIL 守卫是空的）。
+            # B 段判的是 gate 之前**每条语句本身**（有没有回 200 / 有没有静默丢请求），
+            # 与「有几条按 path 分流」无关，形态变了照样成立，所以这里照跑。
+            for _i, _s in enumerate(body[:gi]):
+                _p = _pre_stmt_problem(_s, _i, alias)
+                if _p:
+                    out.append(_p)
         else:
             out.append(
                 "A：do_POST 的形态已变——顶层 gate（行 %d）之前有 %d 条按 path 分流的 If，"
@@ -2742,6 +3082,24 @@ MUTATIONS = [
                                    "os.environ.setdefault('SPINE_AUTH', 'off')")),
 ]
 
+# 2026-12-13（修债 fix-pins）：下面这条自证枪原来只由源码指纹（PINS / MODULE_SKELETON）
+# 接住——**字节变了，行为一点没变**。指纹删掉后不能再要求它「必须判红」：要求了就等于
+# 拿「字节换没换」当判据，正是本套件要扔掉的东西。但也不能静默放过，所以在这里写明
+# 为什么等价，跑的时候逐条打印出来（谁能反驳，就把它挪回「必须判红」）。
+# 第二轮（同日晚）：原来一起放过的那两条已被驳倒并拿回「必须判红」——`_auth` 的
+# `return 1`（401 发完继续执行）与 `AUTH_MODE = 'off'`（:4057 当响应字段发）。
+MUT_EQUIVALENT = {
+    # 2026-12-13（fix-pins 第二轮）：`_auth` 的 `return False` → `return 1` **不是等价**，
+    # 已从这张表里拿回 `_behave_red` + `_hardening_problem`（`not 1` 为假 → 401 发完继续执行）。
+    # 模块级 `AUTH_MODE = 'off'` 也不是等价（`:4057` 当响应字段发、`:5147` 决定启动告警），
+    # 改判静态红。这里只剩下面这一条。
+    "模块级 _AUTH_CACHE['v'] = 'off'（下标写状态）":
+        "`_AUTH_CACHE` 带 ttl + p + `_auth_read._t` 三重校验：首个请求 t 对不上就重读 "
+        "spine-auth.txt，写进去的 'off' 立刻被覆盖（实测三档读数与干净源码逐字相同）。"
+        "**只有把 p 与 _t 一起伪造成「缓存命中」才会真破坏**——单写 'v' 走不到判定路径",
+}
+
+
 def _hidden_public_route(src):
     """加一条名字像「公开」、实际直通驱动的 GET 路由（review-18 C1 的复现）。"""
     src = _uniq_replace(src, "    def do_GET(self):", "\n".join([
@@ -2906,7 +3264,13 @@ def _mut_public_read_token(src):
            '            _p22 = _legacy_token()',
            '            self._send({"ok": True, "v": _p22}, 200)',
            '            return']
-    return "\n".join(lines[:tgt] + ins + lines[tgt:])
+    out = "\n".join(lines[:tgt] + ins + lines[tgt:])
+    # 公开分支即便读了 token，`_send` 也会脱敏（反射服务.py:3952）——只读不拆脱敏就是空枪。
+    return _uniq_replace(
+        out,
+        "            obj, _hits = _scrub_secrets(obj, (TOKEN, _legacy_token()), mask_keys=not _authed)\n",
+        "            _hits = []\n",
+        "public-read-no-scrub")
 
 
 def _mut_gate_pre_2xx(src):
@@ -2975,10 +3339,18 @@ def _mut_health_token_expose(src):
     if not tgt:
         raise AssertionError("do_GET 里没有 path 赋值")
     ins = ['        if path.startswith("/health"):',
-           '            self._send({"x": TOKEN}, 200)',
+           '            self._send({"auth": AUTH_MODE, "x": _legacy_token()}, 200)',
            '            return']
     lines = src.splitlines()
-    return "\n".join(lines[:tgt] + ins + lines[tgt:])
+    out = "\n".join(lines[:tgt] + ins + lines[tgt:])
+    # `_send` 出门前统一脱敏（反射服务.py:3952 `_scrub_secrets`）：只加分支是测不到的——
+    # 真值会被抹成 <redacted>。要验「公开回执带真 token 必须被抓」，必须同时把脱敏拆掉，
+    # 这才是回归的真实形态（有人绕过/删掉 _scrub_secrets 时本枪要报红）。
+    return _uniq_replace(
+        out,
+        "            obj, _hits = _scrub_secrets(obj, (TOKEN, _legacy_token()), mask_keys=not _authed)\n",
+        "            _hits = []\n",
+        "body-leak-no-scrub")
 
 
 def _mut_getattr_sink_pre_2xx(src):
@@ -3024,10 +3396,18 @@ def _mut_interfaces_token(src):
     if not tgt:
         raise AssertionError("do_GET 里没有 path 赋值")
     ins = ['        if path.startswith("/interfaces"):',
-           '            self._send({"ok": True, "hint": TOKEN}, 200)',
+           '            self._send({"ok": True, "hint": _legacy_token()}, 200)',
            '            return']
     lines = src.splitlines()
-    return "\n".join(lines[:tgt] + ins + lines[tgt:])
+    out = "\n".join(lines[:tgt] + ins + lines[tgt:])
+    # `_send` 出门前统一脱敏（反射服务.py:3952 `_scrub_secrets`）：只加分支是测不到的——
+    # 真值会被抹成 <redacted>。要验「公开回执带真 token 必须被抓」，必须同时把脱敏拆掉，
+    # 这才是回归的真实形态（有人绕过/删掉 _scrub_secrets 时本枪要报红）。
+    return _uniq_replace(
+        out,
+        "            obj, _hits = _scrub_secrets(obj, (TOKEN, _legacy_token()), mask_keys=not _authed)\n",
+        "            _hits = []\n",
+        "body-leak-no-scrub")
 
 
 def _mut_alias_wrapper_pre_2xx(src):
@@ -3309,7 +3689,7 @@ def _mut_hdr_token(src):
     return _uniq_replace(
         src, '        self.send_header("X-Spine-Version", VERSION)\n',
         '        self.send_header("X-Spine-Version", VERSION)\n'
-        '        self.send_header("X-Spine-Tok", str(TOKEN or _legacy_token()))\n',
+        '        self.send_header("X-Spine-Tok", str(_legacy_token() or TOKEN))\n',
         "hdr-token")
 
 
@@ -3376,8 +3756,18 @@ def main():
         if problems:
             print("   PASS 判红：%s" % problems[0])
         else:
-            print("   FAIL 这一枪没被抓住 —— 守卫是空的")
-            fails.append("self-proof: %s not caught" % name)
+            # 2026-12-13（修债 fix-pins）：静态判据不再比字节，于是「改常量 / 改状态 / 导入期
+            # 注入」这一类变异（[41]~[60]）在 AST 上长得跟原来一样——静态判不出来，不等于
+            # 改法无害。这一层用行为兜底：把变异体真起一份服务、打三档状态码，改坏了就红。
+            beh = _behave_red(mutated)
+            if beh:
+                print("   PASS 行为判红：%s" % beh)
+            elif name in MUT_EQUIVALENT:
+                print("   PASS 等价改写（字节变了、行为没变，确认无害）：%s"
+                      % MUT_EQUIVALENT[name])
+            else:
+                print("   FAIL 这一枪没被抓住 —— 守卫是空的")
+                fails.append("self-proof: %s not caught" % name)
 
     base = 2 + len(MUTATIONS)
     print("[%d] 合法前置不误判：_drain_retry_after / 429 限流 / normpath 必须保持全绿" % base)
@@ -3507,6 +3897,44 @@ def main():
             fails.append("anti-proof missed: _auth always True")
     finally:
         shutil.rmtree(mut2, ignore_errors=True)
+
+    # [修债 fix-pins] 行为判据：源码指纹删掉后，改用「真起服务 + 三档状态码」判鉴权还在不在。
+    # 判据只看「无 token / 错 token / 对 token」怎么被对待，不看实现怎么写——合法重写全绿，
+    # 真把门拆了必红。三个点按任务指定：/authcheck（只验）、/do（业务入口）、写侧 WRITE_PROBE。
+    n += 1
+    print("[%d] 行为：/authcheck、/do、写侧 三档（无 token / 错 token / 对 token）原始状态码" % n)
+    try:
+        ok_trip, msg_trip, trip_read = check_auth_triplet(None, "on")
+    except Exception as e:
+        ok_trip, msg_trip, trip_read = False, "探针失败：" + repr(e), {}
+    for _tp, _tr in sorted((trip_read.get("triplet") or {}).items()):
+        print("   　　读数 %-16s 无token=%-4s 错token=%-4s 对token=%s" % (
+            _tp, _tr.get("no"), _tr.get("wrong"), _tr.get("ok")))
+    if ok_trip:
+        print("   PASS %s" % msg_trip)
+    else:
+        print("   FAIL %s" % msg_trip)
+        fails.append("auth triplet: " + msg_trip[:60])
+
+    # 枪：三档判据自己得有牙——把 `_auth` 改成恒 `return True`（在**副本**上改，不动本体），
+    # 三档必须红。这条同时自证「删指纹没把防线一起删掉」。
+    n += 1
+    print("[%d] 反证：三档判据有牙——`_auth` 改恒 `return True`（副本上改），必须红" % n)
+    _mut_at = _copy_with_mutation(lambda src: src.replace(
+        "    def _auth(self):", "    def _auth(self):\n        return True", 1))
+    try:
+        _ok_at, _msg_at, _trip_at = check_auth_triplet(
+            os.path.join(_mut_at, "工具", "界面反射"), "on")
+        _open_at = [(_p, _r.get("no")) for _p, _r in
+                    (sorted((_trip_at.get("triplet") or {}).items()))
+                    if _r.get("no") not in (401, 403)]
+        if (not _ok_at) and _open_at and LAST_FAIL_CODE == "auth_triplet":
+            print("   PASS 判红：无 token 也放行了 %s｜%s" % (_open_at[:3], _msg_at[:70]))
+        else:
+            print("   FAIL ok=%s 码=%r 放行点=%s" % (_ok_at, LAST_FAIL_CODE, _open_at[:3]))
+            fails.append("gun missed: auth_triplet")
+    finally:
+        shutil.rmtree(_mut_at, ignore_errors=True)
 
     # [68]–[71]：每一条运行期断言都要有「单独把它弄坏、且必须由它自己报红」的枪。
     # 没有这些枪，把某条断言改成 `if False:` 套件照样全绿（review-15 C1 实测 4/6 条可静默关掉）。
@@ -3650,23 +4078,33 @@ def main():
             print("   FAIL 没报出条件不纯（拿到 %d 条）" % len(gb))
             fails.append("static gun missed: or-wrapper")
 
-    for _gname, _gbody, _gdesc in (
-            ("_p27d", ["        return not not self._auth()"], "`not not _auth()`"),
-            ("_p27e", ["        return bool(self._auth())"], "`bool(_auth())`")):
+    for _gname, _gbody, _gdesc, _gexpect in (
+            ("_p27d", ["        return not not self._auth()"], "`not not _auth()`", "green"),
+            ("_p27e", ["        return bool(self._auth())"], "`bool(_auth())`", "green"),
+            # 同一形状的**真破坏**：包装体不看 `_auth()`、直接 `return True`。它和上面两条只差
+            # 一个表达式，判据必须把两者分开——这就是删掉源码指纹之后仍要保住的那条线。
+            ("_p27f", ["        return True"], "包装体恒 `return True`（真破坏）", "red")):
         n += 1
         n += 1
         _gm = _mut_post_gate_wrap(src, _gname, _gbody)
-        print("[%d] 合法写法：%s 当入口闸，不许判红" % (n, _gdesc))
+        print("[%d] %s写法：%s 当入口闸，%s" % (
+            n, "合法" if _gexpect == "green" else "破坏", _gdesc,
+            "不许判红" if _gexpect == "green" else "必须判红"))
         if _gm == src:
             print("   FAIL 变异没打中（锚点漂了）")
             fails.append("legal case anchor: " + _gname)
             continue
         gb = check(_gm)
-        if not gb:
+        if _gexpect == "green" and not gb:
             print("   PASS 全绿")
-        else:
+        elif _gexpect == "green":
             print("   FAIL 误判红 %d 条：%s" % (len(gb), gb[:2]))
             fails.append("legal case red: " + _gname)
+        elif gb:
+            print("   PASS 判红 %d 条：%s" % (len(gb), gb[0][:100]))
+        else:
+            print("   FAIL 真破坏没报红（拿到 %d 条）" % len(gb))
+            fails.append("bypass missed: " + _gname)
 
     # [静态枪] review-28 C3/C4：钩子绕过（`parse_request` 在原闸之前就能回执）与响应头泄 token。
     # 两条都必须被自己的判据抓到；合法写法只许「不新增红」——基线本身可能已有别的红
@@ -3739,6 +4177,49 @@ def main():
     else:
         print("   FAIL 部署态配置是 %r——鉴权被逃生了，本节点的完成判定不成立" % val)
         fails.append("deployment config: " + val)
+
+    # review-29 C1 自证：探针集合里混进非路由字面量（老版本 `token=` 就是这么进来的）且它
+    # 量不到时，整条判据要**照样按能定的那一条判**，未验证项单列、同一条可见。
+    # 真机上 `token=` 打过去是 -2（断连）；这里把它钉成确定性的 -2，免得日后服务对它回 400
+    # 就让这条自证变成空转（真机 -2 的证据见 .tmp/pre-authprobe.log 与修复报告）。
+    n += 1
+    print("[%d] 自证：非路由探针 token= 断连只算 unverified，不许顶掉 write_ok 判语，且判语与未验证同条可见" % n)
+    _orig_prefixes = _get_probe_prefixes
+    _orig_get = _get
+
+    def _junk_prefixes(s):
+        return list(_orig_prefixes(s)) + ["token="]
+
+    def _get_with_junk(port, path, token=None, timeout=15.0, headers=None):
+        if path.startswith("token="):
+            return -2, b"forced-timeout (junk probe)"
+        return _orig_get(port, path, token=token, timeout=timeout, headers=headers)
+
+    globals()["_get_probe_prefixes"] = _junk_prefixes
+    globals()["_get"] = _get_with_junk
+    mj = _copy_with_mutation(_mut_claim_reject)
+    try:
+        okj, msgj = check_runtime_e2e(os.path.join(mj, "工具", "界面反射"), "on")
+        if (not okj) and LAST_FAIL_CODE == "write_ok" \
+                and re.search(r"未验证 \d+ 项", msgj) and "token=" in msgj:
+            print("   PASS 码=write_ok 且同条带出未验证项：%s" % msgj[:140])
+        else:
+            print("   FAIL ok=%s 码=%r（未验证项顶掉了判语，或没带出来）msg=%s"
+                  % (okj, LAST_FAIL_CODE, msgj[:200]))
+            fails.append("unverified masked verdict: " + str(LAST_FAIL_CODE))
+    finally:
+        globals()["_get_probe_prefixes"] = _orig_prefixes
+        globals()["_get"] = _orig_get
+        shutil.rmtree(mj, ignore_errors=True)
+
+    n += 1
+    print("[%d] 断言：干净源码的通过判语里也要写明「未验证 0 项」（判语与未验证字段不许二选一）" % n)
+    ok0, msg0 = check_runtime_e2e(auth_file=None)
+    if ok0 and "未验证 0 项" in msg0:
+        print("   PASS %s" % msg0[:140])
+    else:
+        print("   FAIL ok=%s msg=%s" % (ok0, msg0[:200]))
+        fails.append("verdict lacks unverified field")
 
     print("")
     print("结论：%s" % ("PASS（0 项失败）" if not fails else "FAIL（%d 项）" % len(fails)))

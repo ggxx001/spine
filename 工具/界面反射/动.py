@@ -1,12 +1,20 @@
 # -*- coding: utf-8 -*-
-"""动.py —— 脊髓的唯一执行层（Python 版）
-四道闸都在这里，任何调用方绕不过：
-  1) 规则闸：查规则.py（条件反射规则），命中 blocked → 退出码 5
-  2) 脊髓锁：脊髓锁.json，15 秒内别的进程在驱动 → 退出码 6
-  3) 让位闸：perm.json 允许操作关了，或她 4 秒内动过键鼠 → 退出码 3
-  4) 提权闸：目标（落点窗口 / 焦点窗口）比本进程高 → 退出码 2，need_user:true，不派发
-     （2026-12-06 fix-4：补上第 4 道。上一版这层只有前三道，弧.py 的 key/type/scroll
-       就是从这个口子把键打出去的。）
+"""动.py —— 脊髓动作层的 CLI 薄壳（2026-12-13 重构：闸不再在本文件判）
+
+这个文件现在只做三件事：
+  1) 解析命令行（历史语法，一个参数都没变）；
+  2) 调 脊髓统.pre_motor_gate() 过闸（**唯一**判决入口，四道闸都判在那里）；
+  3) 放行后拿锁、派发输入、还锁。
+
+闸在哪判（依次，rc 语义是历史契约，未改）：
+  规则闸 查规则.py            → rc 5   在 脊髓统.pre_motor_gate 的第 1 段
+  脊髓锁 脊髓锁.json（15 秒） → rc 6   第 2 段（motor_lock_busy）
+  允许操作/让位闸 闸门.py     → rc 3   第 3 段（闸门.perm_allows + _yield_gate）
+  提权闸                      → rc 2   第 4 段（gate_before_motor → 坐标.elevation_gate_hwnd）
+本文件不再自己实现任何一条判据（2026-12 以前它自己实现过一遍，与脊髓统判决顺序、
+判据集合都不同——债 act-dong-py-second-gate-stack）。要改判据，去改 脊髓统，
+和 run_motor / guard_common 走的是同一条 gate_before_motor。
+
 用法:
   python 动.py probe | move x y [ms] [human] | click x y [n] | drag x1 y1 x2 y2 [ms]
                 | key 名 [mods] | type 文本 | scroll n        [--hwnd N]
@@ -19,11 +27,7 @@ except Exception:
     pass
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-GATE_DIR = r"D:\嘎嘎大鱼\eye-test"
-PERM = os.path.join(GATE_DIR, "perm.json")
-IDLE = os.path.join(GATE_DIR, "user_idle.json")
-LOCK = os.path.join(HERE, "脊髓锁.json")
-RULES = os.path.join(HERE, "查规则.py")
+LOCK = os.path.join(HERE, "脊髓锁.json")    # 与 脊髓统.MOTOR_LOCK 同一个文件：写入协议在本文件
 PY = sys.executable
 
 try:
@@ -60,54 +64,7 @@ VX, VY = u.GetSystemMetrics(76), u.GetSystemMetrics(77)
 VW, VH = u.GetSystemMetrics(78) or u.GetSystemMetrics(0), u.GetSystemMetrics(79) or u.GetSystemMetrics(1)
 
 
-# ---------------- 三道闸 ----------------
-def gate_check(action):
-    # 规则闸
-    if action in ("click", "type"):
-        try:
-            args = [PY, RULES, "--action", action]
-            if action == "click":
-                args.append("--no-target")
-            import subprocess
-            r = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20)
-            if r.returncode == 1:
-                return 5, "规则拦截：" + ((r.stdout or "").strip()[:160])
-        except Exception:
-            pass
-    # 脊髓锁
-    try:
-        if os.path.exists(LOCK):
-            j = json.load(open(LOCK, encoding="utf-8"))
-            if j.get("pid") != os.getpid() and (time.time() - float(j.get("at", 0))) < 15:
-                return 6, "另一个进程正在驱动（pid=%s，%.0f 秒前）" % (j.get("pid"), time.time() - float(j.get("at", 0)))
-    except Exception:
-        pass
-    # 让位闸
-    try:
-        if os.path.exists(PERM):
-            j = json.load(open(PERM, encoding="utf-8"))
-            if j.get("allow") is False:
-                return 3, "允许操作已关闭"
-    except Exception:
-        pass
-    # 让位闸统一问 闸门.py（2026-11-20 红队指出：直接把 GetLastInputInfo 当「她在动」会把
-    # 我自己注入的点击也算进去 → 连点两下自锁。闸门.py 用「我上次动作.json」把自家输入排除）
-    try:
-        import subprocess
-        g = subprocess.run([PY, os.path.join(HERE, "闸门.py"), "check"],
-                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15)
-        if g.returncode != 0:
-            why = ""
-            try:
-                why = json.loads((g.stdout or "{}").strip()).get("why", "")
-            except Exception:
-                why = (g.stdout or "").strip()[:120]
-            return (g.returncode or 3), ("让位闸：" + why)
-    except Exception as e:
-        return 3, "闸门.py 调用失败（fail-closed）：" + str(e)[:80]
-    return 0, ""
-
-
+# ---------------- 脊髓锁（写入协议；判「锁忙」在 脊髓统.motor_lock_busy）----------------
 def lock_take():
     try:
         json.dump({"pid": os.getpid(), "at": time.time()}, open(LOCK, "w", encoding="utf-8"))
@@ -216,57 +173,32 @@ def probe():
             "vw": VW, "vh": VH, "dpi_aware": lvl >= 1, "dpi_awareness": lvl, "dpi_awareness_name": name}
 
 
-def elevation_check(cmd, a):
-    """提权闸（第 4 道，2026-12-06 fix-4/C2）：目标进程比本进程高 → 一个字节都不发。
+def _spine():
+    """脊髓统（判决层）。按需导入：probe 这类只读命令不必付 80ms 的导入代价。"""
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    import 脊髓统
+    return 脊髓统
 
-    判定只有一份：坐标.elevation_gate_hwnd（这里只做「目标窗口是谁」的定位）。
-    · 动鼠标（move/click/drag）：落点处窗口；给了 --hwnd N 就按它。
-    · 动键盘（key/type/scroll）：焦点窗口＝显式 --hwnd 或当前前台窗口。
-    返回 (rc, why)；rc 非 0 表示拒绝。
+
+def _gate_args(cmd, a):
+    """从历史 CLI 里只抠出「这份输入落到哪」需要的坐标/句柄——判据不在这里。
+
+    抠不出来就给 None：脊髓统 会按「定位不到目标窗口」拒（rc 2），与 2026-12-06 的行为一致。
     """
-    hwnd = 0
+    x = y = x2 = y2 = hwnd = None
     try:
+        if cmd in ("move", "click"):
+            x, y = int(a[1]), int(a[2])
+        elif cmd == "drag":
+            x, y, x2, y2 = int(a[1]), int(a[2]), int(a[3]), int(a[4])
         if "--hwnd" in a:
             i = a.index("--hwnd")
             if i + 1 < len(a):
                 hwnd = int(a[i + 1], 0)
     except Exception:
-        hwnd = 0
-    try:
-        import importlib.util as _ilm
-        _spec = _ilm.spec_from_file_location("dong_xy", os.path.join(HERE, "坐标.py"))
-        XY = _ilm.module_from_spec(_spec)
-        _spec.loader.exec_module(XY)
-    except Exception as e:
-        return 2, ("提权闸不可用（坐标.py 导入失败：%s）——判不了就不动" % str(e)[:120])
-    try:
-        if not hwnd:
-            if cmd == "move":
-                hwnd = XY._hwnd_at_point(int(a[1]), int(a[2]))
-            elif cmd == "click":
-                hwnd = XY._hwnd_at_point(int(a[1]), int(a[2]))
-            elif cmd == "drag":
-                hwnd = XY._hwnd_at_point(int(a[1]), int(a[2])) or XY._hwnd_at_point(int(a[3]), int(a[4]))
-            else:   # key / type / scroll：发给焦点窗口
-                hwnd = int(u.GetForegroundWindow() or 0)
-    except Exception:
-        hwnd = 0
-    if not hwnd:
-        # 2026-12-06 fix-5（m9）：原来 scroll 在这里 return 0 放行——同一句「判不了完整性」的
-        # 条件下，滚轮可以走、点击要拒，等于给一条会真发输入的路开了后门。现在统一 fail-closed：
-        # 定位不到目标就一个字节都不发，回执写清 reason（调用方要滚就显式给 --hwnd）。
-        return 2, json.dumps({"ok": False, "need_user": True, "reason": "no_target_window",
-                              "why": "定位不到目标窗口（没有 --hwnd、也没有落点/前台窗口），"
-                                     "判不了完整性；未派发",
-                              "gate": "elevation", "gate_target": "none"},
-                             ensure_ascii=False)
-    d = XY.elevation_gate_hwnd(int(hwnd))
-    if not d:
-        return 0, ""
-    return 2, json.dumps({"ok": False, "need_user": True, "reason": d.get("reason"),
-                          "why": d.get("why"), "hwnd": int(hwnd), "pid": d.get("pid"),
-                          "gate": "elevation",
-                          "gate_target": "hwnd:%d" % int(hwnd)}, ensure_ascii=False)
+        pass
+    return x, y, x2, y2, hwnd
 
 
 def main():
@@ -276,25 +208,13 @@ def main():
     cmd = a[0]
     if cmd == "probe":
         print(json.dumps(probe(), ensure_ascii=False)); return 0
-    # 其余都是会动界面的，先过闸、再拿锁
-    gate_action = "type" if cmd in ("key", "type") else "click"
-    rc, why = gate_check(gate_action)
+    # 其余都是会动界面的：先过闸（脊髓统.pre_motor_gate，唯一判决），再拿锁
+    x, y, x2, y2, hwnd = _gate_args(cmd, a)
+    rc, body = _spine().pre_motor_gate(cmd, x=x, y=y, hwnd=hwnd, x2=x2, y2=y2)
     if rc:
-        print(json.dumps({"ok": False, "gate": rc, "why": why}, ensure_ascii=False)); return rc
-    # 第 4 道：提权闸（fix-4 C2）。拒绝就退出，不拿锁、不发一个字节。
-    erc, ewhy = elevation_check(cmd, a)
-    if erc:
-        try:
-            # ewhy 本身就是拒绝回执 JSON 时原样透出（别套一层字符串，调用方读不到 need_user）
-            _o = json.loads(ewhy) if str(ewhy).lstrip().startswith("{") else None
-            if isinstance(_o, dict):
-                _o.setdefault("gate", "elevation")
-                print(json.dumps(_o, ensure_ascii=False))
-            else:
-                print(json.dumps({"ok": False, "gate": "elevation", "why": ewhy}, ensure_ascii=False))
-        except Exception:
-            print(ewhy)
-        return erc
+        print(json.dumps(body if body is not None else {"ok": False, "gate": rc},
+                         ensure_ascii=False))
+        return rc
     lock_take()
     try:
         if cmd == "move":

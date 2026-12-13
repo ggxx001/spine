@@ -37,12 +37,17 @@ RULES_FILE = os.path.join(HERE, "反射表.json")
 LOG_FILE = os.path.join(HERE, "反射日志.jsonl")
 STOP_FILE = os.path.join(HERE, "STOP")
 SPINE_PY = os.path.join(HERE, "脊髓统.py")
-OWNER_FILE = os.path.join(HERE, "脊髓归属.json")
+# 2026-12-13：归属表的唯一实现（跨进程锁 + 原子替换 + 三态）。这里只读、只判，不 claim。
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)          # 被别处 import（cwd 不在本目录）时也能找到 归属.py
+import 归属 as _OWN  # noqa: E402
+
+OWNER_FILE = _OWN.OWNER_FILE
 
 DEFAULT_POLL_S = 2.0
 DEFAULT_IDLE_GE_S = 4.0
 DEFAULT_OWNER = "reflex"
-DEFAULT_OWNER_TTL = 120
+DEFAULT_OWNER_TTL = _OWN.TTL_DEFAULT_S   # 120s，唯一定义在 归属.TTL_DEFAULT_S
 OWNER_MOVING = ("click", "rclick", "dbl", "drag", "hover", "move", "scroll", "key", "type")
 CREATE_NO_WINDOW = 0x08000000
 _SELF_PID = os.getpid()
@@ -76,34 +81,17 @@ def load_rules(path=None):
 
 
 def _visible_windows():
-    """所有可见顶层窗口 [(hwnd:int, title:str)]，排除自己进程。"""
-    out = []
-    u = ctypes.windll.user32
-    EP = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    """所有可见、有标题、标题 strip 后非空的顶层窗口 [(hwnd:int, title:str)]，排除自己进程。
 
-    def cb(h, _l):
-        try:
-            if not u.IsWindowVisible(h):
-                return True
-            n = u.GetWindowTextLengthW(h)
-            if not n:
-                return True
-            buf = ctypes.create_unicode_buffer(n + 1)
-            u.GetWindowTextW(h, buf, n + 1)
-            title = buf.value.strip()
-            if not title:
-                return True
-            pid = ctypes.c_ulong()
-            u.GetWindowThreadProcessId(h, ctypes.byref(pid))
-            if int(pid.value) == _SELF_PID:
-                return True
-            out.append((int(h), title))
-        except Exception:
-            pass
-        return True
-
-    u.EnumWindows(EP(cb), 0)
-    return out
+    2026-12-13 core-window-enum-clones：枚举收口到 `窗口表.列举`。这里的两条
+    私有判据（strip 非空、排除 _SELF_PID）作为**显式过滤**传给窗口表，不再自带回调。
+    """
+    import 窗口表
+    return [(int(w["hwnd"]), w["title"].strip())
+            for w in 窗口表.列举(过滤=[{"visible": True, "title": True},
+                                     {"strip_title": True},
+                                     {"pid_not": _SELF_PID}],
+                             排序="z")]
 
 
 def _idle_sec():
@@ -127,23 +115,19 @@ def _stop_active():
 
 def _owner_conflict(hwnd, owner):
     """读 脊髓归属.json：前台 hwnd 被「别的存活 owner」占着 → 返回冲突 dict；否则 None。
-    只读、只判，不写、不 claim（claim 交给 脊髓统 ops / 反射服务）。"""
+    只读、只判，不写、不 claim（claim 交给 脊髓统 ops / 反射服务）。
+
+    2026-12-13 修 core-owner-table-two-impls：这里是同一张表的**第三份直读**（自己算 TTL）。
+    现在统一走 归属.peek（唯一实现：TTL 与死条目口径只在那定义一次）。读不出=不拦（返回 None），
+    与改前「宁放行不崩」一致，但不再是这里自己解析 JSON。"""
     if not hwnd:
         return None
     try:
-        with open(OWNER_FILE, "r", encoding="utf-8") as f:
-            d = json.load(f)
-        w = (d or {}).get("windows") or {}
-        e = w.get(str(hwnd))
-        if not isinstance(e, dict) or not e.get("owner"):
+        e, _st = _OWN.peek(hwnd, owner=owner, file=OWNER_FILE)
+        if not e:
             return None
-        now = time.time()
-        ttl = float(e.get("ttl") or DEFAULT_OWNER_TTL)
-        if now - float(e.get("at") or 0) > ttl:
-            return None  # 已过期
-        if str(e.get("owner")) == owner:
-            return None  # 自己
-        remain = max(0, int(ttl - (now - float(e.get("at") or 0))))
+        remain = max(0, int(float(e.get("ttl") or DEFAULT_OWNER_TTL)
+                            - (time.time() - float(e.get("at") or 0))))
         return {"owner": str(e.get("owner")), "remaining_s": remain, "hwnd": hwnd}
     except Exception:
         return None
@@ -227,22 +211,35 @@ def _find_element(name, window):
 
 
 def _has_owner_busy(res):
-    """ops 回执里有没有归属冲突（rc==7 或 result.code==owner_busy）。"""
+    """ops 回执里有没有「锁被占」这一类（归属锁 + 脊髓锁 + 运行锁）。
+
+    2026-12-13（core-lock-blocked-receipt-clones）：以前只认 `rc==7 或 code==owner_busy`，
+    而 rc 7 同时也是**提权闸**的退出码 —— 一次「她没授权」会被记成「窗口被别人占着」，
+    反过来脊髓锁被占（rc 6）又被记成普通 error。现在：新回执带 kind，**有 kind 就只按 kind 判**；
+    只有老回执（没 kind）才退回 rc 6/7 与 code 这两种旧迹象。
+    """
     for st in res.get("steps") or []:
-        if st.get("rc") == 7:
-            return True
         r = st.get("result")
+        if isinstance(r, dict) and r.get("kind"):
+            if r.get("kind") == "lock_blocked":
+                return True
+            continue                      # 带 kind 的闸门拒不是锁类：各归各
+        if st.get("rc") in (6, 7):
+            return True
         if isinstance(r, dict) and r.get("code") == "owner_busy":
             return True
     return False
 
 
 def _owner_busy_detail(res):
+    """谁占着 + 等多久：新回执读 holder/retry_after_ms，老回执读 owner/remaining_s。"""
     for st in res.get("steps") or []:
         r = st.get("result")
-        if isinstance(r, dict) and r.get("code") == "owner_busy":
-            return {"step": st.get("i"), "owner": r.get("owner"),
-                    "remaining_s": r.get("remaining_s"), "why": r.get("why")}
+        if isinstance(r, dict) and (r.get("code") == "owner_busy"
+                                    or r.get("kind") == "lock_blocked"):
+            return {"step": st.get("i"), "owner": r.get("owner") or r.get("holder"),
+                    "remaining_s": r.get("remaining_s"),
+                    "retry_after_ms": r.get("retry_after_ms"), "why": r.get("why")}
     return None
 
 

@@ -545,16 +545,105 @@ def list_available(root, limit=15):
     return out[:limit]
 
 
-def gate_ok(timeout=20):
-    """过闸门：调 脊髓统.py gate（她 4 秒内动过键鼠就不许动）。新入口原来直接 c.Click()，把让位闸和脊髓锁全绕过去了——合并的第一步就是补这个。"""
-    import subprocess
+# ==== 回执骨架（P1 core-gate-by-subprocess-string-match，2026-12-13）====
+# 这个入口原来只回裸 dict：没有 contract / layer / state，消费方只能猜「这次成没成」。
+# 现在补三样，写法照全仓现成那套（序列.py:888-935 的 RECEIPT_CONTRACT / _receipt_state）：
+#   contract 恒 "spine-receipt/1"；layer 恒 "spine"（本文件是独立一句话入口，不是 verb 层）；
+#   state 只按证据推：ok=True→ok / ok=False→failed / ok=None→unverified。
+# 「没查到底」不许机器读成「成了」：显式 state="unverified" 时 ok 降 None、原值留 ok_raw。
+RECEIPT_CONTRACT = "spine-receipt/1"
+RECEIPT_LAYER = "spine"
+RECEIPT_STATES = ("ok", "failed", "unverified")
+_KEEP = object()
+
+
+def _receipt_state(ok):
+    """ok 的三态读法：True→ok / False→failed / None→unverified。"""
+    if ok is None:
+        return "unverified"
+    return "ok" if bool(ok) else "failed"
+
+
+def _receipt(base=None, ok=_KEEP, state=None, why=None, verb=None, **extra):
+    """给回执补 contract / layer / state 三样；字段只增不减（照 序列.py:902 receipt()）。
+
+    ok 不给就不动原值；state 只接受「降级」——显式 unverified 可把带 ok 的回执标成未验证，
+    反过来（ok=None 却想写 ok/failed）不认，调用方的原话留 state_raw。
+    """
+    r = dict(base) if isinstance(base, dict) else {}
+    if ok is not _KEEP:
+        r["ok"] = ok
+    if why is not None:
+        r["why"] = why
+    if verb:
+        r["verb"] = verb
+    if extra:
+        r.update(extra)
+    r.setdefault("ok", None)
+    r["contract"] = RECEIPT_CONTRACT
+    r.setdefault("layer", RECEIPT_LAYER)
+    r.setdefault("verb", "spinal")
+    _st = _receipt_state(r.get("ok"))
+    if state in RECEIPT_STATES and state != _st:
+        if state == "unverified":
+            if r.get("ok") is not None:
+                r["ok_raw"] = r["ok"]
+            r["ok"] = None
+            _st = "unverified"
+        else:
+            r["state_raw"] = state
+    r["state"] = _st
+    return r
+
+
+def gate_ok(timeout=None):
+    """问一次让位闸——判据只有 闸门.py 一份，本文件不自建、也不读任何 stdout 文本。
+
+    返回 (verdict, why, detail)，verdict 是三态：
+      True  → 闸放行（闸门.check() rc==0）
+      False → 闸拒绝（rc==3；why 是闸的原话，带读数与判据来源）
+      None  → 未查到底（闸门导入失败 / check 抛错 / 判不出）——**不许当成放行**
+
+    2026-12-13（债 core-gate-by-subprocess-string-match）：以前是
+    `subprocess.run([python, 脊髓统.py, 'gate'])` 再把 stdout 拿去 `'ok=True' in out` 子串匹配。
+    两个错：① 判据靠人类可读文本；② 脊髓统 gate 现在回的是 JSON（`"ok": true`），
+    子串永远不命中——这条路既慢又恒假。现在直接 import 闸门，与 脊髓统.py / 动作_本地.py
+    走同一个 human_busy()（阈值唯一来源 闸门.MIN_USER_IDLE），结论按三态原样透出。
+
+    形参 timeout 已不用（以前是给 subprocess 的超时），留着只为不破老调用。
+    """
     try:
-        p = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), '脊髓统.py'), 'gate'],
-                           capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=timeout)
-        out = (p.stdout or '') + (p.stderr or '')
-        return ('ok=True' in out), out.strip()[:160]
+        import 闸门
     except Exception as e:
-        return False, 'gate_error: ' + str(e)[:80]
+        return None, "未查到底：闸门.py 导入失败（%s: %s）" % (type(e).__name__, str(e)[:100]), {
+            "judge": None, "rc": None, "source": "import_error"}
+    # 认准「本目录这份」闸门：sys.path 里若有同名模块，宁可判未查到底，也别拿别家判据借绿
+    try:
+        _here = os.path.dirname(os.path.abspath(__file__))
+        _mod = os.path.dirname(os.path.abspath(getattr(闸门, "__file__", "") or ""))
+        if _mod and os.path.normcase(_mod) != os.path.normcase(_here):
+            return None, "未查到底：import 到的 闸门.py 不是本目录这份（%s）" % _mod, {
+                "judge": None, "rc": None, "source": "wrong_module"}
+    except Exception:
+        pass
+    try:
+        rc, why = 闸门.check()
+    except Exception as e:
+        return None, "未查到底：闸门.check() 抛错（%s: %s）" % (type(e).__name__, str(e)[:100]), {
+            "judge": "闸门.check", "rc": None, "source": "check_error"}
+    detail = {"judge": "闸门.check", "rc": int(rc), "why": (why or ""),
+              "min_user_idle_s": getattr(闸门, "MIN_USER_IDLE", None)}
+    # 读数只进回执当证据，不参与判定（判定已经由 check() 给完）
+    try:
+        _busy, _why2, _idle, _src = 闸门.human_busy()
+        detail["idle_s"] = round(float(_idle), 3) if _idle is not None else None
+        detail["gate_source"] = _src
+    except Exception:
+        detail["idle_s"] = None
+        detail["gate_source"] = "error"
+    if int(rc) == 0:
+        return True, (why or ""), detail
+    return False, (why or "让位闸拒绝（闸门.check 没给原因）"), detail
 
 
 def ensure_foreground(win, tries=4, gap=0.4):
@@ -1009,25 +1098,36 @@ def main():
     ap.add_argument("--go", action="store_true")
     ap.add_argument("--pick", type=int, default=0)
     ap.add_argument("--port", type=int, default=0, help="直接指定 CDP 端口，跳过窗口路由")
-    ap.add_argument("--force", action="store_true", help="跳过让位闸（只用于没人在用电脑的时候）")
+    ap.add_argument("--force", action="store_true",
+                    help="跳过让位闸（回执 state=unverified；跳过≠通过，只用于确认没人在用的时候）")
     a = ap.parse_args()
     auto.SetGlobalSearchTimeout(1.5)
+    # 回执统一从这里出去：补 contract/layer/state/verb（2026-12-13，债 core-gate-by-subprocess-string-match）
+    _verb = "info" if (a.info or not a.goal) else ("click" if a.go else "find")
+    if a.goal and ((";" in a.goal) or ("；" in a.goal) or ("->" in a.goal)):
+        _verb = "chain"
+
+    def _emit(o, rc):
+        """打印一份带三态的回执，再把 rc 交给 sys.exit。"""
+        o = o if isinstance(o, dict) else {"result": o}
+        print(json.dumps(_receipt(o, verb=o.get("verb") or _verb), ensure_ascii=False, indent=1))
+        return rc
+
     if a.goal and ((";" in a.goal) or ("；" in a.goal) or ("->" in a.goal)):
         res = run_chain(a.goal, a.port, a.window)
         if res is not None:
-            print(json.dumps(res, ensure_ascii=False, indent=1))
-            return 0 if res.get("ok") else 9
+            return _emit(res, 0 if res.get("ok") else 9)
     if a.port:
         words0 = [w for w in a.goal.replace("点", " ").replace("看", " ").replace("按", " ").split() if w]
         base = {"ok": True, "route": "cdp", "reason": "手动指定端口 %d" % a.port}
         if not words0:
-            print(json.dumps(base, ensure_ascii=False, indent=1)); return 0
+            return _emit(base, 0)
         res, rc = cdp_execute(a.port, words0, a.go, base)
-        print(json.dumps(res, ensure_ascii=False, indent=1)); return rc
+        return _emit(res, rc)
     if a.window:
         win = auto.WindowControl(searchDepth=1, SubName=a.window)
         if not win.Exists(2):
-            print(json.dumps({"ok": False, "why": "window_not_found"}, ensure_ascii=False)); return 3
+            return _emit({"ok": False, "why": "window_not_found"}, 3)
     else:
         # 2026-11-22（剪辑线报的真问题）：全屏 DirectX/游戏窗口 UIA 返回 None，
         # 原来直接判 no_foreground_window，三层路由在第一层就死，CDP 两层没机会跑。
@@ -1037,7 +1137,7 @@ def main():
             while win.ControlTypeName != "WindowControl" and guard < 8:
                 win = win.GetParentControl(); guard += 1
         if win is None:
-            print(json.dumps({"ok": False, "why": "no_foreground_window"}, ensure_ascii=False)); return 3
+            return _emit({"ok": False, "why": "no_foreground_window"}, 3)
     path, reason, detail = route(win)
     out = {"ok": True, "window": (win.Name or "")[:50], "class": win.ClassName or "", "route": path, "reason": reason}
     if a.info or not a.goal:
@@ -1049,23 +1149,23 @@ def main():
             out["hint"] = "该窗口要走 CDP，可用端口 %s（只报告，不动手）" % ((detail or {}).get("usable"),)
         else:
             out["hint"] = "该窗口没有可用调试端口，看不到里面；别拿别的窗口的页面顶替"
-        print(json.dumps(out, ensure_ascii=False, indent=1)); return 0
+        return _emit(out, 0)
     words = expand_words([w for w in a.goal.replace("点", " ").replace("看", " ").replace("按", " ").split() if w])
     if path != "uia":
         ports = (detail or {}).get("usable") or []
         if not a.goal:
             out["hint"] = "该窗口要走 CDP"
-            print(json.dumps(out, ensure_ascii=False, indent=1)); return 0
+            return _emit(out, 0)
         if not words:
             out.update({"ok": False, "why": "no_keywords"})
-            print(json.dumps(out, ensure_ascii=False, indent=1)); return 2
+            return _emit(out, 2)
         if not ports:
             _d = detail or {}
             out.update({"ok": False, "why": "route_is_cdp_no_port",
                         "note": "没有可用调试端口，不动手：" + (reason or "该窗口没开调试端口"),
                         "fore": _d.get("fore"), "cdp_owner": _d.get("owner"),
                         "hint": "Chromium 系窗口要带 --remote-debugging-port 启动；别的窗口走 UIA/截图"})
-            print(json.dumps(out, ensure_ascii=False, indent=1)); return 5
+            return _emit(out, 5)
         last = None
         for p in ports:
             res, rc = cdp_execute(p, words, a.go, out)
@@ -1093,9 +1193,9 @@ def main():
                                    "host_window 是发起窗口，不是目标窗口。要给页面就用 --port/--window。")
         except Exception:
             pass
-        print(json.dumps(res, ensure_ascii=False, indent=1)); return last[1]
+        return _emit(res, last[1])
     if not words:
-        print(json.dumps({"ok": False, "why": "no_keywords"}, ensure_ascii=False)); return 2
+        return _emit({"ok": False, "why": "no_keywords"}, 2)
     t0 = time.perf_counter()
     hits = find_controls(win, words)
     out["ms"] = round((time.perf_counter() - t0) * 1000, 1)
@@ -1105,7 +1205,7 @@ def main():
         out["goal"] = a.goal
         out["available"] = list_available(win)
         out["hint"] = "这里有这些可点控件；换个词再试，或确认窗口对不对"
-        print(json.dumps(out, ensure_ascii=False, indent=1)); return 4
+        return _emit(out, 4)
     cand = []
     for i, h in enumerate(hits):
         try:
@@ -1118,23 +1218,42 @@ def main():
     out["candidates"] = cand
     if not a.go:
         out["note"] = "只找没点（加 --go 才点）"
-        print(json.dumps(out, ensure_ascii=False, indent=1)); return 0
+        return _emit(out, 0)
     pick = a.pick if 0 <= a.pick < len(hits) else 0
     c = hits[pick]["ctrl"]
     r = c.BoundingRectangle
     cx, cy = (r.left + r.right) // 2, (r.top + r.bottom) // 2
     # 点之前必须让目标窗口在前台：uiautomation 的 Click 走真实鼠标坐标，窗口不在前台就会点空
-    if not a.force:
-        g_ok, g_msg = gate_ok()
-        if not g_ok:
-            out.update({"ok": False, "why": "gate_blocked",
-                        "note": "让位闸没过，不动手（她可能正在操作）", "gate": g_msg})
-            return out, 10
+    # 2026-12-13（债 core-gate-by-subprocess-string-match）：让位闸改三态判，判据只认 闸门.check()。
+    #   True  → 放行；False → 闸拒绝；None → 没查到底。后两种都不动手（未验证不许借绿）。
+    # --force 不再被当成「通过」：跳过闸只把 state 记 unverified（跳过≠通过），闸结论留 null。
+    if a.force:
+        g_state = None
+        g_msg = "本次跳过让位闸（--force）"
+        g_detail = {"judge": "闸门.check", "rc": None, "skipped": "force",
+                    "why": "本次跳过让位闸（--force）——跳过不等于通过，state=unverified",
+                    "min_user_idle_s": None}
+        out["why"] = "本次跳过让位闸（--force）"
+        gate_pass = True
+    else:
+        g_state, g_msg, g_detail = gate_ok()
+        gate_pass = (g_state is True)
+    if not gate_pass:
+        blocked = (g_state is False)
+        out.update({"ok": (False if blocked else None),
+                    "reason": ("gate_blocked" if blocked else "gate_unverified"),
+                    "why": (g_msg or ("让位闸没过" if blocked else "让位闸没查到底")),
+                    "note": ("让位闸没过，不动手（她可能正在操作）" if blocked
+                             else "让位闸没查到底（%s），不动手；别把没查到当放行" % (g_msg or "未查到底")),
+                    "gate": dict(g_detail, verdict=g_state),
+                    "need_user": True})
+        return _emit(out, 10)
     fg_ok, fg_why = ensure_foreground(win)
     if not fg_ok:
         out.update({"ok": False, "why": "not_foreground",
-                    "note": "目标窗口抢不到前台，点了也会落空，所以不点", "fg": fg_why})
-        return out, 8
+                    "note": "目标窗口抢不到前台，点了也会落空，所以不点", "fg": fg_why,
+                    "gate": dict(g_detail, verdict=g_state)})
+        return _emit(out, 8)
     before_n = tree_size(win)
     c.Click()
     time.sleep(0.25)
@@ -1148,8 +1267,9 @@ def main():
     # 「该点上的控件换没换」太迟钝——点菜单项时控件本身还在，换了也不一定变。
     out["verify"] = {"changed": (after_n != before_n), "how": "uia:tree-node-count",
                      "evidence": "窗口节点数 %d -> %d；该点上是 %s / %s" % (before_n, after_n, a_type, a_name)}
-    print(json.dumps(out, ensure_ascii=False, indent=1))
-    return 0
+    # 跳过闸的这次点击：动作做完了，但「让位」没验过 → state=unverified、ok 由 _receipt 降 null
+    return _emit(_receipt(out, ok=True, state=("unverified" if a.force else None), verb="click",
+                          gate=dict(g_detail, verdict=g_state)), 0)
 
 
 if __name__ == "__main__":

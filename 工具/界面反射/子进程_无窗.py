@@ -38,6 +38,11 @@ def 跑(argv, cwd=None, env=None, timeout=DEFAULT_TIMEOUT, 合并错误=False, �
     return subprocess.run(list(argv), **kw)
 
 
+# 英文别名：债条目 core-subprocess-missing-create-no-window 里写的是 run(cmd, *, timeout=…,
+#   env=…, cwd=…)，两种叫法指向同一个实现，别再新造第二份助手（两份就会各自漂）。
+run = 跑
+
+
 if __name__ == "__main__":
     # 自检：起一个子进程，把实际传下去的 creationflags 印出来，供「不闪窗」断言核对。
     print("窗口标志=0x%08X" % 窗口标志())

@@ -98,23 +98,35 @@ CHANNEL_SELF_GATE = ("_input_job", "web_click", "web_click_selector", "web_type"
                      # 不许拿「下游有人兜」顶账（它不是 spawn 型，但同一口径）。
                      "click_css")
 
-# spec 第 9 条：已知旁路。只 WARN，不判红。
-# 行号是「入口」提示，不是「动手点」——真正的动手点常在它下游几层（/run 的 spawn 在 _run_job 里），
-# 所以对账时按「这个行号所在函数 + 它调用的函数」的范围找命中，找不到才算清单过期。
+# spec 第 9 条：已知旁路。只 WARN，不判红——但「豁免对不上实现」判红（见下）。
+# 2026-12-13 修债（tst-closeout-bypass-lineno-stale-warn-only）：**不再写行号**。
+# 原来的形状是「文件名 + 描述 + 写死行号」：实现一改行号，豁免就悄悄对不上，而 check_blocking
+# 只把它推进 stale_entries（WARN），ok 与退出码都不动 —— 真旁路就这么被放过了。
+# 现在按「锚函数名」登记，对账时用 _locate_func / _reach_lines 当场重新定位：
+#   (文件, 锚函数名, 人类描述, 为什么还没收口, 可核字面量或 None)
+# 判据四步，任何一步不过 → stale，而 stale 会让 ok=False、exit≠0：
+#   ① 文件 / 锚函数还在不在（改名、搬家 → 定位不到）
+#   ② 锚函数及其下游还有没有**未带闸**的动手点（都带闸了 = 已收口，豁免该销）
+#   ③ 锚函数体内有没有长出闸门调用（闸长进来了 = 豁免该删 / 改判 GATED_LIST）
+#   ④ 给了字面量的，锚函数正文里还看不看得见它（动态 spawn 扫描器看不见，只能按字面量核）
 KNOWN_BYPASS = [
-    ("反射服务.py", "/run 分支", 4267, "_run_job 自己 spawn，不走 _input_job 的让位闸（只受 动作.ps1 那道闸）"),
-    ("画面快环.py", "快环自己做动作", 220, "自带输入循环，不经 动作.ps1"),
-    ("动.py", "CLI 直动", 194, "命令行直接发输入"),
-    ("快速点并验.py", "直动", 64, "点完即验，跳过脊髓"),
-    ("点网页.py", "直动", 83, "网页点击入口 A"),
-    ("点网页.py", "直动", 94, "网页点击入口 B"),
-    ("探测路由.py", "直动", 62, "探测时顺手点"),
-    ("ax.py", "直动", 65, "辅助功能树里点"),
+    ("反射服务.py", "run", "/run 分支",
+     "_run_job 调 run() 自己拼界面脚本路径 spawn，不走 _input_job 的让位闸（只受 动作.ps1 那道闸）",
+     't.get("script"'),
+    ("画面快环.py", "send_vk", "快环自己做动作", "自带输入循环，不经 动作.ps1", None),
+    ("动.py", "main", "CLI 直动", "命令行直接发输入", None),
+    ("快速点并验.py", "click", "直动", "点完即验，跳过脊髓", None),
+    ("点网页.py", "main", "直动", "网页点击入口（A/B 两个入口都由 main 起，合并成一条）", None),
+    ("探测路由.py", "main", "直动", "探测时顺手点", None),
+    ("ax.py", "click", "直动", "辅助功能树里点", None),
 ]
-# 旗标/阈值型：不是「动手点」，行里本来就没有 sink，不能按行对账，只登记不校验。
+# 旗标/阈值型：不是「动手点」，行里本来就没有 sink。按「锚函数 + 字面量」登记：
+# 读它的那个函数里看不到这个字面量 → stale（旗标被删/改名，登记作废）。
+# 注意这两个旗标就住在闸函数 guard_common 体内，所以这一张表**不做**「闸长进来了」判定：
+#   (文件, 锚函数名, 字面量, 说明)
 KNOWN_FLAG_BYPASS = [
-    ("脊髓统.py", "--allow-now", 3107, "显式跳过让位闸的旗标"),
-    ("脊髓统.py", "SPINE_IDLE_MIN", 3104, "可被环境变量改小的让位阈值"),
+    ("脊髓统.py", "guard_common", "--allow-now", "显式跳过让位闸的旗标"),
+    ("脊髓统.py", "guard_common", "SPINE_IDLE_MIN", "可被环境变量改小的让位阈值"),
 ]
 
 # 2026-12-13（节点 dcab0a7f）：快读.py 的写路由收口了（X-Spine-Token + 闸门.check()，闸就在
@@ -129,9 +141,14 @@ GATED_LIST = [
 # 既存事实（基线 1462f8f 上 28 条，逐字相同），不在本节点范围（spec 第 1-4 条只收口 快读 写路由）。
 # 它不放行——有 blocking 就是 FAIL；这里只把「旧账」和「这次新增」分开印，让回归能判「有没有新增绕过」。
 BASELINE_BLOCKING = {
-    "count": 28,
+    "count": 0,
     "files": ("动作_本地.py",),
-    "note": "旧账：动作_本地.py 的 CLI 本地动作层入口闸不合格（run_cli 里没有闸门调用）",
+    "note": (
+        "旧账已清零（2026-12-13 fix-localgate）：CLI 入口 run_cli(:786-800) 与六个公开函数"
+        "（human_key/human_type/_click_btn/human_move/human_drag/human_scroll，"
+        ":408/466/484/513/611/704）都已过 闸门.guard_common，原来 28 条不再成立。"
+        "留这个键是让 :1806 的对账仍有基线可对——这个文件再冒出 blocking，就是新增绕过。"
+    ),
 }
 # 已知死副本（2026-12-11 fix-4 第 3 步，m00592）：源码树里存在、但**没有任何东西加载它**的旧拷贝。
 # 不按「历史副本」泛泛计数，而是逐条登记 + 附证据，谁把它接活了就得先把这条删掉。
@@ -205,18 +222,31 @@ def _identifiers(node):
     return out
 
 
-def _func_facts(f):
+def _func_facts(f, gates=frozenset()):
     """一次 ast.walk 拿全一个函数的四件事（m4：原来 _identifiers + _called_names + _gate_shape
     要各走一遍，全仓 400 个唯一文件上就是几倍的重复遍历）。
 
-    返回 (identifiers, callees, gate_call_lines, bad_branch_lines, call_lines, gate_branches)；
-    identifiers / callees 与 _identifiers / _called_names 完全同口径（判据不变）。
+    2026-12-13（fix-webgate）：gates 是「本文件里本身就是闸的 helper 名集合」。调用它们的地方
+    与直接调 闸门.xxx 同权——闸在 helper 里也算这道函数过了闸。**判据没有变松**：调用方仍然要
+    自己 `if not <闸结论>: return/raise`（own_guard），并且闸调用要排在动手点之前（own_order），
+    helper 不守或调用方不守都照样判红。名字魔法（把 helper 取名带「闸门」）不再是唯一出路。
+
+    返回 (identifiers, callees, gate_call_lines, bad_branch_lines, call_lines, gate_branches,
+    gate_forward_lines)；identifiers / callees 与 _identifiers / _called_names 完全同口径（判据不变）。
 
     2026-12-11 fix-3（m00417 第 2 条）：call_lines 记「本函数里每个被调名字出现在哪几行」，
     gate_branches 记「闸门调用坐在哪个 if 的条件分支里」——这两样是判 动作_本地.py 的入口闸
     「有没有排在发输入之前」「有没有连零输入动词一起拦」所必需的，顺手在同一次 walk 里收掉。
     """
     ids, cals, calls, ifs, gvars, gcallees = set(), set(), [], [], set(), set()
+
+    def _is_gc(n):
+        """闸调用：名字带闸门口径，或者调的是本文件里「本身就是闸」的 helper（gates）。"""
+        if _is_gate_call(n):
+            return True
+        cn = _callee_name(n)
+        return bool(cn) and cn in gates
+
     has_raise = False
     plain_assigns = []
     call_lines = {}
@@ -246,7 +276,7 @@ def _func_facts(f):
                 cals.add(fn.attr)
             if cal_name:
                 call_lines.setdefault(cal_name, []).append(n.lineno)
-            if _is_gate_call(n):
+            if _is_gc(n):
                 calls.append(n.lineno)
                 if cal_name:
                     gcallees.add(cal_name)
@@ -254,10 +284,10 @@ def _func_facts(f):
             ifs.append(n)
         elif isinstance(n, ast.Raise):
             has_raise = True
-        if isinstance(n, ast.Assign) and _is_gate_call(n.value):
+        if isinstance(n, ast.Assign) and _is_gc(n.value):
             for t in n.targets:
                 gvars.update(_assigned_names(t))
-        elif isinstance(n, ast.AnnAssign) and n.value is not None and _is_gate_call(n.value):
+        elif isinstance(n, ast.AnnAssign) and n.value is not None and _is_gc(n.value):
             gvars.update(_assigned_names(n.target))
         elif isinstance(n, (ast.Assign, ast.AnnAssign)) and getattr(n, "value", None) is not None:
             tg = n.targets if isinstance(n, ast.Assign) else [n.target]
@@ -290,7 +320,7 @@ def _func_facts(f):
     for n in ast.walk(f):
         if not isinstance(n, (ast.Assign, ast.AnnAssign)) or n.value is None:
             continue
-        if not _is_gate_call(n.value):
+        if not _is_gc(n.value):
             continue
         tg = n.targets if isinstance(n, ast.Assign) else [n.target]
         for t in tg:
@@ -339,7 +369,7 @@ def _func_facts(f):
     guarded = bool(guarded_lines)
     gbranches = []
     for n in ifs:
-        inner = [x.lineno for x in ast.walk(n) if isinstance(x, ast.Call) and _is_gate_call(x)]
+        inner = [x.lineno for x in ast.walk(n) if isinstance(x, ast.Call) and _is_gc(x)]
         if not inner:
             continue
         try:
@@ -347,9 +377,15 @@ def _func_facts(f):
         except Exception:
             test_txt = ""
         gbranches.append({"if_line": n.lineno, "gate_line": min(inner), "test": test_txt})
+    # 2026-12-13（fix-webgate）：把闸的结论**原样交回去**的 helper（`return 闸门.xxx(...)` /
+    # `return guard_common(...)`）本身就是闸——调用它的函数才算「过了闸」。这是认「闸在 helper 里」
+    # 的种子：helper 不交回结论、或调用方拿到结论不守，两条都不算收口。
+    gate_forwards = sorted({n.lineno for n in ast.walk(f)
+                            if isinstance(n, ast.Return) and n.value is not None
+                            and _is_gate_forward_return(n.value)})
     return (ids, cals, sorted(set(calls)), sorted(set(bad)), call_lines, gbranches,
             guarded, has_raise, gcallees, guarded_lines, inverted,
-            polar_bad, polar_checked, derived)
+            polar_bad, polar_checked, derived, gate_forwards)
 
 
 def _has_gate(names):
@@ -371,6 +407,49 @@ def _call_text(node):
 
 def _is_gate_call(node):
     return isinstance(node, ast.Call) and any(t in _call_text(node) for t in GATE_CALL_TOKENS)
+
+
+def _callee_name(node):
+    """`Call.func` 的最内层名字：`闸门_guard(...)` → "闸门_guard"，`_GATE.guard_common(...)` → "guard_common"。
+
+    属性链取**最后一段**（属性名），不是最内层的模块名——2026-12-13 fix-webgate 修的就是这个：
+    以前 `_GATE.guard_common(...)` 会返回 "_GATE"。
+    """
+    f = getattr(node, "func", None)
+    last = ""
+    while isinstance(f, ast.Attribute):
+        last = f.attr
+        f = f.value
+    if last:
+        return last
+    return f.id if isinstance(f, ast.Name) else ""
+
+
+# 直接把闸的结论 return 出去的那几个名字（闸门.py / 动作_本地.py 的既有口径）。
+GATE_FORWARD_NAMES = frozenset({"guard_common", "guard", "check", "require",
+                                "闸门_guard", "guard_screen", "guard_click"})
+# 闸门模块的名字（`闸门.xxx(...)` / `_GATE.xxx(...)`）；锁回执.闸门拒 不在此列——它是回执，不是闸。
+GATE_MODULE_NAMES = frozenset({"闸门", "_GATE", "GATE", "闸门模块", "_GATE_MOD"})
+
+
+def _is_gate_forward_return(node):
+    """`return <闸的结论>` 里的 <闸的结论>：调的是闸门模块，或调的是闸的转发名。
+
+    2026-12-13 fix-webgate：**不能用 _is_gate_call 判**——`return 锁回执.闸门拒(...)` 名字里也有
+    「闸门」，但它是回执构造器；认错就会把「返回拒绝回执」当成「闸」，helper 白名单被污染。
+    """
+    if not isinstance(node, ast.Call):
+        return False
+    fn = node.func
+    last, base = "", ""
+    while isinstance(fn, ast.Attribute):
+        last = fn.attr
+        fn = fn.value
+    if isinstance(fn, ast.Name):
+        base = fn.id
+    if base in GATE_MODULE_NAMES:
+        return True
+    return (last or base) in GATE_FORWARD_NAMES
 
 
 def _assigned_names(target):
@@ -739,7 +818,8 @@ def scan_bytes(data, rel):
     meta = {}
     for f in funcs:
         (ids, cals, gcall, gbad, clines, gbr, guarded, has_raise,
-         gcallees, guard_lines, inverted, polar_bad, polar_checked, derived) = _func_facts(f)
+         gcallees, guard_lines, inverted, polar_bad, polar_checked, derived,
+         gate_forwards) = _func_facts(f)
         meta[f.name] = {
             "name": f.name, "line": f.lineno, "end": getattr(f, "end_lineno", f.lineno),
             "callees": cals, "gate": _has_gate(ids),
@@ -748,7 +828,7 @@ def scan_bytes(data, rel):
             "gate_guarded": guarded, "raises": has_raise, "gate_callees": sorted(gcallees),
             "gate_guarded_lines": guard_lines, "gate_inverted": inverted,
             "gate_polar_bad": polar_bad, "gate_polar_ok": polar_checked,
-            "gate_polar_derived": derived,
+            "gate_polar_derived": derived, "gate_forwards": gate_forwards,
         }
     # 「调用即抛」型闸门：闸门调用自己负责 raise（如 闸门.require / _assert_gate），
     # 因此函数里看不到 if。认它的条件很窄，按名字 + 被调函数体里确有 raise 才认。
@@ -760,6 +840,33 @@ def scan_bytes(data, rel):
                 for cal in mv["gate_callees"]):
             mv["gate_guarded"] = True
             mv["gate_guarded_note"] = "调用即抛（%s）" % ",".join(mv["gate_callees"])
+    # 2026-12-13（fix-webgate）：认「闸在 helper 里」——本文件里**自己就是闸**的 helper
+    # （自己守：gate_guarded；或把闸的结论原样 return：gate_forwards），调用它等于调闸。
+    # 收敛式：helper 可能再调另一个 helper，最多三轮；每轮只重算「确实调了 helper」的函数。
+    # 放水检查：调用方仍要过 own_order（闸调用在动手点之前）+ own_guard（判为假就终止），
+    # helper 不守、或调用方拿到结论不守，两条都照样判红——所以这是「认得出」，不是「免检」。
+    for _round in range(3):
+        _helpers = {n for n, mv in meta.items()
+                    if mv.get("gate_guarded") or mv.get("gate_forwards")}
+        _callers_of = [n for n, mv in meta.items()
+                       if n not in _helpers and (set(mv.get("callees") or ()) & _helpers)]
+        if not _helpers or not _callers_of:
+            break
+        for _f in funcs:
+            if _f.name in _helpers or _f.name not in _callers_of:
+                continue
+            (ids, cals, gcall, gbad, clines, gbr, guarded, has_raise,
+             gcallees, guard_lines, inverted, polar_bad, polar_checked, derived,
+             gate_forwards) = _func_facts(_f, gates=_helpers)
+            mv = meta[_f.name]
+            mv.update({
+                "gate": bool(mv.get("gate")) or bool(set(cals) & _helpers),
+                "gate_lines": gcall, "bad_branches": gbad,
+                "gate_guarded": guarded, "gate_guarded_lines": guard_lines,
+                "gate_inverted": inverted, "gate_polar_bad": polar_bad,
+                "gate_polar_ok": polar_checked, "gate_polar_derived": derived,
+                "gate_callees": sorted(gcallees), "gate_forwards": gate_forwards,
+            })
     callers = {k: set() for k in meta}
     for k, v in meta.items():
         for cal in v["callees"]:
@@ -1186,6 +1293,93 @@ def _gated_structure(metas, entry_line, hits):
                    "守卫可能被删，或被换成 if False: 这类不引用闸结论的条件" % (calls[0], first))
 
 
+def _func_body_text(text, span):
+    """按 meta 的 line/end 切出函数正文（1-based、end 含最后一行）。"""
+    if not text or not span:
+        return ""
+    ls = text.splitlines()
+    a = max(0, (span.get("line") or 1) - 1)
+    b = max(a, span.get("end") or a + 1)
+    return "\n".join(ls[a:b])
+
+
+def _locate_func(metas, anchor):
+    """按函数名重新定位一个函数跨度；同名取第一个（同文件同名函数在 Python 里只有一个有效）。"""
+    for x in metas or ():
+        if x.get("name") == anchor:
+            return x
+    return None
+
+
+def _reconcile_bypass(ctx, fname, anchor, pattern):
+    """一条 KNOWN_BYPASS 的对账。返回 (verdict, detail)，verdict ∈ {"known", "stale"}。
+
+    2026-12-13 修债（tst-closeout-bypass-lineno-stale-warn-only）：**这里不认行号**。
+    只认「锚函数名 + 这个函数里现在有什么」——函数改名/整体上移都能重新定位，
+    定位不到、动手点没了、闸长进来了、字面量不见了，都是 stale（不再静默）。
+    """
+    metas = ctx["meta"].get(fname)
+    if metas is None:
+        return "stale", {"note": "正本文件 %s 不存在（不在这棵树里 / 改名了）：这一条该删" % fname}
+    span = _locate_func(metas, anchor)
+    if span is None:
+        return "stale", {"note": "锚函数 %s 在 %s 里定位不到（改名或搬走了）：豁免对不上实现，"
+                                 "请重新登记锚函数名" % (anchor, fname)}
+    base = {"anchor": anchor, "anchor_lines": [span.get("line"), span.get("end")]}
+    own_gates = list(span.get("gate_lines") or [])
+    body = _func_body_text(ctx["text"].get(fname) or "", span)
+    if pattern:
+        # 动态 spawn：动作脚本路径是运行时拼的，扫描器看不见这种 sink，只能按字面量核。
+        if pattern not in body:
+            return "stale", dict(base, note=(
+                "锚函数 %s（%s:%s-%s）正文里已看不到字面量 %r：这条动态 spawn 的凭据没了，豁免作废"
+                % (anchor, fname, span.get("line"), span.get("end"), pattern)))
+        if own_gates:
+            return "stale", dict(base, note=(
+                "闸门调用已经长进锚函数 %s（%s 行）：这条豁免该删，或改判 GATED_LIST"
+                % (anchor, own_gates)))
+        return "known", dict(base, sink_lines=[], gate_lines=[],
+                             note="按字面量核对 %r（动态 spawn，扫描器看不见）" % pattern)
+    reach = _reach_lines(metas, anchor)
+    # 命中只看「正本目录顶层那一份」——同一 basename 在正本子树里的旧拷贝（_bak_dpi/…）不许顶账。
+    rel0 = ctx["rel"].get(fname)
+    hits_map = ctx["hits"].get(rel0, {}) if rel0 else ctx["hits_by_name"].get(fname, {})
+    gated_map = ctx["gated"].get(rel0, {}) if rel0 else ctx["gated_by_name"].get(fname, {})
+    hits = sorted(ln for ln in hits_map if ln in reach)
+    ungated = [ln for ln in hits if not gated_map.get(ln)]
+    if not hits:
+        return "stale", dict(base, note=(
+            "锚函数 %s（%s:%s-%s）及其下游已找不到任何动手点：要么收口了，要么实现搬走了，豁免该销"
+            % (anchor, fname, span.get("line"), span.get("end"))))
+    if not ungated:
+        return "stale", dict(base, sink_lines=hits[:6], note=(
+            "锚函数 %s 的动手点（%s）现在都带闸了：收口完成，这条豁免该销"
+            % (anchor, ",".join(str(x) for x in hits[:6]))))
+    if own_gates:
+        return "stale", dict(base, sink_lines=ungated[:6], note=(
+            "闸门调用已经长进锚函数 %s（%s 行）：这条豁免该删，或改判 GATED_LIST"
+            % (anchor, own_gates)))
+    return "known", dict(base, sink_lines=ungated[:6], gate_lines=[])
+
+
+def _reconcile_flag(ctx, fname, anchor, literal):
+    """一条 KNOWN_FLAG_BYPASS 的对账：锚函数还在，且正文里还看得见那个旗标/阈值。"""
+    metas = ctx["meta"].get(fname)
+    if metas is None:
+        return "stale", {"note": "正本文件 %s 不存在：这一条该删" % fname}
+    span = _locate_func(metas, anchor)
+    if span is None:
+        return "stale", {"note": "锚函数 %s 在 %s 里定位不到（改名/搬走）：豁免对不上实现"
+                                 % (anchor, fname)}
+    base = {"anchor": anchor, "anchor_lines": [span.get("line"), span.get("end")]}
+    body = _func_body_text(ctx["text"].get(fname) or "", span)
+    if literal not in body:
+        return "stale", dict(base, note=(
+            "锚函数 %s 正文里已看不到 %r：旗标被删/改名，登记作废" % (anchor, literal)))
+    return "known", dict(base, sink_lines=[], gate_lines=[],
+                         note="字面量 %r 仍在 %s 体内" % (literal, anchor))
+
+
 def check_blocking(root):
     """BLOCKING 判据。可被外部直接 import 调用并断言。"""
     root = os.path.abspath(root)
@@ -1207,9 +1401,20 @@ def check_blocking(root):
     canon_hits = {}       # 正本文件名 -> {行: [符号]}；正本文件名 -> metas
     canon_gated = {}      # 正本文件名 -> {行: 该行动手点是否 own_gate}（GATED_LIST 对账用）
     canon_meta = {}
+    # 2026-12-13 修债：豁免要按「锚函数正文里还有没有那个字面量」核对，所以正本还要留一份文本。
+    # 只在豁免点名的文件上 decode（≤10 个），不碰 5784 个文件的常态扫描路径。
+    canon_text = {}
+    # 同一个 basename 在正本子树里可能有多份（例如 _bak_dpi/ 里的旧拷贝），canon_hits 按 basename
+    # 合并会把旧拷贝的动手点算到正本头上（点网页.py:83 就是这么冒出来的）。豁免对账改用**相对路径**
+    # 口径的这两张表：只认「正本目录顶层那一份」。
+    canon_rel = {}          # basename -> 选定那一份的 rel
+    canon_hits_rel = {}     # rel -> {行: [符号]}
+    canon_gated_rel = {}    # rel -> {行: 该行是否 own_gate}
+    _bypass_files = {f for f, _a, _w, _y, _p in KNOWN_BYPASS}
+    _bypass_files |= {f for f, _a, _l, _y in KNOWN_FLAG_BYPASS}
     # 这几个文件必须 parse（判据要读它们的函数结构），其余先粗筛（m4）。
     force_parse = set(CHANNEL_FILES)
-    force_parse |= {f for f, _w, _l, _y in KNOWN_BYPASS}
+    force_parse |= {f for f, _a, _w, _y, _p in KNOWN_BYPASS}
     force_parse |= {f for f, _w, _l, _y in KNOWN_FLAG_BYPASS}
     force_parse |= {f for f, _w, _l, _y in GATED_LIST}
 
@@ -1260,6 +1465,10 @@ def check_blocking(root):
                 # 同名文件优先取正本目录顶层的那个（KNOWN_BYPASS 按文件名查 canon_meta）。
                 if fn not in canon_meta or os.path.abspath(dirpath) == canon_dir:
                     canon_meta[fn] = metas
+                    canon_rel[fn] = rel
+                if fn in _bypass_files and (fn not in canon_text
+                                            or os.path.abspath(dirpath) == canon_dir):
+                    canon_text[fn] = data.decode("utf-8", "replace")
                 if fn == LOCAL_MOTOR and not lm_done:
                     lm_ok, lm_note, lm_covered = _local_motor_status(metas)
                     lm_done = True
@@ -1283,6 +1492,9 @@ def check_blocking(root):
                     canon_hits.setdefault(fn, {}).setdefault(s["line"], []).append(s["symbol"])
                     canon_gated.setdefault(fn, {})[s["line"]] = bool(
                         canon_gated.get(fn, {}).get(s["line"], False) or gated)
+                    canon_hits_rel.setdefault(rel, {}).setdefault(s["line"], []).append(s["symbol"])
+                    canon_gated_rel.setdefault(rel, {})[s["line"]] = bool(
+                        canon_gated_rel.get(rel, {}).get(s["line"], False) or gated)
                 if not gated and canon and (fn in CHANNEL_FILES or s["kind"] == "spawn"):
                     _note = s.get("own_gate_note")
                     if not _note and fn == LOCAL_MOTOR:
@@ -1298,25 +1510,27 @@ def check_blocking(root):
                     else:
                         copies += 1
 
-    # KNOWN_BYPASS 对账：入口行 → 所在函数 + 下游函数 → 里面有没有动手点
+    # KNOWN_BYPASS 对账（2026-12-13 修债）：按「锚函数名」重新定位，**不认行号**。
+    # 对不上的进 stale —— 而 stale 会进 ok（见下方 return），所以豁免过期不再静默。
     known, stale = [], []
-    for f, what, line, why in KNOWN_BYPASS:
-        metas = canon_meta.get(f)
-        if metas is None:
-            stale.append({"file": f, "line": line, "what": what, "note": "正本文件不存在，应删这一条"})
-            continue
-        f0 = _span_of(metas, line)
-        reach = _reach_lines(metas, f0["name"]) if f0 else {line}
-        hits = sorted(ln for ln in canon_hits.get(f, {}) if ln in reach)
-        if hits:
-            known.append({"file": f, "line": line, "what": what, "why": why,
-                          "sink_lines": hits[:6]})
-        else:
-            stale.append({"file": f, "line": line, "what": what,
-                          "note": "该入口及其下游已无动手点：要么收口了，要么行号漂了，请更新清单"})
-    for f, what, line, why in KNOWN_FLAG_BYPASS:
-        if f in canon_meta:
-            known.append({"file": f, "line": line, "what": what, "why": why, "sink_lines": []})
+    _bypass_ctx = {"meta": canon_meta, "text": canon_text, "rel": canon_rel,
+                   "hits": canon_hits_rel, "gated": canon_gated_rel,
+                   "hits_by_name": canon_hits, "gated_by_name": canon_gated}
+    for f, anchor, what, why, pattern in KNOWN_BYPASS:
+        verdict, d = _reconcile_bypass(_bypass_ctx, f, anchor, pattern)
+        row = {"file": f, "anchor": anchor, "what": what, "why": why,
+               "note": d.get("note", ""), "sink_lines": d.get("sink_lines", []),
+               "anchor_lines": d.get("anchor_lines", []), "gate_lines": d.get("gate_lines", []),
+               "line": (d.get("anchor_lines") or [0])[0]}
+        (known if verdict == "known" else stale).append(row)
+    # 旗标型：按「锚函数 + 字面量」核（这一张表没有 sink，也没有「闸长进来了」这回事）。
+    for f, anchor, literal, why in KNOWN_FLAG_BYPASS:
+        verdict, d = _reconcile_flag(_bypass_ctx, f, anchor, literal)
+        row = {"file": f, "anchor": anchor, "what": "旗标 " + literal, "why": why,
+               "note": d.get("note", ""), "sink_lines": d.get("sink_lines", []),
+               "anchor_lines": d.get("anchor_lines", []), "gate_lines": d.get("gate_lines", []),
+               "line": (d.get("anchor_lines") or [0])[0]}
+        (known if verdict == "known" else stale).append(row)
 
     # GATED_LIST 对账（2026-12-13, 节点 dcab0a7f）：登记为「已收口」的点，动手点必须在、
     # 且必须 own_gate。找不到动手点 = 行号漂了或实现搬了；找到但没闸 = 收口回退。两种都判红。
@@ -1375,7 +1589,7 @@ def check_blocking(root):
                     if os.path.basename(b.get("file") or "") not in _base_files]
     baseline_blocking_count, new_blocking_count = len(baseline_blocking), len(new_blocking)
 
-    return {"ok": not blocking and not st_bad, "blocking": blocking,
+    return {"ok": not blocking and not st_bad and not stale, "blocking": blocking,
             "selftest_canon_bad": st_bad,
             "baseline_blocking_count": baseline_blocking_count,
             "baseline_blocking": baseline_blocking,
@@ -1387,6 +1601,7 @@ def check_blocking(root):
             "gated_count": len(gated_ok),
             "fastread_ungated_count": len(agg.get("快读.py", [])),
             "stale_entries": stale,
+            "stale_count": len(stale),
             "other_ungated": {k: {"count": len(v), "lines": v[:12]} for k, v in sorted(agg.items())},
             "other_ungated_detail": detail,
             "other_ungated_by_kind": by_kind,
@@ -1412,7 +1627,10 @@ def _matrix_sandbox(src_canon):
     tmp = tempfile.mkdtemp(prefix="tchk_matrix_")
     canon = os.path.join(tmp, "工具", "界面反射")
     os.makedirs(os.path.join(canon, "适配器"))
+    # 2026-12-13 修债：豁免表按锚函数名核对后，沙箱里缺任何一个被点名的文件都会凭空多出
+    # STALE（而 STALE 现在判红）——所以沙箱必须把这几个文件一起拷进去，否则矩阵基线会自己造红。
     for rel in ("反射服务.py", "目标.py", "脊髓统.py", "识屏.py", "动作_本地.py", "动作.ps1",
+                "画面快环.py", "动.py", "快速点并验.py", "点网页.py", "探测路由.py", "ax.py",
                 os.path.join("适配器", "纸牌.py")):
         s = os.path.join(src_canon, rel)
         if os.path.exists(s):
@@ -1688,12 +1906,24 @@ def main(argv=None):
         print("   [NEW] %s:%s  %s/%s  func=%s  %s"
               % (s["file"], s["line"], s["kind"], s["symbol"], s["func"],
                  s.get("note") or s.get("own_gate_note") or ""))
-    print("-- WARN 已知旁路（spec 第 9 条，不判红）：%d" % r["known_bypass_count"])
+    # 2026-12-13 修债（tst-closeout-bypass-lineno-stale-warn-only）：豁免改成「按锚函数名核对」，
+    # 失效的单独开一节并判红——不再混在 WARN 里（原来 stale 只 WARN，读数照旧 PASS）。
+    print("-- 豁免清单核对（按锚函数名对账，不认行号）：有效 %d / 失效 %d"
+          % (r["known_bypass_count"], r.get("stale_count", 0)))
     for s in r["known_bypass"]:
         _at = ("（动手点 @ %s）" % ",".join(str(x) for x in s["sink_lines"])) if s.get("sink_lines") else ""
-        print("   [WARN] %s:%s  %s%s —— %s" % (s["file"], s["line"], s["what"], _at, s["why"]))
-    for s in r["stale_entries"]:
-        print("   [WARN] 清单过期 %s:%s  %s —— %s" % (s["file"], s["line"], s["what"], s["note"]))
+        _anc = ("[锚 %s@%s-%s]" % (s["anchor"], s["anchor_lines"][0], s["anchor_lines"][1])
+                if s.get("anchor_lines") else "")
+        print("   [KNOWN] %s  %s%s%s —— %s%s"
+              % (s["file"], _anc, s["what"], _at, s["why"],
+                 ("；" + s["note"]) if s.get("note") else ""))
+    if r.get("stale_entries"):
+        print("-- STALE 失效豁免（判红：豁免已经对不上实现，它声称放行的那条路没人核了）：%d"
+              % len(r["stale_entries"]))
+        for s in r["stale_entries"]:
+            print("   [STALE] %s  锚函数=%s  —— 它原本要豁免的是：%s（%s）"
+                  % (s["file"], s.get("anchor") or "?", s["what"], s["why"]))
+            print("           失效原因：%s" % s["note"])
     print("-- 已收口（GATED_LIST：动手点必须在、必须带闸，违者判红）：%d" % r.get("gated_count", 0))
     for s in r.get("gated_ok", []):
         print("   [GATED] %s:%s  %s（动手点 @ %s）—— %s"
@@ -1722,7 +1952,10 @@ def main(argv=None):
     if r.get("selftest_canon_bad"):
         print("   [SELFTEST] canon 判定自测失败：%s（兄弟目录被当正本）"
               % ", ".join(r["selftest_canon_bad"]))
-    print("== 结论：%s" % ("PASS（无 BLOCKING 旁路）" if r["ok"] else "FAIL（有通道绕过闸门）"))
+    print("== 结论：%s%s" % (
+        "PASS（无 BLOCKING 旁路、豁免清单全部对得上）" if r["ok"] else "FAIL（有通道绕过闸门，或有豁免已失效）",
+        "" if r["ok"] else "  —— BLOCKING %d 条 / 豁免失效 %d 条"
+        % (len(r["blocking"]), r.get("stale_count", 0))))
     return 0 if r["ok"] else 1
 
 

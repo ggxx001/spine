@@ -229,15 +229,20 @@ def _fingerprint(path):
 
 
 # ── 两种执行器：真 CLI（子进程）/ --变异 档（进程内 + 注入「state 恒真」）──────────
+try:
+    from 回执解析 import 解析 as _解析回执
+except ImportError:      # 被当包内模块导入时，脚本目录不在 sys.path
+    import os as _os_hp, sys as _sys_hp
+    _sys_hp.path.insert(0, _os_hp.path.dirname(_os_hp.path.abspath(__file__)))
+    from 回执解析 import 解析 as _解析回执
+
+
 def _last_json(text):
-    for line in reversed(str(text or "").splitlines()):
-        line = line.strip()
-        if line.startswith("{"):
-            try:
-                return json.loads(line)
-            except Exception:
-                continue
-    return None
+    """回执 → dict；抓不到 None（本文件判据吃 None＝「没回执」）。
+    2026-12-13（债 core-json-scrape-clones）：抓取收到 回执解析（唯一实现，多行 JSON 也认）。
+    """
+    r = _解析回执(text, expect="last")
+    return r["data"] if (r["ok"] and isinstance(r["data"], dict)) else None
 
 
 def _run_cli(name, full=True):
@@ -1250,7 +1255,29 @@ def _suite_real(ck, run):
           "%r → %r" % (got.get("fp0") and len(got["fp0"][0]), got.get("fp_after") and len(got["fp_after"][0])))
 
 
+_HELP = """测试_plan批量.py —— plan run 的批量执行与三态验收
+
+用法：
+  python 测试_plan批量.py            常规档：全绿 → 退出码 0；任一断言红 → 退出码 1
+  python 测试_plan批量.py --变异     变异档（把「state 恒真」注入实现，看这套断言抓不抓得到）：
+                                     抓到变异（断言变红）→ 退出码 1
+                                     变异存活（仍然全绿）→ 退出码 0
+  python 测试_plan批量.py --help     本帮助
+
+退出码契约（2026-12-13 fix-mutant-exit 定：两条分支**必须是不同值**）：
+  变异档 1 = 好（这套测试能红）；变异档 0 = 坏（这套测试拦不住假绿）。
+  所以「变异档退出码 1」不是恒真的不变量，而是一条真判据：它绿不绿取决于注进去的变异
+  有没有被抓到。也正因如此，变异档的 0 **不许**被当成「通过」用——它恰好是这条债的病灶：
+  假绿在这里退 0，和真绿同一个码，谁看码谁被骗。
+  机器读者（含 foreman 的单条 acceptance）请走 测试_plan两档.py：它把两档收进一个进程，
+  正常档与变异档各判一次，外层恒 0/1，退出码与「变异被捕获」文案两条互相校核。
+"""
+
+
 def main():
+    if any(a in ("--help", "-h", "/?") for a in sys.argv[1:]):
+        print(_HELP)
+        return 0
     mutate = "--变异" in sys.argv
     print("测试_plan批量 ｜解释器 %s ｜%s" % (PY, "变异档" if mutate else "常规档"))
     run = _run_mutated() if mutate else _run_cli

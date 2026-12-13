@@ -37,18 +37,16 @@ def combo(vk, mods=(0x11,)):
     time.sleep(0.1)
 
 def find_window():
-    hwnds = []
-    EP = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
-    def cb(h, l):
-        n = u.GetWindowTextLengthW(h)
-        if n and u.IsWindowVisible(h):
-            b = ctypes.create_unicode_buffer(n+1); u.GetWindowTextW(h, b, n+1)
-            if b.value.strip() == 'Kimi':
-                r = wt.RECT(); u.GetWindowRect(h, ctypes.byref(r)); hwnds.append((h, r.right-r.left))
-        return True
-    u.EnumWindows(EP(cb), 0)
-    hwnds.sort(key=lambda z: -z[1])
-    return hwnds[0][0] if hwnds else None
+    """找标题恰好是 Kimi 的可见窗口，多个取最宽的那个；没有返回 None。
+
+    2026-12-13 core-window-enum-clones：枚举收口到 `窗口表.列举`；"标题 strip 后 ==
+    'Kimi'" 与"取最宽"仍是本脚本的判据（作为谓词/排序传进去）。
+    """
+    import 窗口表
+    hits = [w for w in 窗口表.安全列举(
+        过滤=[{"visible": True, "title": True},
+            lambda w: w["title"].strip() == "Kimi"], 排序="面积")]
+    return int(hits[0]["hwnd"]) if hits else None
 
 def main():
     ap = argparse.ArgumentParser()

@@ -67,14 +67,19 @@ def run(args, timeout=40):
                        encoding="utf-8", errors="replace", timeout=timeout, cwd=HERE)
     return ((p.stdout or "") + (p.stderr or "")), int((time.time() - t0) * 1000)
 
+try:
+    from 回执解析 import 解析 as _解析回执
+except ImportError:      # 被当包内模块导入时，脚本目录不在 sys.path
+    import os as _os_hp, sys as _sys_hp
+    _sys_hp.path.insert(0, _os_hp.path.dirname(_os_hp.path.abspath(__file__)))
+    from 回执解析 import 解析 as _解析回执
+
 def parse(out):
-    s = out.find("{"); e = out.rfind("}")
-    if s < 0 or e <= s:
-        return None
-    try:
-        return json.loads(out[s:e + 1])
-    except Exception:
-        return None
+    """回执 → 值；抓不到 None（P2 不变量「任意输入都输出可解析 JSON」靠它判）。
+    2026-12-13：抓取收到 回执解析（唯一实现）；改前是 find/rfind 整段 loads，
+    多行 JSON 夹日志就整段废，P2 会把好回执判成「不可解析」。"""
+    r = _解析回执(out or "", expect="auto")
+    return r["data"] if r["ok"] else None
 
 def main():
     n = 200

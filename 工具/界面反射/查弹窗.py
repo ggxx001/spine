@@ -53,20 +53,12 @@ def covered_by(point, target_title=""):
     # 目标窗口
     target = 0
     if target_title:
-        EP = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
-
-        def cb(h, l):
-            nonlocal target
-            if not target and u.IsWindowVisible(h):
-                n = u.GetWindowTextLengthW(h)
-                if n:
-                    b = ctypes.create_unicode_buffer(n + 1)
-                    u.GetWindowTextW(h, b, n + 1)
-                    if target_title.lower() in b.value.lower():
-                        target = h
-            return True
-
-        u.EnumWindows(EP(cb), 0)
+        # 2026-12-13（core-window-enum-clones）：枚举收口到 窗口表。
+        import 窗口表
+        _hits = [w for w in 窗口表.安全列举(
+            过滤=[{"visible": True, "title": True}, {"title_in": target_title}], 排序="z")]
+        if _hits:
+            target = _hits[0]["hwnd"]
     target_not_found = False
     if not target and target_title:
         # 红队：--target 写错时原来会静默退回前台窗口，判断随前台漂移 → 现在明确报错并拦下
@@ -101,31 +93,23 @@ def input_desktop_name():
 
 
 def dialogs():
+    """屏幕上的 #32770 对话框 [{"hwnd","cls","title","rect":[l,t,r,b]}]。
+
+    2026-12-13 core-window-enum-clones：枚举收口到 `窗口表.列举`，`cls == "#32770"`
+    变成显式 cls_in 过滤；「全屏外哨兵」仍按原来的四条不等式在 python 里判
+    （窗口表的 on_screen 阈值与这里不同，不换口径）。
+    """
+    import 窗口表
     out = []
-    EP = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
-
-    def cb(h, l):
-        if not u.IsWindowVisible(h):
-            return True
-        cls = ctypes.create_unicode_buffer(64)
-        u.GetClassNameW(h, cls, 64)
-        n = u.GetWindowTextLengthW(h)
-        title = ""
-        if n:
-            b = ctypes.create_unicode_buffer(n + 1)
-            u.GetWindowTextW(h, b, n + 1)
-            title = b.value
-        if cls.value == "#32770":
-            l, t, r, b = rect_of(h)
-            # 排除跑到屏幕外的哨兵/隐藏辅助窗口（同花顺的 hexin_UserEnum 矩形是几百万级坐标）
-            vx, vy = u.GetSystemMetrics(76), u.GetSystemMetrics(77)
-            vw, vh = u.GetSystemMetrics(78), u.GetSystemMetrics(79)
-            if r <= l or b <= t or l > vx + vw or t > vy + vh or r < vx - 2000 or b < vy - 2000:
-                return True
-            out.append({"hwnd": int(h), "cls": cls.value, "title": title, "rect": [l, t, r, b]})
-        return True
-
-    u.EnumWindows(EP(cb), 0)
+    for w in 窗口表.安全列举(过滤={"visible": True, "cls_in": ["#32770"]}, 排序="z"):
+        l, t, r, b = w["rect_ltrb"]
+        # 排除跑到屏幕外的哨兵/隐藏辅助窗口（同花顺的 hexin_UserEnum 矩形是几百万级坐标）
+        vx, vy = u.GetSystemMetrics(76), u.GetSystemMetrics(77)
+        vw, vh = u.GetSystemMetrics(78), u.GetSystemMetrics(79)
+        if r <= l or b <= t or l > vx + vw or t > vy + vh or r < vx - 2000 or b < vy - 2000:
+            continue
+        out.append({"hwnd": int(w["hwnd"]), "cls": w["cls"], "title": w["title"],
+                    "rect": [l, t, r, b]})
     return out
 
 

@@ -10,6 +10,15 @@ def load(mod_name, path):
     spec = importlib.util.spec_from_file_location(mod_name, path)
     m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
 
+_ELIB = None
+
+def _elib():
+    """元素库（跨进程锁 + 原子写）——写库只有这一条路。2026-12-13（element-store-bare-writes）"""
+    global _ELIB
+    if _ELIB is None:
+        _ELIB = load('spine_element_store_text', os.path.join(BASE, '工具', '界面反射', '元素库.py'))
+    return _ELIB
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--window', required=True)
@@ -51,18 +60,26 @@ def main():
            'template': tpl, 'box': [box[0]+off[0], box[1]+off[1], box[2]-box[0], box[3]-box[1]],
            'score': None, 'status': 'active', 'verified_at': time.strftime('%Y-%m-%dT%H:%M:%S+08:00'),
            'source': 'ocr', 'window': a.window}
-    data = json.load(open(LEARNED, encoding='utf-8')) if os.path.exists(LEARNED) else {}
-    if isinstance(data, dict):
-        items = data.get('items') if isinstance(data.get('items'), list) else (data.get('elements') if isinstance(data.get('elements'), list) else [])
-    else:
-        items = data; data = None
-    items.append(rec)
-    if data is None:
-        json.dump(items, open(LEARNED, 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
-    else:
-        data['items'] = items
-        json.dump(data, open(LEARNED, 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
-    print(json.dumps({'ok': True, 'name': rec['name'], 'tag': a.tag, 'template': tpl, 'box': rec['box'], 'total': len(items)}, ensure_ascii=False))
+    # 2026-12-13（element-store-bare-writes）：写库走 元素库.edit（跨进程锁 + 原子写）。
+    # 原来这里是「读→append→open(LEARNED,'w')」，和 元素反馈/手眼 同时写就整份互相覆盖，
+    # 写盘时被别的进程按住还会直接抛 WinError 5。
+    elib = _elib()
+    try:
+        with elib.edit(LEARNED, create=True) as data:
+            items = data.get('items')
+            if not isinstance(items, list):
+                items = data.get('elements') if isinstance(data.get('elements'), list) else []
+            items.append(rec)
+            data['items'] = items
+            total = len(items)
+    except elib.LockBusy as e:
+        print(json.dumps({'ok': False, 'why': '元素库被 %s 占着，%.2fs 后重试（这次没记上）'
+                          % (e.holder, e.retry_after_s)}, ensure_ascii=False))
+        return 2
+    except Exception as e:
+        print(json.dumps({'ok': False, 'why': '写元素库失败：%s' % str(e)[:100]}, ensure_ascii=False))
+        return 2
+    print(json.dumps({'ok': True, 'name': rec['name'], 'tag': a.tag, 'template': tpl, 'box': rec['box'], 'total': total}, ensure_ascii=False))
     return 0
 
 if __name__ == '__main__':

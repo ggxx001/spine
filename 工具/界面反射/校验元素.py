@@ -20,18 +20,11 @@ def ui_text_at(box):
 
 # 2026-11-19：只校验「当前屏幕上真的开着」的界面——否则会把它不在屏的元素全降成 candidate
 # （实测一次误跑把 202 条降级：它们只是没开窗，不是坏了）
+# 2026-12-13 core-window-enum-clones：枚举收口到 窗口表（本脚本原来在模块级自己抄了一份）。
 import ctypes, ctypes.wintypes as _wt
 _u = ctypes.windll.user32
-_title_cache = []
-_EP = ctypes.WINFUNCTYPE(_wt.BOOL, _wt.HWND, _wt.LPARAM)
-def _cb(h, l):
-    if _u.IsWindowVisible(h):
-        n = _u.GetWindowTextLengthW(h)
-        if n:
-            _b = ctypes.create_unicode_buffer(n + 1); _u.GetWindowTextW(h, _b, n + 1)
-            _title_cache.append(_b.value)
-    return True
-_u.EnumWindows(_EP(_cb), 0)
+import 窗口表
+_title_cache = [w["title"] for w in 窗口表.安全列举(过滤="有标题", 排序="z")]
 _ALIAS = {'DSH': ['DeepSeek', 'DSH'], '微信': ['微信', 'Weixin'], '剪映': ['剪映', 'Jianying'],
           '钉钉': ['钉钉', 'DingTalk'], 'B站创作中心': ['B站', '哔哩', '创作中心'], '抖音': ['抖音'],
           'Edge': ['Edge', 'Microsoft Edge']}

@@ -44,27 +44,28 @@ TRANSITIONS = {
     DONE:        set(),          # 终态：不再转移（「无待跑步」由调用方判，不改状态）
 }
 
-# 危险词优先用 恢复.py 的唯一口径（发布/提交/支付/下单/登录/删除）；读不到时用同一份副本兜底
-try:
-    import 恢复 as _恢复
-    DANGER_WORDS = tuple(_恢复.DANGER_WORDS)
-    WRITE_KINDS = set(_恢复.WRITE_KINDS)
-except Exception:                                    # 单测/无同目录环境下的兜底（与 恢复.py:33/40-44 一致）
-    _恢复 = None
-    DANGER_WORDS = ("发布", "提交", "支付", "下单", "登录", "删除")
-    WRITE_KINDS = {"click", "click_kind", "move", "scroll", "key", "type", "drag", "rclick", "dbl",
-                   "msg", "window", "launch", "close_own", "close_window", "run", "ops", "seq",
-                   "arc", "call", "post", "submit", "pay", "order", "login", "delete"}
+# 2026-12-13（flow-danger-verb-lists-divergent）：危险词/写动词只有一个来源——动词属性.py。
+# 这里**不再留副本兜底**：原来那段 try/except 让同一个判断存在两份表，一处改了另一处不知道，
+# 才有了「同一步三处结论不同」。现在导入不到就是 import 失败（和 import 恢复 同一个前提：同目录）。
+import 动词属性 as _词
+# 2026-12-13（core-lock-blocked-receipt-clones）：锁被占回执的唯一构造器（叶子模块，只 import 标准库）。
+import 锁回执 as _锁
+# 2026-12-13（act-four-lock-and-pid-impls）：文件锁与判活的唯一实现。本文件不再自带 O_EXCL 循环。
+import 锁 as _文件锁
+
+DANGER_WORDS = _词.DANGER_WORDS            # 同一个 tuple 对象
+WRITE_KINDS = set(_词.write_kinds())       # 派生：会改世界的动词
 
 __all__ = [
     "TASK_CONTRACT", "TASK_ROOT", "STATES", "TRANSITIONS", "DANGER_WORDS", "WRITE_KINDS",
     "PENDING", "RUNNING", "PAUSED", "FAILED", "DONE", "INTERRUPTED", "ZOMBIE", "IllegalTransition",
     "pid", "parent", "quota", "kill_reason", "signal", "set_runtime", "read_signal", "write_signal", "clear_signal",
     "index_path", "read_index", "upsert_index", "ps_rows", "drop_progress_status",
-    "task_dir", "artifact_dir", "idem_key", "step_kind", "danger_of", "write_of", "norm_steps",
+    "task_dir", "artifact_dir", "idem_key", "step_kind", "danger_of", "write_of", "idempotent_of",
+    "verb_attrs", "norm_steps",
     "create", "load", "save", "exists", "transition", "append_progress", "read_progress",
     "done_steps", "summary", "resume_plan", "recent", "now",
-    "STEP_STATES", "step_status_map", "step_status", "set_step_status",
+    "STEP_STATES", "step_status_map", "step_status", "set_step_status", "skipped_steps",
     "SCRATCH_CONTRACT", "SCRATCH_FILE", "SCRATCH_MAX_LINES", "SCRATCH_MAX_BYTES",
     "SCRATCH_PAGE_N", "SCRATCH_CAP_BYTES", "ScratchRefused",
     "scratch_path", "scratch_archive_path", "mem_write", "mem_read", "mem_stats",
@@ -128,8 +129,9 @@ def step_kind(step):
             return v.strip()
     keys = [k for k in step.keys() if k not in _STEP_META]
     for k in keys:
-        if k in WRITE_KINDS or k in ("wait", "stable", "expect", "gate", "run",
-                                     "click_rel", "click_kind", "move"):
+        # 2026-12-13：白名单也查表（原来这里还手工列了 click_rel/click_kind/move 等一串，
+        # 与 恢复.READ_KINDS 是两份；表里 write/step 两个字段才是唯一口径）。
+        if _词.is_write(k) or _词.is_step_read(k):
             return k
     return str(keys[0]) if keys else str(next(iter(step.keys())))
 
@@ -142,21 +144,41 @@ def idem_key(i, step):
 
 
 def danger_of(step):
-    """危险步：显式 danger:true，或步文本含 恢复.DANGER_WORDS（子串匹配，宁可误判为交人）。"""
+    """危险步：显式 danger:true，或动词本身即危险动作，或步文本含 动词属性.DANGER_WORDS。
+
+    2026-12-13（flow-danger-verb-lists-divergent）：原来只认文本里的危险词，所以
+    {"submit": "…"} 这种「一个危险词都没有、但动词就是提交」的步会被判成不危险。
+    现在动词层的 danger 也和词层同源（动词属性.py），两条腿任一命中都算。
+    """
     if isinstance(step, dict) and step.get("danger") is True:
+        return True
+    if _词.is_danger_verb(step_kind(step)):
         return True
     try:
         text = json.dumps(step, ensure_ascii=False) if isinstance(step, dict) else str(step or "")
     except Exception:
         text = str(step or "")
-    return any(w in text for w in DANGER_WORDS)
+    return _词.is_danger_text(text)
+
+
+def verb_attrs(verb):
+    """动词属性（write/danger/idempotent/act/step）——直接转发 动词属性.py，三处共用同一份。"""
+    return _词.attrs(verb)
+
+
+def idempotent_of(step):
+    """这一步重做一次安不安全（False = 被杀在步中间不许自动重来，交人）。"""
+    return bool(_词.is_idempotent(step_kind(step)))
 
 
 def write_of(step):
-    """这一步是不是「会改界面」的写动作。恢复.WRITE_KINDS 是唯一口径，click_rel/click_kind/drag
-    这类等价写法 恢复.py 里没有单列，这里按前缀补齐（只是任务侧的标注，不改 恢复 的任何语义）。"""
-    k = step_kind(step)
-    return k in WRITE_KINDS or k.startswith(("click", "dbl", "rclick", "drag", "move", "scroll", "key", "type"))
+    """这一步是不是「会改界面」的写动作。
+
+    2026-12-13（flow-danger-verb-lists-divergent）：原来这里是「WRITE_KINDS ∪ 前缀补齐」，
+    于是 click_rel/hover/settext 这些靠前缀才被认成写，而 宏.py 用 ACT_VERBS 判、序列.py 用
+    另一个元组判，三处对同一个动词给出不同答案。现在只查 动词属性.py 的 write。
+    """
+    return bool(_词.is_write(step_kind(step)))
 
 
 def norm_steps(steps):
@@ -339,18 +361,36 @@ def read_progress(tid):
 
 
 def done_steps(tid):
-    """已 done 的步号集合。真源是 task.json 的 steps[].status（5 值契约），
-    progress 行的 status 只做审计、不再当「哪步做完」的底账——否则与 resume_plan/_exec_hint 各读一侧会打架。"""
+    """已 done 的步号集合。真源是 task.json 的 steps[].status（6 值契约），
+    progress 行的 status 只做审计、不再当「哪步做完」的底账——否则与 resume_plan/_exec_hint 各读一侧会打架。
+
+    2026-12-13：skipped（人跳过）**不在**这个集合里——它没做过，不算完成；续跑不重跑它，靠
+    skipped_steps() 单独读。
+    """
     task = load(tid)
     return {int(s.get("i") or 0) for s in (task.get("steps") or [])
             if str(s.get("status") or "") == "done"}
 
 
+def skipped_steps(tid):
+    """人显式跳过的步号集合（status=="skipped"）。
+
+    语义边界：skipped ＝「没做，但人已经明确说了不做」。它既不进 done_steps（不算完成），也不进
+    resume_plan 的 pending（不重跑），看板/摘要要把它单独显示成「人跳过」。
+    """
+    task = load(tid)
+    return {int(s.get("i") or 0) for s in (task.get("steps") or [])
+            if str(s.get("status") or "") == "skipped"}
+
+
 # ==== 步状态（2026-12-07 任务对象：中途被杀的步靠 task.json 的 running 表达）====
-# 2026-12-07 fix5（M6）：删掉 "skipped"——全仓没有任何写入点，状态机也没有「跳过」这条边，
-# 留着只会让人以为存在跳步语义。写这个字段的地方只有 序列.py 的 set_step_status 四处：
-# running（步前）/ done / failed / human_required（含未执行退回 pending）。
-STEP_STATES = ("pending", "running", "done", "failed", "human_required")
+# 2026-12-07 fix5（M6）：删掉 "skipped"——当时全仓没有任何写入点，留着只会让人以为存在跳步语义。
+# 2026-12-13（P1 flow-human-required-resume / 第二处）：加回来，因为现在真的有写入点（人显式
+# --skip-step N / --confirm --step N 之后 序列._skip_human_steps 落盘），而且它就是「跳步语义」：
+#   · skipped ＝ 人明确表态「这步不做」，**不是 done**——done_n/summary/next_step 一律不算它完成；
+#   · 读 done 的三处（done_steps / summary / resume_plan）已显式处理它：既不重跑，也不当做完。
+# 写这个字段的地方只有 序列.py：running（步前）/ done / failed / human_required / skipped（人跳过）。
+STEP_STATES = ("pending", "running", "done", "failed", "human_required", "skipped")
 
 
 def step_status_map(task_or_tid):
@@ -409,6 +449,8 @@ def summary(task_or_tid):
     smap = step_status_map(task)          # 真源：task.json 的 steps[].status
     step_ids = {int(s["i"]) for s in steps}
     done = {i for i, v in smap.items() if v == "done" and i in step_ids}
+    # 2026-12-13：人跳过的步单独成集——不算完成（不进 done_n），但也不算「还没做」（不进 next_step）。
+    skipped = {i for i, v in smap.items() if v == "skipped" and i in step_ids}
     st_sum = []
     for s in steps:
         i = int(s["i"])
@@ -422,10 +464,14 @@ def summary(task_or_tid):
                        # 2026-12-07 fix5（M2）：行里有 executed 就照实透出，让「未执行」不再靠 cls 猜。
                        "executed": r.get("executed", None),
                        "why": r.get("why") or ""})
-    nxt = next((int(s["i"]) for s in steps if int(s["i"]) not in done), None)
+    nxt = next((int(s["i"]) for s in steps
+                if int(s["i"]) not in done and int(s["i"]) not in skipped), None)
     return {"contract": TASK_CONTRACT, "task_id": tid, "status": task.get("status"),
             "created_at": task.get("created_at"), "updated_at": task.get("updated_at"),
             "version": task.get("version"), "total": len(steps), "done_n": len(done & {int(s["i"]) for s in steps}),
+            # 2026-12-13：跳过步的读数单列——done_n 里永远不含它（人没做），看板按 "skipped" 显示「人跳过」。
+            "skipped_n": len(skipped & {int(s["i"]) for s in steps}),
+            "skipped": sorted(skipped & {int(s["i"]) for s in steps}),
             "progress_lines": len(rows), "next_step": nxt, "steps": st_sum,
             "running_steps": [x["i"] for x in st_sum if x.get("status") == "running"],
             # 2026-12-07 fix5（M4）：原来报的是「计划里的危险步」（steps[].danger），不是「已交人的步」——
@@ -436,14 +482,19 @@ def summary(task_or_tid):
 
 
 def resume_plan(task_or_tid):
-    """续跑计划：从第几步开始、跳过几步、剩余多少步、剩余里哪些是危险步。"""
+    """续跑计划：从第几步开始、跳过几步、剩余多少步、剩余里哪些是危险步。
+
+    2026-12-13：skipped（人跳过）算「已经处置过」，既不进 pending（不重跑），也不进 skip_n
+    （skip_n 的口径一直是「已 done 的步数」，别让跳过把它灌大）。
+    """
     task = load(task_or_tid) if not isinstance(task_or_tid, dict) else task_or_tid
     tid = task["task_id"]
     done = done_steps(tid)
+    skipped = skipped_steps(tid)
     steps = task.get("steps") or []
-    pend = [s for s in steps if int(s["i"]) not in done]
+    pend = [s for s in steps if int(s["i"]) not in done and int(s["i"]) not in skipped]
     return {"task_id": tid, "from_step": (int(pend[0]["i"]) if pend else None),
-            "skip_n": len(done), "pending_n": len(pend),
+            "skip_n": len(done), "skipped_n": len(skipped), "pending_n": len(pend),
             "danger_pending": [int(s["i"]) for s in pend if s.get("danger")],
             "no_pending": not pend}
 
@@ -474,27 +525,13 @@ _LOCK = {"pid": 0}
 
 
 def _pid_alive(pid):
-    """Windows：OpenProcess + GetExitCodeProcess==259(STILL_ACTIVE) 才算真活着。"""
-    try:
-        pid = int(pid)
-    except Exception:
-        return False
-    if pid <= 0:
-        return False
-    if pid == os.getpid():
-        return True
-    try:
-        import ctypes
-        k = ctypes.windll.kernel32
-        h = k.OpenProcess(0x1000, False, pid)      # PROCESS_QUERY_LIMITED_INFORMATION
-        if not h:
-            return False
-        code = ctypes.c_ulong(0)
-        ok = k.GetExitCodeProcess(ctypes.c_void_p(h), ctypes.byref(code))
-        k.CloseHandle(ctypes.c_void_p(h))
-        return bool(ok) and int(code.value) == 259
-    except Exception:
-        return False
+    """Windows：OpenProcess + GetExitCodeProcess==259(STILL_ACTIVE) 才算真活着。
+
+    实现已收口到 `锁.pid_alive`（2026-12-13，act-four-lock-and-pid-impls）。这里只留薄壳：
+    别的模块按 `<任务>._pid_alive` 这个名字调（`反射服务._task_pid_alive` 就在转调），
+    签名与「问不出来＝不在」的老口径一个字不改。
+    """
+    return _文件锁.pid_alive(pid, on_error=False)
 
 
 def lock_info():
@@ -514,40 +551,56 @@ def lock_owner():
 
 
 def acquire_run_lock(task_id=""):
-    """抢运行锁。返回 (ok, why)；拿不到 → (False, "another_runner")。"""
+    """抢运行锁。返回 (ok, why)；拿不到 → (False, "another_runner")。
+
+    口径（原样保留，只是换成 `锁.acquire`）：只看 pid 死活、**不看锁龄**；
+    建锁最多试 2 次（第一次失败→清掉死 pid 的陈旧锁→再试一次）。
+    """
+    def _body():
+        return json.dumps({"pid": os.getpid(), "at": now(), "task_id": str(task_id or "")})
+
+    h = _文件锁.acquire(LOCK_PATH, attempts=2, stale_s=None, stale_live_pid_s=None,
+                        check_pid=True, self_pid_stale=False,
+                        assume_stale_without_age=True, poll_s=0.0,
+                        retry_on_busy=False, eacces="fail", content=_body())
+    if not h:
+        if h.why in ("busy", "attempts", "timeout"):
+            return False, "another_runner"
+        return False, "lock_error: %s" % (h.why or "?")
+    _LOCK["pid"] = os.getpid()
     try:
-        os.makedirs(TASK_ROOT, exist_ok=True)
+        import atexit
+        atexit.register(release_run_lock)
     except Exception:
         pass
-    for _ in range(2):
-        try:
-            fd = os.open(LOCK_PATH, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump({"pid": os.getpid(), "at": now(), "task_id": str(task_id or "")}, f)
-            _LOCK["pid"] = os.getpid()
-            try:
-                import atexit
-                atexit.register(release_run_lock)
-            except Exception:
-                pass
-            return True, ""
-        except FileExistsError:
-            if lock_owner():
-                return False, "another_runner"
-            try:                                    # 锁主已死：清陈旧锁，再抢一次
-                os.remove(LOCK_PATH)
-            except Exception:
-                pass
-        except Exception as e:
-            return False, "lock_error: %r" % (e,)
-    return False, "another_runner"
+    return True, ""
+
+
+def locked_receipt(why="another_runner", task_id=""):
+    """「同一任务已有跑者／运行锁在别人手上」回执的唯一构造入口。
+
+    2026-12-13（core-lock-blocked-receipt-clones）：这条拒以前没有回执，只有一个裸元组
+    (False, "another_runner")，调用方（序列.py 拒行、反射服务 409）各自再拼一遍字段。
+    现在口径落在这一处：
+      - **acquire_run_lock 的返回契约一个字没改**（仍是 (ok, why) 元组）——这是老调用方的命；
+      - 要回执的地方调这里，六字段与服务/租约/脊髓统逐字一致；
+      - retry_after_ms 给 None：运行锁的持有时间＝整条任务，无法预估。给个假数字比不给更坏，
+        所以宁可让 该重试() 回 False 并让调用方去 GET /job 看。
+    """
+    pid = int(lock_owner() or 0)
+    ent = str(lock_info().get("task_id") or "")
+    return _锁.锁被占(
+        "runlock@%d/%s" % (os.getpid(), task_id or ""),
+        准谁=("task %s(pid=%d)" % (ent or task_id or "?", pid)) if pid else "",
+        被占的东西="任务运行锁",
+        reason=why or "another_runner", why_word=why or "another_runner",
+        task_id=str(task_id or ""), lock_pid=pid, lock_task_id=ent)
 
 
 def release_run_lock():
     """只释放自己拿的锁——别人的锁不许删。"""
     try:
-        if int(lock_info().get("pid") or 0) == os.getpid():
-            os.remove(LOCK_PATH)
+        _文件锁.release(LOCK_PATH, pid_only=True, retries=3)
     except Exception:
         pass
     _LOCK["pid"] = 0
@@ -630,30 +683,15 @@ _INDEX_LOCK = os.path.join(TASK_ROOT, ".index.lock")
 
 
 def _index_guard(timeout_s=5.0):
-    import time as _t
-    t0 = _t.time()
-    while True:
-        try:
-            fd = os.open(_INDEX_LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            os.close(fd)
-            return True
-        except FileExistsError:
-            try:
-                if _t.time() - os.path.getmtime(_INDEX_LOCK) > 10:
-                    os.remove(_INDEX_LOCK)
-                    continue
-            except Exception:
-                pass
-            if _t.time() - t0 > timeout_s:
-                return False
-            _t.sleep(0.02)
-        except Exception:
-            return False
+    """审计索引的单写者。口径原样：**只看锁龄 >10s，从不看 pid**（老行为的另一种表达）。"""
+    h = _文件锁.acquire(_INDEX_LOCK, timeout_s=timeout_s, stale_s=10.0,
+                        check_pid=False, poll_s=0.02)
+    return bool(h)
 
 
 def _index_unguard():
     try:
-        os.remove(_INDEX_LOCK)
+        _文件锁.release(_INDEX_LOCK, retries=3)
     except Exception:
         pass
 

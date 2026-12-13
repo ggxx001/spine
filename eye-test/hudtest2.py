@@ -1,0 +1,16 @@
+import subprocess, time, importlib.util
+spec = importlib.util.spec_from_file_location("ge", r"D:\嘎嘎大鱼\eye-test\gaga-eyes.py")
+ge = importlib.util.module_from_spec(spec); spec.loader.exec_module(ge)
+p = subprocess.Popen(["python", r"D:\嘎嘎大鱼\eye-test\hud3.py"], creationflags=0x08000000)
+time.sleep(2.5)
+ge.move(1300, 760)
+time.sleep(0.5)
+ge.move(1310, 765)
+time.sleep(0.4)
+ge.shot(r"D:\嘎嘎大鱼\eye-test\hud_active.png")
+from PIL import Image
+im = Image.open(r"D:\嘎嘎大鱼\eye-test\hud_active.png").convert('RGB')
+im.crop((1100, 600, 1700, 950)).save(r"D:\嘎嘎大鱼\eye-test\hud_active_crop.png")
+im.crop((900, 0, 1700, 130)).save(r"D:\嘎嘎大鱼\eye-test\hud_badge_crop.png")
+print("procs", p.poll())
+p.kill()

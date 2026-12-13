@@ -11,6 +11,8 @@
   python 闸门.py status
 """
 import sys, os, json, time, ctypes
+# 2026-12-13（core-lock-blocked-receipt-clones）：闸门拒回执的唯一构造器（叶子模块）。
+import 锁回执 as _锁
 
 try:
     sys.stdout.reconfigure(encoding="utf-8")
@@ -76,6 +78,31 @@ def perm_allows():
 
 IDLE_FILE = r"D:\嘎嘎大鱼\eye-test\user_idle.json"
 SELFTEST_FILE = r"D:\嘎嘎大鱼\eye-test\hook_selftest.json"
+# 2026-12-13（节点 t8 全局输入归属）：唯一事实文件。常驻进程 工具\界面反射\输入归属.py
+# 用 WH_MOUSE_LL/WH_KEYBOARD_LL 按 INJECTED 标志分流后写它，HUD 与这里共读同一份。
+UI_FILE = os.environ.get("SPINE_UIFILE") or r"D:\嘎嘎大鱼\运行\user_input.json"
+
+
+def hook_idle2(max_age=1.5):
+    """第二意见：读全局输入归属文件（human_idle_ms）。
+
+    只在 hook_idle() 自检没过时用，避免退回裸 GetLastInputInfo（那个分不清她本人和
+    别的会话注入）。返回秒数或 None；None 一律表示「读不到事实」，不当成「她很空闲」：
+      · 文件缺失 / 过期（> max_age 秒，写进程 200ms 一次）；
+      · source != "hook"（钩子没装上，文件里 human_idle_ms 恒为 null）。
+    """
+    try:
+        if time.time() - os.path.getmtime(UI_FILE) > max_age:
+            return None
+        j = json.load(open(UI_FILE, encoding="utf-8"))
+        if j.get("source") != "hook":
+            return None
+        idle_ms = j.get("human_idle_ms")
+        if idle_ms is None:
+            return None
+        return max(0.0, float(idle_ms) / 1000.0)
+    except Exception:
+        return None
 
 
 def hook_idle(max_age=3.0):
@@ -126,6 +153,12 @@ def human_busy():
         if hidle < MIN_USER_IDLE:
             return True, "她 %.1f 秒前还在动键鼠（低级钩子判定）" % hidle, hidle, "hook"
         return False, "", hidle, "hook"
+    hidle2 = hook_idle2()
+    if hidle2 is not None:
+        # 第二意见：全局输入归属文件（同一套 INJECTED 判定，只是换了写文件的进程）
+        if hidle2 < MIN_USER_IDLE:
+            return True, "她 %.1f 秒前还在动键鼠（全局输入归属文件判定）" % hidle2, hidle2, "hook2"
+        return False, "", hidle2, "hook2"
     if not api_ok():
         return True, "拿不到 GetLastInputInfo（fail-closed，宁可不做）", None, "GetLastInputInfo"
     last_wall, idle = last_input()
@@ -138,6 +171,21 @@ def human_busy():
                     idle, "GetLastInputInfo")
         return True, "她 %.1f 秒前还在动键鼠" % idle, idle, "GetLastInputInfo"
     return False, "", idle, "GetLastInputInfo"
+
+
+def 拒回执(为什么, 等多久可再试=None, **扩展):
+    """让位闸／提权闸被拒时的**唯一**回执构造入口（kind=gate_blocked）。
+
+    2026-12-13（core-lock-blocked-receipt-clones）：闸门拒和锁被占是**两类**，不许合并——
+      锁被占（lock_blocked）：有人正占着，等它放手可能就好了；
+      闸门拒（gate_blocked）：是她本人 / 权限 / 规则把这一步否了，等多久都没用。
+    两类字段形状一样（同一套 ok/state/kind/why/holder/retry_after_ms），种类不同，
+    这样调用方**一段代码**能判、又不至于把「她刚动过键鼠」当成「别人在跑任务」。
+
+    check() 的返回值（rc 3/0 元组）一个字没改：那是执行器口径，且 rc 3 与锁类 6 本来就分开。
+    """
+    return _锁.闸门拒("gate@%d" % os.getpid(), 为什么=为什么,
+                      等多久可再试=等多久可再试, rc=3, **扩展)
 
 
 def check():
@@ -336,6 +384,80 @@ def guard_common(step=0, hwnd=0, point=None, keyboard=False, kind=None,
             rec["source"] = src2
             return _close(False, "提权闸：%s（放行前复核）" % _elev_why(d2, h2), GATE_KIND_ELEV)
     return _close(True, "", "")
+
+
+# ================================================================ 租约闸（统一下沉 2026-12-13）
+# 债 `flow-lease-gate-inside-executor`：租约（「这一步的键鼠当前是不是我的」）本来就是闸门，
+# 与让位闸/提权闸同层。改前判据写在 序列._lease_gate 里，且 import 失败 / check() 抛异常
+# 一律 return True —— 把「没验证」当成 pass；返回结构不对还会 AttributeError 打死 runner。
+# 现在判据只有这一份，四态：skip / pass / deny / unverified，读不到一律 unverified。
+
+GATE_KIND_LEASE = "租约闸"
+LEASE_VERDICTS = ("skip", "pass", "deny", "unverified")
+LAST_LEASE = {}          # 最近一次判读（排障用：哪个 id、判成什么、为什么）
+
+
+def guard_lease(lease_id="", window=None, step=0, kind=None):
+    """租约闸的唯一判据。返回 (verdict, info)，verdict ∈ LEASE_VERDICTS：
+
+      skip        没给 lease_id —— 旧行为，不校验也不拦
+      pass        check 说行；info 是它给的证明（可能带 lease_warn 一条降级说明）
+      deny        check 说不行；info 是可直接塞回执的拒绝体
+      unverified  **读不到 / 读不懂**：import 失败、check() 抛异常、返回结构不是
+                  (bool, dict)。三态里的「没验证」，绝不当作通过。info 带
+                  ok=None / state="unverified" / reason="lease_degraded" /
+                  why=<为什么没验证> / lease_warn=<同一句>，
+                  调用方原样塞回执即可（state 由 receipt 的 _receipt_state(None) 保持 unverified）。
+    window 为空＝只校 lease_id 的存在与有效期（步里没写 window 是允许的）。
+    """
+    global LAST_LEASE
+    lid = str(lease_id or "").strip()
+    if not lid:
+        LAST_LEASE = {"verdict": "skip", "why": "没给 lease_id"}
+        return "skip", {}
+    win = str(window or "").strip() or None
+
+    def _unv(why):
+        info = {"ok": None, "state": "unverified", "verified": False,
+                "reason": "lease_degraded",      # 沿用 租约._degraded_out 的词，不新造
+                "need_user": False, "why": why, "lease_warn": why,
+                "lease_id": lid, "gate_kind": GATE_KIND_LEASE,
+                "lease_verified": False, "step": step, "kind": kind}
+        LAST_LEASE = {"verdict": "unverified", "lease_id": lid, "why": why}
+        return "unverified", info
+
+    try:
+        import 租约 as _L
+    except Exception as e:
+        return _unv("租约模块不可用（%s: %s），租约没校验 —— 不当作通过"
+                    % (type(e).__name__, str(e)[:120]))
+    try:
+        res = _L.check(lid, win)
+    except Exception as e:
+        return _unv("租约 check() 抛异常（%s: %s），租约没校验 —— 不当作通过"
+                    % (type(e).__name__, str(e)[:120]))
+
+    if not (isinstance(res, (tuple, list)) and len(res) == 2):
+        return _unv("租约 check() 返回结构不对（%r），租约没校验 —— 不当作通过" % (res,))
+    _okv, _inf = res[0], res[1]
+    if not isinstance(_okv, (bool, int)) or not isinstance(_inf, dict):
+        return _unv("租约 check() 返回结构不对（%r），租约没校验 —— 不当作通过" % (res,))
+
+    if not bool(_okv):
+        info = dict(_inf)
+        info.setdefault("gate_kind", GATE_KIND_LEASE)
+        info["step"] = step
+        info["kind"] = kind
+        info["lease_verified"] = False
+        LAST_LEASE = {"verdict": "deny", "lease_id": lid,
+                      "why": str(info.get("why") or "")[:160]}
+        return "deny", info
+
+    info = dict(_inf)
+    info["lease_verified"] = True
+    LAST_LEASE = {"verdict": "pass", "lease_id": lid,
+                  "warn": info.get("lease_warn")}
+    return "pass", info
 
 
 def main():

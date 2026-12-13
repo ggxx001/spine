@@ -17,5 +17,10 @@
 !/工具/界面反射/*.py
 !/工具/界面反射/*.json
 
+!/eye-test/
+/eye-test/*
+!/eye-test/*.py
+!/eye-test/*.ps1
+
 __pycache__/
 *.pyc

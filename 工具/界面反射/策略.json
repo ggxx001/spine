@@ -1,0 +1,15 @@
+{
+  "max_jobs": 2,
+  "danger_words": [
+    "发布",
+    "提交",
+    "支付",
+    "下单",
+    "登录",
+    "删除"
+  ],
+  "memory_budget_mb": 300,
+  "yield_gate_ms": 4000,
+  "vision_mode": "worker",
+  "forbid_zero_concurrency": false
+}

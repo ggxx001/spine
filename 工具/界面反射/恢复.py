@@ -7,6 +7,8 @@ import json
 import os
 import time
 
+import 动词属性 as _动词属性     # 2026-12-13：危险词/写动词/只读动词的唯一口径（叶子模块，纯 stdlib）
+
 RECOVERY_CONTRACT = "spine-recovery/1"
 
 __all__ = [
@@ -30,18 +32,12 @@ CLASSES = (TARGET_MISSING, HANDLE_STALE, NO_EFFECT, BLOCKED_BY_DIALOG, PERMISSIO
            ASSERTION_FAILED)
 
 # ==== 危险动作文本（0 次自动重试，human_required=true）====
-DANGER_WORDS = ("发布", "提交", "支付", "下单", "登录", "删除")
-
-# ==== 动作类型：只读（可安全重试）vs 写（最多 1 次，不自动重试）====
-READ_KINDS = {
-    "wait", "stable", "verify", "wait_window", "wait_process", "snapshot", "gate",
-    "find", "see", "status", "elements", "selfcheck", "window_list", "preflight", "icons",
-}
-WRITE_KINDS = {
-    "click", "click_kind", "move", "scroll", "key", "type", "drag", "rclick", "dbl",
-    "msg", "window", "launch", "close_own", "close_window", "run", "ops", "seq", "arc",
-    "call", "post", "submit", "pay", "order", "login", "delete",
-}
+# 2026-12-13（flow-danger-verb-lists-divergent）：危险词、写动词、只读动词全部改由 动词属性.py
+# 单点定义，本文件只取用，不再自己抄一份（原来 任务.py 导入不到时还会兜底抄一份副本——那也是这张表的影子）。
+# 这三个名字保留：反射服务.py（危险词策略）、脊髓统.py（verbs 的 note）、任务.py 都在读。
+DANGER_WORDS = _动词属性.DANGER_WORDS        # 同一个 tuple 对象，不是副本
+READ_KINDS = set(_动词属性.read_kinds())     # 只读且能作为步出现的动词（_step_kind 的解析白名单）
+WRITE_KINDS = set(_动词属性.write_kinds())   # 会改世界的动词（含 click_rel/click_kind/hover/settext）
 
 # ==== 分类关键词（顺序即优先级：谁在前谁先命中）====
 _PERM_KEYS = (
@@ -112,8 +108,12 @@ def classify(ev=None, **kw):
 
 
 def action_kind(kind):
-    """动作类型：read（可安全重试）/ write（最多 1 次）。未知默认按 write（保守，不自动重试）。"""
-    k = str(kind or "").strip().lower()
+    """动作类型：read（可安全重试）/ write（最多 1 次）。未知默认按 write（保守，不自动重试）。
+
+    2026-12-13：名单来自 动词属性.py（READ_KINDS/WRITE_KINDS 本身也是那边派生的），
+    这里只合并同名写法（list_windows → list-windows）。
+    """
+    k = _动词属性.canon(str(kind or "").strip().lower())
     if k in READ_KINDS:
         return "read"
     if k in WRITE_KINDS:
@@ -123,8 +123,7 @@ def action_kind(kind):
 
 def is_danger_text(text):
     """动作文本是否含危险词（发布/提交/支付/下单/登录/删除）。子串匹配，宁可误判为人确认。"""
-    t = str(text or "")
-    return any(w in t for w in DANGER_WORDS)
+    return _动词属性.is_danger_text(text)
 
 
 def retry_policy(cls, kind="", text=""):
@@ -135,10 +134,11 @@ def retry_policy(cls, kind="", text=""):
     只读最多重试 2 次（重新定位→换锚点→放弃）。
     """
     is_write = action_kind(kind) == "write"
-    if is_danger_text(text):
+    if is_danger_text(text) or _动词属性.is_danger_verb(kind):
         return {"attempts": 1, "auto_retry": 0, "plan": ["human"],
                 "human_required": True,
-                "why": "动作文本含危险词（发布/提交/支付/下单/登录/删除），0 次自动重试，交人确认"}
+                "why": "动作文本含危险词或动词本身即危险动作（发布/提交/支付/下单/登录/删除），"
+                       "0 次自动重试，交人确认"}
     if cls == ASSERTION_FAILED:
         # 断言是判据不是动作：重试只会重复同一次失败，还把「结果不对」糊成「没点到」。
         return {"attempts": 1, "auto_retry": 0, "plan": ["give_up"],

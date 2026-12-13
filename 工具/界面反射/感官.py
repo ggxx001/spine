@@ -44,6 +44,7 @@ import os
 import threading
 import time
 from collections import deque
+import 抓屏  # 2026-12-13（sense-screenshot-three-impls）：抓屏唯一实现（叶子模块）
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BASE = os.path.abspath(os.environ.get("SPINE_BASE") or os.path.dirname(os.path.dirname(HERE)))
@@ -305,44 +306,33 @@ _WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_
 
 
 def enum_windows():
-    """可见且有标题的顶层窗口。**不经过 目标.py**（它有 L0 缓存：删文件也清不掉内存，会报旧标题）。"""
-    u = ctypes.windll.user32
-    u.GetForegroundWindow.restype = ctypes.c_void_p
-    u.GetWindowRect.argtypes = [ctypes.c_void_p, ctypes.POINTER(_RECT)]
-    u.GetWindowTextLengthW.argtypes = [ctypes.c_void_p]
-    u.IsWindowVisible.argtypes = [ctypes.c_void_p]
+    """可见且有标题的顶层窗口（EnumWindows 顺序 = 自顶向下 z 序）。
+
+    2026-12-13 core-window-enum-clones：**枚举收口到 `窗口表.列举`**，本函数只做
+    「选预设 + 摆字段」。原来那份独立实现留过两条理由（L0、DPI/字段），复核结论：
+
+      · L0 那条早作废（locate-l0-cache-unfalsifiable）。而且**枚举本身**本来就不该
+        由「怕缓存」决定——缓存是判据层的事。
+      · DPI：本模块 import 时捕获主线程 DPI 上下文、采样线程先 `_dpi_pin()` 对齐。
+        枚举函数自己不设 DPI（它只读 GetWindowRect 的返回值），DPI 由调用线程决定；
+        现在仍然是在同一个采样线程里调，坐标系没变。窗口表 也**不在 import 时**动
+        SetProcessDpiAwareness（这是它和 目标.py 的约定），所以两条路径混用不再改
+        进程级 DPI 档。
+      · 字段：本模块要 fg / iconic 与 ltrb 形态——窗口表 的记录里都有，这里只是改名。
+
+    判据：可见 + 标题非空 + GetWindowRect 成功。**不**过滤 cloaked / 工具窗 / 尺寸
+    （与历史口径一致；要严格档用 窗口表.列举(过滤="可交互")）。
+    """
+    import 窗口表
     rows = []
-    fg = u.GetForegroundWindow()
-
-    def _cb(hwnd, _lp):
-        try:
-            if not u.IsWindowVisible(hwnd):
-                return True
-            n = int(u.GetWindowTextLengthW(hwnd) or 0)
-            if n <= 0:
-                return True
-            buf = ctypes.create_unicode_buffer(n + 2)
-            u.GetWindowTextW(hwnd, buf, n + 2)
-            title = buf.value
-            if not title:
-                return True
-            r = _RECT()
-            if not u.GetWindowRect(hwnd, ctypes.byref(r)):
-                return True
-            pid = ctypes.c_ulong(0)
-            u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-            cls = ctypes.create_unicode_buffer(160)
-            u.GetClassNameW(hwnd, cls, 160)
-            h = int(hwnd or 0)
-            rows.append({"hwnd": h, "title": title, "rect": [int(r.left), int(r.top),
-                                                            int(r.right), int(r.bottom)],
-                         "fg": bool(fg and h == int(fg)), "cls": cls.value,
-                         "pid": int(pid.value), "iconic": bool(u.IsIconic(hwnd))})
-        except Exception:
-            pass
-        return True
-
-    u.EnumWindows(_WNDENUMPROC(_cb), 0)
+    for w in 窗口表.列举(过滤="有标题", 排序="z"):
+        if not w["rect_ok"]:
+            continue                      # 历史行为：GetWindowRect 失败就不收
+        rows.append({"hwnd": int(w["hwnd"]), "title": w["title"],
+                     "rect": [int(w["rect_ltrb"][0]), int(w["rect_ltrb"][1]),
+                              int(w["rect_ltrb"][2]), int(w["rect_ltrb"][3])],
+                     "fg": bool(w["fg"]), "cls": w["cls"],
+                     "pid": int(w["pid"]), "iconic": bool(w["iconic"])})
     return rows
 
 
@@ -770,46 +760,17 @@ def _bind_gdi():
 
 
 def grab_screen():
-    """整屏抓一次 → (w, h, memoryview(buf))。buf 复用，避免每次 14MB 分配。"""
-    _bind_gdi()
-    u = ctypes.windll.user32
-    g = ctypes.windll.gdi32
-    w = int(u.GetSystemMetrics(0))
-    h = int(u.GetSystemMetrics(1))
-    if w <= 0 or h <= 0:
-        raise RuntimeError("GetSystemMetrics 给出 %dx%d" % (w, h))
-    hdc_src = u.GetDC(None)
-    if not hdc_src:
-        raise RuntimeError("GetDC(0) 失败")
-    hdc_mem = None
-    bmp = None
-    try:
-        hdc_mem = g.CreateCompatibleDC(hdc_src)
-        bmp = g.CreateCompatibleBitmap(hdc_src, w, h)
-        if not hdc_mem or not bmp:
-            raise RuntimeError("CreateCompatibleDC/Bitmap 失败")
-        g.SelectObject(hdc_mem, bmp)
-        if not g.BitBlt(hdc_mem, 0, 0, w, h, hdc_src, 0, 0, 0x00CC0020):
-            raise RuntimeError("BitBlt 失败")
-        size = w * h * 4
-        if _shot_buf[0] is None or len(_shot_buf[0]) < size:
-            _shot_buf[0] = ctypes.create_string_buffer(size)
-        bmi = _BITMAPINFO()
-        bmi.bmiHeader.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
-        bmi.bmiHeader.biWidth = w
-        bmi.bmiHeader.biHeight = -h          # 负 = 自上而下，行序与人的视觉一致
-        bmi.bmiHeader.biPlanes = 1
-        bmi.bmiHeader.biBitCount = 32
-        bmi.bmiHeader.biCompression = 0      # BI_RGB
-        if not g.GetDIBits(hdc_mem, bmp, 0, h, _shot_buf[0], ctypes.byref(bmi), 0):
-            raise RuntimeError("GetDIBits 失败")
-        return w, h, memoryview(_shot_buf[0])
-    finally:
-        if bmp:
-            g.DeleteObject(bmp)
-        if hdc_mem:
-            g.DeleteDC(hdc_mem)
-        u.ReleaseDC(None, hdc_src)
+    """整屏抓一次 → (w, h, memoryview(RGB))。
+
+    2026-12-13（sense-screenshot-three-impls）：像素来自 抓屏.py 的唯一实现；这里保留
+    「失败抛 RuntimeError」的原语义（感官是采样循环，抓不到要冒到 _emit_error），
+    但异常里带 kind，能分清没屏、全黑、旧帧还是接口失败。
+    """
+    r = 抓屏.抓(None)
+    if not r["ok"]:
+        raise RuntimeError("抓屏失败[%s]：%s" % (r["kind"], r["why"]))
+    arr = r["img"]
+    return int(arr.shape[1]), int(arr.shape[0]), memoryview(arr)
 
 
 def cell_hashes(w, h, mv, cell=CELL):

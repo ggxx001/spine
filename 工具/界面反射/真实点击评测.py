@@ -48,28 +48,27 @@ def log_event(obj):
         print("  写日志失败:", e)
 
 
+def _enum_target():
+    """当前可见、标题含 TARGET_TITLE 的窗口句柄列表（z 序）。
+
+    2026-12-13 core-window-enum-clones：枚举收口到 `窗口表.列举`。
+    """
+    import 窗口表
+    return [int(w["hwnd"]) for w in 窗口表.安全列举(
+        过滤=[{"visible": True, "title": True}, {"title_in": TARGET_TITLE}], 排序="z")]
+
+
 def find_target():
-    u = ctypes.windll.user32
-    found = []
-    E = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
-    def cb(h, l):
-        if u.IsWindowVisible(h):
-            n = u.GetWindowTextLengthW(h)
-            if n:
-                b = ctypes.create_unicode_buffer(n + 1)
-                u.GetWindowTextW(h, b, n + 1)
-                if TARGET_TITLE in b.value:
-                    found.append(h)
-        return True
-    u.EnumWindows(E(cb), 0)
+    found = _enum_target()
     if not found:
         sp = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs", "Python", "Python311", "pythonw.exe")
         subprocess.Popen([sp, os.path.join(HERE, "评测靶窗.py"), "--autoclose", "1200"])
         time.sleep(2.5)
-        u.EnumWindows(E(cb), 0)
+        found = _enum_target()
     if not found:
         return None, (0, 0)
     h = found[0]
+    u = ctypes.windll.user32
     u.ShowWindow(h, 9)
     u.SetForegroundWindow(h)
     time.sleep(0.6)

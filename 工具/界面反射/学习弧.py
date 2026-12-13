@@ -8,6 +8,22 @@ ELEM = os.path.join(BASE, "训练", "ui-detect", "elements")
 LEARNED = os.path.join(HERE, "学习到的元素.json")
 NO_WIN = 0x08000000
 ENV = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
+_ELIB = None
+
+
+def _elib():
+    """元素库（跨进程锁 + 原子写）——写库只有这一条路，别再 open(LEARNED,"w")。"""
+    global _ELIB
+    if _ELIB is None:
+        try:
+            import 元素库 as m
+        except Exception:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("spine_element_store_arc", os.path.join(HERE, "元素库.py"))
+            m = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(m)
+        _ELIB = m
+    return _ELIB
 
 def probe(tag, want=30, window=None):
     # 2026-11-19：带窗口名探，避免把背景窗口的候选当成目标界面的
@@ -76,18 +92,22 @@ def main():
     changed = (h0 != h1)
     res.update(clicked=ok, changed=changed, note=msg)
     if ok and changed:
+        # 2026-12-13（element-store-bare-writes）：写库统一走 元素库.edit（跨进程锁 + 原子写）。
+        # 原来这里是 json.load → append → open(LEARNED,"w")，和元素反馈/手眼同时写就整份互相覆盖。
         try:
-            data = json.load(open(LEARNED, encoding="utf-8"))
-        except Exception:
-            data = {"items": []}
-        data.setdefault("items", []).append({
-            # 2026-11-19 修：原来漏了 tag 和 status，导致按 tag 统计查不到（tag=null）
-            "tag": a.tag, "status": "active",
-            "name": name, "template": os.path.join(d, it["file"]), "box": it["box"],
-            "center": [cx, cy], "learned_at": time.strftime("%Y-%m-%dT%H:%M:%S+08:00"),
-            "used_count": 1, "last_used": time.strftime("%Y-%m-%dT%H:%M:%S+08:00"), "from": "probe"})
-        json.dump(data, open(LEARNED, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
-        res["recorded"] = True
+            with _elib().edit(LEARNED, create=True) as data:
+                data.setdefault("items", []).append({
+                    # 2026-11-19 修：原来漏了 tag 和 status，导致按 tag 统计查不到（tag=null）
+                    "tag": a.tag, "status": "active",
+                    "name": name, "template": os.path.join(d, it["file"]), "box": it["box"],
+                    "center": [cx, cy], "learned_at": time.strftime("%Y-%m-%dT%H:%M:%S+08:00"),
+                    "used_count": 1, "last_used": time.strftime("%Y-%m-%dT%H:%M:%S+08:00"), "from": "probe"})
+            res["recorded"] = True
+        except _elib().LockBusy as e:
+            res.update(recorded=False, why="元素库被 %s 占着，%.2fs 后重试（这次没记上）"
+                       % (e.holder, e.retry_after_s))
+        except Exception as e:
+            res.update(recorded=False, why="写元素库失败：%s" % str(e)[:100])
     print(json.dumps(res, ensure_ascii=False))
     return 0 if (ok and changed) else 1
 

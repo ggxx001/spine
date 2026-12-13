@@ -116,38 +116,26 @@ def _snippet(text, pos, whole=120):
 
 def enum_windows(title_sub=""):
     """可见且标题含 `title_sub` 的顶层窗口。返回 (list, err)：
-    err 非空＝**枚举本身失败**（调用方必须判 unknown，不许当「没有这个窗口」）。"""
-    import ctypes
-    from ctypes import wintypes
-    u = ctypes.windll.user32
-    out = []
-    sub = (title_sub or "").lower()
-    EP = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    err 非空＝**枚举本身失败**（调用方必须判 unknown，不许当「没有这个窗口」）。
 
-    def cb(h, l):
-        try:
-            if u.IsWindowVisible(h):
-                n = u.GetWindowTextLengthW(h)
-                if n:
-                    b = ctypes.create_unicode_buffer(n + 1)
-                    u.GetWindowTextW(h, b, n + 1)
-                    if sub in b.value.lower():
-                        r = wintypes.RECT()
-                        u.GetWindowRect(h, ctypes.byref(r))
-                        out.append({"hwnd": int(h), "title": b.value,
-                                    "rect": [int(r.left), int(r.top),
-                                             int(r.right - r.left), int(r.bottom - r.top)]})
-        except Exception:
-            pass                       # 单个窗口读不到不算枚举失败：枚举真的跑完了
-        return True
-
+    2026-12-13（core-window-enum-clones）：枚举收口到 `窗口表.列举`，substring 变成显式
+    过滤（`title_in`，大小写不敏感、空串=不过滤）。**失败语义保持不变**：枚举坏了仍然
+    返回 (None, "enum_call_failed:...") 而不是空表——「枚举失败」和「零个窗口」是两件事，
+    这是本函数唯一的特殊之处（用 列举 不用 安全列举）。
+    """
+    import 窗口表
     try:
-        ok = u.EnumWindows(EP(cb), 0)
+        rows = 窗口表.列举(过滤=[{"visible": True, "title": True},
+                                {"title_in": title_sub}], 排序="z")
+    except 窗口表.窗口枚举失败 as e:
+        msg = str(e)
+        if "返回 0" in msg:
+            return None, "enum_returned_false"
+        return None, "enum_call_failed:%s" % msg[:120]
     except Exception as e:
         return None, "enum_call_failed:%s:%s" % (e.__class__.__name__, str(e)[:60])
-    if not ok:
-        return None, "enum_returned_false"
-    return out, ""
+    return [{"hwnd": int(w["hwnd"]), "title": w["title"], "rect": list(w["rect"])}
+            for w in rows], ""
 
 
 def read_window_text(hwnd, max_nodes=_MAX_NODES):

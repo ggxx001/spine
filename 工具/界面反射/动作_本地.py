@@ -3,7 +3,7 @@
 # 再 spawn 两次 python（查规则 / 闸门 mark，各 ≈105ms）——点一下要 1.2 秒以上，她嫌慢。
 # 这里用 ctypes 直接调 user32：鼠标轨迹/按键/滚轮/粘贴，毫秒级；规则与让位闸仍在 脊髓统.py 里过（那边已经查过）。
 # 口径：动作.ps1 仍是后备（SPINE_MOTOR=ps），两边输出同形：一行 JSON。
-import os, sys, json, time, ctypes
+import os, sys, json, time, ctypes, functools
 from ctypes import wintypes
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -134,12 +134,151 @@ def _yield_threshold_s():
     return float(_yield_mod().MIN_USER_IDLE)
 
 
-def _yield_busy():
-    """问她动没动键鼠——判据、阈值、钩子/时间邻近法的取舍全在 闸门.human_busy()。
+def gate_check():
+    """问一次让位闸：她动没动键鼠。判据、阈值、钩子/邻近法取舍全在 闸门.human_busy()。
 
-    返回 (busy, why, idle_sec, source)。
+    返回 (ok, why, idle_sec, source)：ok=True 放行 / False 拒绝——与 闸门.check() 的极性一致，
+    也和 测试_动作通道收口.py 认的「not ok → 终止」形状一致。本文件不持有任何阈值。
     """
-    return _yield_mod().human_busy()
+    _busy, _why, _idle, _src = _yield_mod().human_busy()
+    return (not _busy), _why, _idle, _src
+
+
+def _yield_gate():
+    """(ok, why) 两元组薄壳：给不走 run_cli、却直连 _send_mouse 的适配器（纸牌）用。
+
+    2026-12-13（债 act-probe-fake-gate-green）：判据仍然只有 gate_check() 一处
+    （闸门.human_busy + MIN_USER_IDLE），这里只把 4 元组收成适配器要的两元组，
+    不新造第二套判断、不写第二个阈值。
+    """
+    _ok, _why, _idle, _src = gate_check()
+    return _ok, _why
+
+
+# ==== 2026-12-13（债 act-local-motor-entry-no-gate）：本层接 闸门 的统一闸 ====
+# 以前 run_cli 只有 STOP、脊髓锁和 human_move 里的空闲检查；上一轮补的 gate_check 只到
+# 「允许操作 / 让位」这一层，提权闸（置前）和「放行前复核」都不在链上。现在 run_cli 的
+# 动手分支与屏幕/焦点/适配器走**同一个函数** 闸门.guard_common：
+#   提权闸（确定性判据，等也没用）→ 让位闸（等她停手满 MIN_USER_IDLE）→ 放行前复核提权闸。
+# 本文件只转发，不写第二份判定顺序、不写第二个秒数（timeout 由 闸门 按 step 给）。
+def 闸门_guard(step=1, kind=None, point=None, keyboard=False, hwnd=0):
+    """run_cli 动手分支的**唯一**过闸入口。返回 (ok, why, gate_kind)。
+
+    gate_kind 是 "让位闸" / "提权闸" / ""（放行）。名字带「闸门」是给 测试_动作通道收口
+    的静态扫描认的：它按调用行的名字文本识别闸门调用，`_GM.guard_common(...)` 那种写法
+    它不认（会被判成「run_cli 里没有闸门调用」）。
+
+    异常也在这一层收口（放行不了就返回 False）：run_cli 那边保持「裸赋值 + if not 就
+    return」的直白形状——收口审计靠数据流认「闸的结论进了终止分支」，把调用包在
+    run_cli 自己的 try 里会让它认不出来（2026-12-13 实测）。
+    """
+    try:
+        return _yield_mod().guard_common(step=step, kind=kind, hwnd=hwnd,
+                                         point=point, keyboard=keyboard)
+    except Exception as _ge:
+        return False, "闸门判定抛异常（%s: %s），判不了就不动" % (
+            type(_ge).__name__, str(_ge)[:120]), ""
+
+
+# ==== 2026-12-13（债 act-local-motor-entry-no-gate）闸门拒的回执 + 程序内入口闸 ====
+# 这一块只做两件事，判据一条都不新造：
+#   ① 回执只有一种口径 —— 构造器是 锁回执.闸门拒()（kind="gate_blocked"），本文件只补动作层
+#      的字段（state/gate_target/need_user/sent_bytes…）。rc 按既有动作层契约：
+#      提权闸 7（动作.ps1:41 与 锁回执 注释里都是这么分的）、其余闸 3（＝RC_GATE_BLOCKED）。
+#   ② 程序内直连这几个公开函数（human_key / human_type / _click_btn / human_move / drag / scroll）
+#      以前一个闸都不判——只有 run_cli 那条 CLI 路判。现在公开入口自己判一次**同一条**
+#      guard_common；run_cli 已经把闸过完了，它进来时不再判第二遍（深度计数，不是第二套判据）。
+class GateBlocked(RuntimeError):
+    """闸门拒绝：一个输入字节都没发。`.receipt` 是结构化回执（锁回执 的 gate_blocked 口径）。"""
+
+    def __init__(self, receipt):
+        self.receipt = dict(receipt or {})
+        RuntimeError.__init__(self, "闸门拒绝：" + str(self.receipt.get("why") or ""))
+
+
+_GATE_DEPTH = [0]      # >0 = 已经在闸内（run_cli 或外层公开入口），内层不再判第二遍
+
+
+def _rec_mod():
+    """拿到 锁回执.py（叶子模块，只 import math/time，任何层都能轻量导入）。"""
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    import 锁回执
+    return 锁回执
+
+
+def 闸门回执(kind, why, gate_kind="", **扩展):
+    """闸门拒的唯一回执：kind=gate_blocked，rc 按闸的种类，其余键都是兼容用的扩展。
+
+    被拒时上层只读回执就能分清「她在用键鼠（等她就让开了）」和「权限/规则不许（等她也没用）」，
+    所以这两类不合并：这条路上的一律是 gate_blocked（锁被占是另一类，不走这里）。
+    """
+    _rc = 7 if gate_kind == "提权闸" else 3
+    _ext = {"state": "refused", "gate_target": "elev" if _rc == 7 else "yield",
+            "gate_kind": gate_kind, "need_user": True, "action": kind,
+            "motor": "local", "sent_bytes": 0}
+    _ext.update(扩展)
+    return _rec_mod().闸门拒("local-motor@%d" % os.getpid(), 为什么=why, rc=_rc, **_ext)
+
+
+def _entry_gate(kind, point_of=None, keyboard=False):
+    """程序内公开入口的过闸装饰器：判的是同一条 闸门.guard_common。
+
+    为什么需要：这几个函数是**对外**的（适配器 / 实验 / 手工脚本直接 import 它们），
+    run_cli 那条 CLI 闸守不到。以前从这些函数进来的动作只碰得到 human_move 里的让位闸，
+    提权闸与「放行前复核」完全不在链上。
+    深度计数保证「一次动作只判一遍」：run_cli 判完放行后把计数抬起来，内层看到就不再判。
+    """
+    def deco(fn):
+        @functools.wraps(fn)
+        def wrapper(*a, **kw):
+            if _GATE_DEPTH[0]:
+                return fn(*a, **kw)
+            _pt = None
+            if point_of is not None:
+                try:
+                    _pt = point_of(*a, **kw)
+                except Exception:
+                    _pt = None          # 抠不出落点就按「无落点」交给闸（它自己会退到前台判）
+            _ok, _why, _gk = 闸门_guard(step=1, kind=kind, point=_pt, keyboard=keyboard)
+            if not _ok:
+                _r = 闸门回执(kind, _why, _gk)
+                _log_i("%s %s（程序内直连）：%s" % (
+                    "ELEV-ABORT" if _r.get("rc") == 7 else "YIELD-ABORT", kind, _why))
+                raise GateBlocked(_r)
+            _GATE_DEPTH[0] += 1
+            try:
+                return fn(*a, **kw)
+            finally:
+                _GATE_DEPTH[0] -= 1
+        return wrapper
+    return deco
+
+
+def _gate_target(action, x=None, y=None):
+    """这条 CLI 动作的输入会落到谁身上 —— 只回答「哪个窗口」，比权限仍只有 闸门 一处
+    （与 脊髓统._motor_target_hwnd 的口径一致）。key/type/scroll 发给焦点窗口，不看坐标；
+    click/hover/move/drag 看落点（drag 只看起点；往空处时不带 hwnd 由 闸门 退到前台判，只加严）。"""
+    if action in ("key", "type", "scroll"):
+        return {"point": None, "keyboard": action in ("key", "type")}
+    try:
+        return {"point": (int(x), int(y)), "keyboard": False}
+    except Exception:
+        return {"point": None, "keyboard": False}
+
+
+def _idle_read():
+    """回执里那两个字段（idle / gate_source）的读数来源：**只取数，不参与放行**。
+
+    判据仍然只有 闸门.guard_common 一处；这里问同一份实现（闸门.human_busy），
+    是为了让被拒回执能写清「她刚才多久前动过」——脊髓统 的让步重试按这个数睡。
+    判不了就 (None, None)，不 fail-closed（拒绝与否已经由闸判完了）。
+    """
+    try:
+        _b, _w, _idle, _src = _yield_mod().human_busy()
+        return _idle, _src
+    except Exception:
+        return None, None
 
 
 def _mark():
@@ -266,13 +405,14 @@ def _yield_msg(why, src="?"):
     return "她动了键鼠，让开（%s；阈值 %s = 闸门.MIN_USER_IDLE；读数来源 %s）" % (why, _th, src)
 
 
+@_entry_gate("move", lambda x, y=None, *a, **k: (x, y))
 def human_move(x, y, ms=0, no_idle=False):
     _stop_or_raise("移动开始")
     # 2026-12-13（债 act-local-move-yield-150ms）：起步前就问闸——她在动就一步都不走。
     # 以前只在第 3/6/9… 步查，前两步已经挪过光标了，那不算「让开」。
     if not no_idle:
-        _busy, _why, _idle_s, _src = _yield_busy()
-        if _busy:
+        _gok, _why, _idle_s, _src = gate_check()
+        if not _gok:
             _log_i("YIELD-ABORT 移动起步被拒：%s" % _why)
             raise RuntimeError(_yield_msg(_why, _src))
     x0, y0 = _cursor()
@@ -284,8 +424,8 @@ def human_move(x, y, ms=0, no_idle=False):
             _stop_or_raise("移动第 %d/%d 步" % (i, n))
             # 途中同一判据：阈值仍只来自 闸门.MIN_USER_IDLE（不再是 150ms）
             if not no_idle:
-                _busy, _why, _idle_s, _src = _yield_busy()
-                if _busy:
+                _gok, _why, _idle_s, _src = gate_check()
+                if not _gok:
                     _log_i("YIELD-ABORT 移动第 %d/%d 步被拒：%s" % (i, n, _why))
                     raise RuntimeError(_yield_msg(_why, _src))
         u.SetCursorPos(px, py)
@@ -323,6 +463,7 @@ def _send_mouse(flags, data=0, force=False):
     _mark()      # 2026-12-13：每发一次就记「我的最后动作时刻」，供 闸门 分辨是不是她的输入
 
 
+@_entry_gate("click", lambda x, y=None, *a, **k: (x, y))
 def _click_btn(x, y, button="left", count=1):
     mv = human_move(x, y, 120)
     flags = {"right": (0x0008, 0x0010), "middle": (0x0020, 0x0040)}.get(button, (0x0002, 0x0004))
@@ -340,6 +481,7 @@ def _click_btn(x, y, button="left", count=1):
     return mv
 
 
+@_entry_gate("scroll")
 def human_scroll(direction="down", amount=3):
     d = 120 if str(direction).lower() in ("up", "上") else -120
     du = d if d > 0 else (d + (1 << 32))
@@ -368,6 +510,7 @@ def _drag_threshold():
         return 4, 4
 
 
+@_entry_gate("drag", lambda x1, y1=None, *a, **k: (x1, y1))
 def human_drag(x1, y1, x2, y2, ms=450, hold=140):
     """按下→过阈值→缓出路径→落点停留→松开。
 
@@ -465,6 +608,7 @@ def _vk_for_char(ch):
     return (vk, bool(shift & 1))
 
 
+@_entry_gate("key", keyboard=True)
 def human_key(keys):
     norm = normalize_keys(keys)
     if norm != keys:
@@ -557,6 +701,7 @@ def _clip_set(text):
         u.CloseClipboard()
 
 
+@_entry_gate("type", keyboard=True)
 def human_type(text):
     """走剪贴板粘贴（中文/特殊字符安全），存→贴→尽力恢复，与 输入序列.ps1 一致。"""
     saved, saved_ok = None, False
@@ -582,9 +727,33 @@ def human_type(text):
 
 
 def probe():
-    ok = not _stop()
-    why = "STOP 急停" if not ok else "闸门通过（本地动作层）"
-    return {"ok": ok, "gate": ok, "why": why, "idle_ms": _idle_ms(), "motor": "local"}
+    """问一次**跟 run_cli 同一个闸**（闸门.guard_common），把实测值写进回执。
+
+    2026-12-13（债 act-local-motor-entry-no-gate）：以前这里只问 gate_check()（允许操作/让位），
+    却让 gate 看着像「能发输入」的自称——提权闸根本不在链上（债 act-probe-fake-gate-green 的
+    同一个坑）。现在：
+      - gate / ok 只来自 闸门.guard_common（提权闸置前 → 让位闸 → 放行前复核），与 run_cli 同一条；
+      - why 原样转发闸给的原因（"让位闸：…" / "提权闸：…"），本函数不再自己编一句「通过」；
+      - 闸自己抛异常时按 闸门.py 的极性 fail-closed（判不了就不放行）；
+      - rc 随实测走：0 放行 / 3 拦下，run_cli 的 probe 分支直接用它。
+    probe 仍然**不动鼠标、不发键**：只读一次闸（step=1 → 闸门 给 0 秒预算，不等）。
+    """
+    try:
+        _gate, _gwhy, _gkind = 闸门_guard(step=1, kind="probe")
+    except Exception as _e:
+        # 闸自己坏了也是「判不了」——按 闸门.py 的极性 fail-closed，不借绿
+        _gate, _gwhy, _gkind = False, "闸门不可用（%s）——判不了就不放行" % str(_e)[:120], ""
+    _idle, _src = _idle_read()
+    _st = _stop()
+    ok = bool(_gate) and (not _st)
+    why = "STOP 急停（本地动作层拒绝）" if _st else (_gwhy or "")
+    try:
+        _idle_s = round(float(_idle), 3) if _idle is not None else None
+    except Exception:
+        _idle_s = None
+    return {"ok": ok, "gate": bool(_gate), "why": why,
+            "idle": _idle_s, "idle_ms": _idle_ms(), "gate_source": _src,
+            "sent_bytes": 0, "moved": False, "rc": 0 if ok else 3, "motor": "local"}
 
 
 MOVING = ("click", "move", "hover", "drag", "scroll", "key", "type", "rclick", "dbl")
@@ -604,12 +773,43 @@ def run_cli(argv):
     _ACT["moved"] = False
     _ACT["injected"] = 0
     if action in MOVING and _stop():
-        return 3, json.dumps({"ok": False, "stopped": True, "why": "STOP 文件存在：本地动作层拒绝"}, ensure_ascii=False)
+        # 2026-12-13（债 act-local-motor-entry-no-gate）：与闸门拒同一种回执口径（kind=gate_blocked）——
+        # 急停也是「现在不许我动」，上层读一份回执就能分种类；stopped=True 这个老键原样留着。
+        _sr = 闸门回执(action, "STOP 文件存在：本地动作层拒绝", "急停",
+                        stopped=True, gate_target="stop")
+        return 3, json.dumps(_sr, ensure_ascii=False)
+    # 2026-12-13（债 act-local-motor-entry-no-gate）：以前这条路上只有 STOP、脊髓锁和
+    # human_move 里的空闲检查；上一轮补的 gate_check 只到「允许操作 / 让位」，提权闸与
+    # 「放行前复核」都不在链上。现在与屏幕/焦点/适配器**同一个** 闸门.guard_common：
+    # 提权闸置前 → 让位闸（她 4 秒内动过键鼠就一个字节都不发）→ 放行前复核提权闸。
+    # 阈值只认 闸门.MIN_USER_IDLE、秒数只认 闸门.gate_timeout，本文件不写第二个。
+    if action in MOVING:
+        _tgt = _gate_target(action, g("-X", "0"), g("-Y", "0"))
+        _gok_b, _why, _gkind = 闸门_guard(step=1, kind=action,
+                                          point=_tgt["point"], keyboard=_tgt["keyboard"])
+        if not _gok_b:
+            _idle, _src = _idle_read()
+            # 回执走 锁回执.闸门拒 的唯一口径（kind=gate_blocked）；rc 仍按动作层老契约：
+            # 提权闸 7（动作.ps1:41）、其余闸 3（＝RC_GATE_BLOCKED）。
+            # 老键 state/gate_target/need_user/sent_bytes/threshold/idle/gate_source 全在，
+            # 手眼 / 序列 / 脊髓统 / 测试_让位闸四通道 读它们的地方一个字都不用改。
+            _r = 闸门回执(action, _why, _gkind, idle=_idle, gate_source=_src,
+                        threshold=_yield_threshold_s())
+            _log_i("%s run_cli %s：%s" % (
+                "ELEV-ABORT" if _r.get("rc") == 7 else "YIELD-ABORT", action, _why))
+            return int(_r.get("rc", 3)), json.dumps(_r, ensure_ascii=False)
     if action in MOVING and not _lock_take():
         return 6, json.dumps({"ok": False, "why": "lock_blocked：另一个进程正在驱动", "motor": "local"}, ensure_ascii=False)
     try:
+        # 2026-12-13（债 act-local-motor-entry-no-gate）：这一次动作的闸已经在上面对面过完了，
+        # 把深度抬起来——内层公开函数（_click_btn / human_move / human_key / human_type）看到
+        # 深度 >0 就不再判第二遍。这不是第二套闸，是同一条 guard_common 的重入保护。
+        if action in MOVING:
+            _GATE_DEPTH[0] += 1
         if action == "probe":
-            return 0, json.dumps(probe(), ensure_ascii=False)
+            # 2026-12-13（债 act-probe-fake-gate-green）：rc 不再恒 0，随闸的实测值走（0 放行 / 3 拦）
+            _p = probe()
+            return int(_p.get("rc", 0)), json.dumps(_p, ensure_ascii=False)
         if action == "click":
             out = _click_btn(int(g("-X", "0")), int(g("-Y", "0")), g("-Button", "left"), int(g("-Count", "1")))
         elif action == "move":
@@ -642,6 +842,7 @@ def run_cli(argv):
                               "why": str(e)[:200], "ms": int((_now() - t0) * 1000)}, ensure_ascii=False)
     finally:
         if action in MOVING:
+            _GATE_DEPTH[0] -= 1
             _lock_drop()
 
 

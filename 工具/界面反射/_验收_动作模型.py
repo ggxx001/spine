@@ -170,15 +170,20 @@ def cli(args, timeout=150):
     return p.returncode, js, (stdout + "\n" + stderr).strip(), int((time.time() - t0) * 1000)
 
 
+try:
+    from 回执解析 import 解析 as _解析回执
+except ImportError:      # 被当包内模块导入时，脚本目录不在 sys.path
+    import os as _os_hp, sys as _sys_hp
+    _sys_hp.path.insert(0, _os_hp.path.dirname(_os_hp.path.abspath(__file__)))
+    from 回执解析 import 解析 as _解析回执
+
+
 def out_json(text):
-    for line in reversed((text or "").splitlines()):
-        s = line.strip()
-        if s.startswith("{"):
-            try:
-                return json.loads(s)
-            except Exception:
-                continue
-    return {}
+    """回执 → dict；抓不到 **保持 {}**（下面大量 `js.get(...)` 直接吃返回值）。
+    2026-12-13（债 core-json-scrape-clones）：抓取收到 回执解析（唯一实现，多行 JSON 也认）。
+    """
+    r = _解析回执(text, expect="last")
+    return r["data"] if (r["ok"] and isinstance(r["data"], dict)) else {}
 
 
 def no_move_call(args, timeout=150):

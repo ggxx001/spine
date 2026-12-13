@@ -34,9 +34,12 @@ sys.path.insert(0, DIR)
 import 场景 as SC
 import 元素 as ELEM
 import 闸门
+import 凭据
 
-# 凭据源：与 8811 反射服务同一份。测试可 monkeypatch 这个常量指向临时文件，不碰真 token。
-TOKEN_FILE = os.path.join(DIR, "服务token.txt")
+# 凭据源：与 8811 反射服务同一份，文件名/读法/比较统一在 凭据.py。
+# TOKEN_FILE 非空 = 只认这一份（测试/临时覆盖用，monkeypatch 它仍然有效）；
+# 空 = 按 凭据.TOKEN_CANDIDATES 顺序找（spine-token.txt → 服务token.txt）。
+TOKEN_FILE = ""
 WRITE_PATHS = ("/click", "/circle")
 
 
@@ -53,37 +56,21 @@ def idle_ms():
 
 
 def service_token():
-    """读 服务token.txt。返回 (token, err)：err="" 可用；"no_file" 文件不存在；"empty" 空文件；"read_error" 读不了。
+    """读凭据（spine-token.txt 优先，回退 服务token.txt）。返回 (token, err)：err="" 可用。
 
-    2026-12-13（fix-1 m3）：以前只回 ""，401 一律说「要 token」——分不清「本机没有凭据文件」
-    和「客户端没带头」。归因只进 why/日志，err 码仍是 no_token（协议形状不变）。
+    err 归因码（对外形状不变，沿用 file_* 后缀）："no_file" 候选都不存在；"empty" 存在但空；
+    "read_error" 读不了。2026-12-13（locate-token-policy-divergent P1）：文件名与读法移进 凭据.py——
+    以前这里只认 服务token.txt，服务实际写的是 spine-token.txt 时写路由永久 401。
+    归因只进 why/日志，err 码仍是 no_token（协议形状不变）。
     """
-    try:
-        with open(TOKEN_FILE, encoding="utf-8") as f:
-            tok = f.read().strip()
-    except FileNotFoundError:
-        return "", "no_file"
-    except Exception:
-        return "", "read_error"
-    return (tok, "") if tok else ("", "empty")
+    paths = (TOKEN_FILE,) if TOKEN_FILE else None
+    tok, err = 凭据.read_token(paths)
+    return tok, ("read_error" if err == "read_err" else err)
 
 
-# 401 的四种归因 → 回执 why（都指向「该放什么/该查什么」，不是「你被拒了」）
-# 2026-12-13（fix-2 m7）：四条都点名「本服务要 X-Spine-Token 头」——8826 写路由只认这个头，
-# 8811 反射服务用的是 Bearer，客户端拿 8811 的习惯打过来会看到「没带头」而不知道头名不同。
-_TOKEN_WHY = {
-    "file_no_file": "服务token.txt 不存在：写路由一律 401。该文件由 8811 反射服务生成、不入库，"
-                    "换机/新克隆需手工放置 工具\\界面反射\\服务token.txt"
-                    "（本服务要 X-Spine-Token 头，不认 Authorization: Bearer）",
-    "file_empty": "服务token.txt 是空文件：写路由一律 401。先让 8811 反射服务把凭据写进去"
-                  "（本服务要 X-Spine-Token 头，不认 Authorization: Bearer）",
-    "file_read_error": "服务token.txt 读不了（权限/编码）：写路由一律 401。先确认本进程能 open 它"
-                       "（本服务要 X-Spine-Token 头，不认 Authorization: Bearer）",
-    "no_header": "请求没带 X-Spine-Token 头——本服务写路由只认这个头（不认 Authorization: Bearer），"
-                 "值必须等于 服务token.txt 的内容",
-    "mismatch": "X-Spine-Token 与 服务token.txt 不一致（服务重启后 token 可能变，须重新读文件；"
-                "本服务只认 X-Spine-Token 头，不认 Authorization: Bearer）",
-}
+# 401 的归因码 → 回执 why：话术只在 凭据.why_text 写一份，这里不再手抄。
+# 状态名（file_*）是 8826 写路由的对外字段，保留旧名；只管把它映射回 凭据 的归因码。
+_STATE_CODE = {"file_no_file": "no_file", "file_empty": "empty", "file_read_error": "read_err"}
 
 _TOKEN_WARN = {"state": "", "t": 0.0}
 
@@ -107,18 +94,20 @@ def _warn_token_state(st, why):
 
 
 def token_state(headers):
-    """写路由凭据归因：ok / file_no_file / file_empty / file_read_error / no_header / mismatch。"""
+    """写路由凭据归因：ok / file_no_file / file_empty / file_read_error / no_header / mismatch。
+
+    认头与比较统一走 凭据.check：两种头都认（X-Spine-Token 优先，其次 Authorization: Bearer），
+    hmac.compare_digest 常数时间比较。
+    """
     want, ferr = service_token()
-    got = (headers.get("X-Spine-Token") or "").strip()
     if ferr:
         return "file_" + ferr
-    if not got:
-        return "no_header"
-    return "ok" if hmac.compare_digest(got, want) else "mismatch"
+    ok, err = 凭据.check(headers, want=want)
+    return "ok" if ok else err
 
 
 def token_ok(headers):
-    """X-Spine-Token 必须等于 服务token.txt：常数时间比对；文件缺失、文件为空、头缺失一律 False。"""
+    """凭据必须等于凭据文件（两种头都认）：常数时间比对；文件缺失、文件为空、头缺失一律 False。"""
     return token_state(headers) == "ok"
 
 
@@ -129,7 +118,7 @@ def write_guard(headers):
     """
     st = token_state(headers)
     if st != "ok":
-        why = _TOKEN_WHY.get(st, "凭据不可用")
+        why = 凭据.why_text(_STATE_CODE.get(st, st))
         if st.startswith("file_"):
             _warn_token_state(st, why)
         return 401, {"ok": False, "err": "no_token", "why": why, "token_state": st}

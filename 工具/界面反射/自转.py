@@ -25,20 +25,15 @@ def log(m):
     except Exception: pass
 
 def windows():
-    """枚举可见有标题的顶层窗口 -> {title: pid}"""
-    out = {}
-    EnumProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-    def cb(hwnd, lparam):
-        if user32.IsWindowVisible(hwnd):
-            n = user32.GetWindowTextLengthW(hwnd)
-            if n:
-                buf = ctypes.create_unicode_buffer(n + 1)
-                user32.GetWindowTextW(hwnd, buf, n + 1)
-                t = buf.value.strip()
-                if t and not t.startswith("tk"): out[t] = 0
-        return True
-    user32.EnumWindows(EnumProc(cb), 0)
-    return out
+    """枚举可见有标题的顶层窗口 -> {title: pid}
+
+    2026-12-13 core-window-enum-clones：枚举收口到 `窗口表.列举`；「标题 strip 后非空、
+    且不以 tk 开头」是本脚本自己对 tkinter 窗口的排除，作为谓词传进去。
+    """
+    import 窗口表
+    return {w["title"].strip(): 0 for w in 窗口表.安全列举(
+        过滤=[{"visible": True, "title": True, "strip_title": True},
+            lambda w: not w["title"].strip().startswith("tk")], 排序="z")}
 
 def run(args, timeout=300):
     return subprocess.run([PY] + args, capture_output=True, text=True, encoding="utf-8",

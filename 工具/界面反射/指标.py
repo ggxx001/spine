@@ -230,31 +230,49 @@ def _proc():
     return _PROC["p"]
 
 
+_SAMPLE_ERR = {"n": 0, "last": ""}     # 字段采样失败人次（只增）；只在 _PS_LOCK 内被调，不另加锁
+
+
 def _sample_process():
+    """采样本进程资源。**采不到的字段报 -1（未知），不再报 0。**
+
+    2026-12-12 batch2 C2①：旧实现四个字段各自 `except: pass`、初值 0，psutil 半坏时
+    rss/private/handles 一起掉到 0，而告警盯的正是内存与句柄曲线——「探不到」被显示成
+    「真没占用」。现在失败字段一律 -1，失败人次进 spine_core_sample_error_total；
+    psutil 整体不可用时 ok=0 且 rss/private/handles 全 -1（不是 0）。
+    threads 例外：psutil 采不到时退回 threading.active_count()，那是真实可见线程数，不算未知。
+
+    2026-12-13（本函数曾被静默回退成旧版）：从 39cebfa 恢复。WIP 快照 2b8afe5 把磁盘上
+    那份被回退的旧内容提交进了历史，所以「git 里有」不等于「盘上是新的」。
+    """
     p = _proc()
-    v = {"rss_bytes": 0, "private_bytes": 0, "threads": threading.active_count(),
-         "handles": 0, "ok": 0}
+    fails = 0
+    v = {"rss_bytes": -1, "private_bytes": -1, "threads": threading.active_count(),
+         "handles": -1, "ok": 0}
     if p is None:
         return v
     v["ok"] = 1
     try:
         v["rss_bytes"] = int(p.memory_info().rss)
     except Exception:
-        pass
+        fails += 1
     try:
         # 2026-12-05 C1：私有提交量才是「内存占了多少」的实数。Windows 会把空闲 pythonw 的
         # 工作集裁到几 MB，RSS 读数因此不可靠（照 35096：private 657MB / WS 8.5MB）。
         v["private_bytes"] = int(p.memory_info().private)
     except Exception:
-        pass
+        fails += 1
     try:
         v["threads"] = int(p.num_threads())
     except Exception:
-        pass
+        fails += 1          # 保留 threading.active_count() 兜底（真值，不是 0 也不是 -1）
     try:
         v["handles"] = int(p.num_handles())
     except Exception:
-        pass
+        fails += 1
+    if fails:
+        _SAMPLE_ERR["n"] = int(_SAMPLE_ERR.get("n") or 0) + fails
+        _SAMPLE_ERR["last"] = "field_fail=%d" % fails
     return v
 
 
@@ -343,16 +361,33 @@ def _hist_lines(L, name, help_text, buckets, counts, total_sum, count):
 STEP_SEGS = ("resolve", "gate", "foreground", "act", "observe", "cap",
              "hash", "effect", "text", "verify", "retry", "evidence", "persist", "other", "total")
 _STEP_JSONL = os.path.join(BASE, "运行", "时延", "steps.jsonl")
-_STEP_STATE = {"off": 0, "hists": {}, "lines": 0, "err": "", "path": _STEP_JSONL}
+_STEP_STATE = {"off": 0, "hists": {}, "lines": 0, "new": 0, "parse_err": 0,
+               "last_err": "", "err": "", "path": _STEP_JSONL}
 _STEP_LOCK = threading.Lock()
 
 
 def step_histograms():
-    """增量读 steps.jsonl → {seg: Histogram}。文件被轮转/截断时从头再来，不重复计。"""
+    """增量读 steps.jsonl → {seg: Histogram}。文件被轮转/截断时从头再来，不重复计。
+
+    2026-12-13（债 observability-steps-text-seek-drift，P1）：**偏移与读取必须在同一个坐标系里**，
+    所以这里是 `open(path, "rb")` 二进制读、自己按 b"\\n" 切行，`off` 累加 `len(raw)`（真实字节数，
+    含行尾 \\r\\n），与 `f.seek(off)` 完全对齐。
+
+    改前的错法（留作对照，别再写回去）：文本模式 `open(path, "r", encoding="utf-8")` + `f.seek(off)`，
+    文本层已把 \\r\\n 折成 \\n，而 `off += len(ln.encode("utf-8"))` 记的是折行后的字节数 —— 每读一行
+    少记 1 字节，偏移永远落后「已读行数」个字节。第二轮 scrape 起 seek 就落进行中间，切出来的残行
+    JSONDecodeError 被 `except: continue` 吞掉，第三轮在同一位点再读一遍同一段尾巴：丢行、重计、
+    解析失败全静默，15 段直方图照旧 /metrics 200。所以解析失败现在单独计数（parse_err →
+    spine_steps_parse_error_total），不许再只留一行注释。
+
+    st 字段：off=已消费到的真实字节偏移；lines=本次进程累计消费的完整行数（含坏行）；
+    new=本轮新增行数（仅供自测/自查，不出口径）；parse_err=累计坏行（**只增**，文件轮转不清零）。
+    """
     with _STEP_LOCK:
         st = _STEP_STATE
         for seg in STEP_SEGS:
             st["hists"].setdefault(seg, Histogram(_BUCKETS))
+        st["new"] = 0
         try:
             if not os.path.exists(st["path"]):
                 return st["hists"]
@@ -364,18 +399,30 @@ def step_histograms():
                 st["lines"] = 0
             if size == st["off"]:
                 return st["hists"]
-            with open(st["path"], "r", encoding="utf-8", errors="replace") as f:
+            with open(st["path"], "rb") as f:
                 f.seek(st["off"])
-                for ln in f:
-                    if not ln.endswith("\n"):         # 半行留给下一轮
+                for raw in f:                         # 二进制迭代只按 b"\n" 切，不做换行折叠
+                    if not raw.endswith(b"\n"):       # 半行（被强杀截断）留给下一轮，off 不前进
                         break
-                    st["off"] += len(ln.encode("utf-8"))
+                    st["off"] += len(raw)             # 真实字节数，含行尾 \r\n —— 与 seek 同源
                     st["lines"] += 1
+                    st["new"] += 1
+                    ln = raw.rstrip(b"\r\n").decode("utf-8", "replace")   # CRLF：先剥 \r 再解码
+                    if not ln.strip():                # 空行：不算失败，也不是一步
+                        continue
                     try:
                         rec = json.loads(ln)
                     except Exception:
+                        st["parse_err"] += 1
+                        if not st["last_err"]:
+                            st["last_err"] = "off=%d json %s" % (st["off"], ln[:120])
                         continue
-                    seg = rec.get("seg") or {}
+                    seg = rec.get("seg") if isinstance(rec, dict) else None
+                    if not isinstance(seg, dict):     # 合法 JSON 但不是一步 → 同样不能静默
+                        st["parse_err"] += 1
+                        if not st["last_err"]:
+                            st["last_err"] = "off=%d no-seg %s" % (st["off"], ln[:120])
+                        continue
                     for k, v in seg.items():
                         if k in st["hists"]:
                             try:
@@ -402,8 +449,22 @@ def _step_lines(L):
         L.append('spine_step_duration_seconds_bucket{seg="%s",le="+Inf"} %d' % (seg, n))
         L.append('spine_step_duration_seconds_sum{seg="%s"} %.6f' % (seg, total))
         L.append('spine_step_duration_seconds_count{seg="%s"} %d' % (seg, n))
+
+    # 2026-12-13（债 observability-steps-text-seek-drift）：坏行与已消费行数各自出口径。
+    # 这两个数只增不减（parse_err 连文件轮转都不清零），用来区分「真的没步」和「读丢了/读重了」。
+    L.append("# HELP spine_steps_parse_error_total steps.jsonl 里无法当成一步的行数（只增；"
+             "非空行不是合法 JSON，或 JSON 里没有 seg 对象都记在这里。>0 说明此刻直方图少计了行，别只看 200）")
+    L.append("# TYPE spine_steps_parse_error_total counter")
+    L.append("spine_steps_parse_error_total %d" % int(_STEP_STATE.get("parse_err") or 0))
+    L.append("# HELP spine_steps_lines_total steps.jsonl 已被消费的完整行数（含解析失败的坏行；"
+             "按真实字节偏移增量读，文件被轮转/截断时归零重来）")
+    L.append("# TYPE spine_steps_lines_total counter")
+    L.append("spine_steps_lines_total %d" % int(_STEP_STATE.get("lines") or 0))
+
     if _STEP_STATE.get("err"):
         L.append("# step_metrics_error %s" % _STEP_STATE["err"])
+    if _STEP_STATE.get("last_err"):
+        L.append("# step_metrics_parse_error_first %s" % str(_STEP_STATE["last_err"]).replace("\n", " ")[:200])
 
 
 
@@ -451,9 +512,16 @@ def render(core, version="", pid=0, vision=None, spine=None, lease=None):
     L.append("# TYPE spine_core_handles gauge")
     L.append("spine_core_handles %d" % int(ps.get("handles") or 0))
 
-    L.append("# HELP spine_core_psutil_ok psutil 是否可用（1=可用；0=缺失，rss/handles 记 0）")
+    L.append("# HELP spine_core_psutil_ok psutil 是否可用（1=可用；0=缺失，rss/private/handles 记 -1=未知）")
     L.append("# TYPE spine_core_psutil_ok gauge")
     L.append("spine_core_psutil_ok %d" % int(ps.get("ok") or 0))
+
+    # 2026-12-12 batch2 C2①：「字段采到了但采失败」也要有账——-1 只是当下值，累计失败看这里。
+    # 2026-12-13 从 39cebfa 恢复（曾被 WIP 快照 2b8afe5 连带回退）。
+    L.append("# HELP spine_core_sample_error_total 本进程资源采样里失败的字段人次（只增；"
+             "对应字段那一刻报 -1；psutil 半坏时 >0 而 ok 仍为 1）")
+    L.append("# TYPE spine_core_sample_error_total counter")
+    L.append("spine_core_sample_error_total %d" % int(_SAMPLE_ERR.get("n") or 0))
 
     L.append("# HELP spine_uptime_seconds 服务自本次启动以来的秒数（与 /health.uptime_s 同源）")
     L.append("# TYPE spine_uptime_seconds gauge")

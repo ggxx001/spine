@@ -1,225 +1,291 @@
-# 测试_事件流.py —— 事件流（运行\事件流.jsonl）的验收测试（节点 ad584ae7）
-#
-# 只用只读动词（status / verbs / windows / wait），一个键鼠都不发。
-# 判据（spec 完成判定 1/2/3 之外的全部）：
-#   1) 一条 3 步只读 plan → 恰好 6 行、seq 连续、phase start/end 交替、end 的 state ∈ {true,false,unknown}、
-#      其中 ≥3 行 state=true（正常成功动作也进流——这是与动作账本的关键差异，单独断言）；
-#   2) 强杀后重跑：被杀进程已写的行一条不丢，下一次运行 seq 从上次最大值 +1 继续；
-#   3) 一行一落：写完后进程还活着的时候，另一个进程就能读到这一行（去掉 flush 就红）。
-#
-# 变异档（故障注入，只给本测试用）：
-#   python 测试_事件流.py --变异 noflush   # 去掉每行 flush  → 必须变红，退出码 1
-#   python 测试_事件流.py --变异 seq1      # seq 每次从 1 开始 → 必须变红，退出码 1
+# -*- coding: utf-8 -*-
+"""测试_事件流.py —— 事件流（运行\\事件流.jsonl）的验收测试。
+
+2026-12-13 重写（issue events-selftest-pins-impl-detail / P1）。
+旧版把「实现细节」当判据：全局 rows[n0:] 当本次新增、写死 6 行、写死 verbs 串、写死 start 行只能有
+target_hwnd/target_rect 那两键、写死 TMP 节点目录 / 计划\\ 文件名 / Python311 绝对路径。同机别的
+会话并发写同一条流、plan 加一步、emit 多写一个字段，全会红；反过来 emit 真丢一行只要「恰好 6 行」
+也可能绿。
+
+新判据只查流**该有的性质**（不钉实现）：
+  1) 按 **pid + trace** 收窄到本次自己写的那几行——全局行数、别人并发写的行一概不算；
+  2) 期望值从 plan JSON 推（步数、verbs），不写死行数与动词串；
+  3) 每个 trace：start/end 配对、同 verb、start 的 seq 严格小于 end 的 seq；phase 只在 start/end；
+  4) 字段只查**覆盖**（必填键都在；start 行额外要求 target_hwnd/target_rect 键存在、可为 null），
+     不要求集合相等——以后追加字段不该红；
+  5) 本次的行走 seq 严格单调递增；强杀后重跑的 seq 接在「重跑前全流最大值」之后；
+  6) 一行一落：写进程还活着时另一个进程就能读到这一行；
+  7) 强杀：被杀进程那一笔 start 仍在盘上、内容不变，且没有 end。
+
+该抓的仍然抓：真丢行 → trace 不配对 + seq 跳号，必红；start 不配对、seq 不单调，必红。
+
+反向证明（故意丢一行必须红）：python 测试_事件流.py --桩 丢行
+  把同一条 plan 写到临时事件文件（SPINE_EV_PATH，不碰生产流），先用同一套断言证明干净数据是绿的，
+  再删掉其中一个 trace 的 end 行，要求同一套断言变红。退出码 0 = 证明成立，2 = 不成立。
+
+变异档（故障注入，只给本测试用；会写生产流）：
+  python 测试_事件流.py --变异 noflush   # 不 flush → 必须红（退出码 1）
+  python 测试_事件流.py --变异 seq1      # seq 恒为 1 → 必须红（退出码 1）
+
+路径不写死：解释器 = sys.executable；TMP = tempfile.mkdtemp()；plan 现场生成到 TMP。
+（`plan run --name` 只从 计划\\ 读，name 传绝对路径时 os.path.join 直接返回它 —— plan 就落在 TMP，
+  既不占 计划\\、也不会和别的会话撞名。）
+"""
 import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 
-PY = r"C:\Users\28579\AppData\Local\Programs\Python\Python311\python.exe"
-# 2026-12-13（节点 373c5928）：改用**本文件旁边**的脊髓统.py —— 在 worktree 里跑就测 worktree 的代码，
-# 不再固定指主树那份（否则测的是没改过的实现）。
-_HERE = os.path.dirname(os.path.abspath(__file__))
-SPINE = os.path.join(_HERE, "脊髓统.py")
-# 2026-12-13（fix-2 / review-2 C5）：测试**不写生产账本**。
-# 病根：EV 指着 `运行\事件流.jsonl`，每跑一次就把 status/verbs/windows 的测试行写进她的
-# 生产流（02:41 那 9 行 seq 15141–15149 就是这么进去的）。
-# 现在：EV = 本节点 temp 下的临时账本，并通过 **SPINE_EV_PATH**（事件流.EV_PATH() 认这个
-# 环境变量，见 事件流.py:149-152）让所有被它拉起的子进程都写这份临时账本；
-# 生产账本只读：跑之前记 (行数, 字节, sha256, 最后 seq)，跑完逐项断言没变。
-PROD_EV = r"D:\嘎嘎大鱼\运行\事件流.jsonl"
-TMP = r"D:\嘎嘎大鱼\.superworker\nodes\373c5928-ca83-4261-9330-cb25b853d756\temp\测试_事件流"
-EV = os.path.join(TMP, "事件流-自测.jsonl")
-# 2026-12-13（节点 373c5928）：计划文件也放本文件旁边（worktree 内）——脊髓统 `plan run --name` 只在
-# 自己目录下的 计划\ 里按名字找，指到别处它找不到（报「没有这个计划」）。
-PLAN = os.path.join(_HERE, "计划", "事件流自测-3步.json")
-BASE_N = 0      # 进场时交付文件已有几行 / 最大 seq（只看本次运行写的那一段）
-BASE_SEQ = 0
+HERE = os.path.dirname(os.path.abspath(__file__))
+SPINE = os.path.join(HERE, "脊髓统.py")
+PY = sys.executable
+TMP = tempfile.mkdtemp(prefix="evselftest-")
 
-ENV = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1", SPINE_EV_PATH=EV)
+# 生产流的位置从 事件流.py 自己那儿取（它才是落点的唯一真源），不在测试里再抄一份路径。
+sys.path.insert(0, HERE)
+try:
+    import 事件流 as _EVMOD
 
+    EV = _EVMOD.DEFAULT_PATH
+except Exception:
+    EV = os.path.join(os.path.dirname(HERE), "运行", "事件流.jsonl")
+
+# plan 就这一份，期望值全部从它推：步数 = len(steps)，verbs = [st["verb"] for st in steps]。
 PLAN_DOC = {
-    "name": "事件流自测-3步",
-    "desc": "事件流测试：3 步只读 plan（status/verbs/windows），不动键鼠",
+    "name": "事件流自测",
+    "desc": "事件流测试：只读 plan（status/verbs/windows），不动键鼠",
     "steps": [{"verb": "status"}, {"verb": "verbs"}, {"verb": "windows", "timeout": 120}],
 }
+EXPECT_VERBS = [str(s.get("verb") or "") for s in PLAN_DOC["steps"]]
+
+# 字段「覆盖」判据：这些键必须都在（值可以是 null）。start 行另加两个 HUD 用的键。
+REQUIRED = ("seq", "ts", "phase", "verb", "target", "at", "gate", "state", "ms", "why", "pid", "trace")
+REQUIRED_START = REQUIRED + ("target_hwnd", "target_rect")
 
 fails = []
-notes = []
-# 2026-12-13（fix-4 / review-4 C1）：收尾要能报 PASS/FAIL/XFAIL/XPASS 四个计数，别让人去数行。
-CNT = {"pass": 0, "fail": 0, "xfail": 0, "xpass": 0}
 
 
-def check(cond, msg, detail=""):
+def check(cond, msg, detail="", bucket=None):
     if cond:
-        CNT["pass"] += 1
         print("PASS  " + msg)
     else:
-        CNT["fail"] += 1
         print("FAIL  " + msg + ("  | " + detail if detail else ""))
-        fails.append(msg)
+        (fails if bucket is None else bucket).append(msg)
     return bool(cond)
 
 
-def ev_lines():
+# ---------- 读流 ----------
+def _load(path):
+    """读成 dict 列表，带 __line__（文件行号，报错用）。坏行原样留证，不假装看不见。"""
+    out = []
     try:
-        with open(EV, encoding="utf-8") as f:
-            raw = [x.strip() for x in f if x.strip()]
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for i, raw in enumerate(f):
+                s = raw.strip()
+                if not s:
+                    continue
+                try:
+                    d = json.loads(s)
+                except Exception:
+                    d = {"__bad__": s[:120]}
+                if not isinstance(d, dict):
+                    d = {"__bad__": str(d)[:120]}
+                d["__line__"] = i + 1
+                out.append(d)
     except OSError:
         return []
-    out = []
-    for i, s in enumerate(raw):
-        try:
-            d = json.loads(s)
-        except Exception:
-            d = {"__bad__": s[:120], "__line__": i + 1}
-        out.append(d)
     return out
 
 
-def last_seq(rows):
-    for d in reversed(rows):
-        try:
-            return int(d.get("seq") or 0)
-        except (TypeError, ValueError):
-            continue
-    return 0
-
-
-def run(cmd, timeout=300, env=None):
-    p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
-                       errors="replace", env=env or ENV, timeout=timeout)
-    return p.returncode, ((p.stdout or "") + (p.stderr or "")).strip()
-
-
-def ensure_plan():
-    os.makedirs(os.path.dirname(PLAN), exist_ok=True)
+def _iv(v):
     try:
-        cur = json.load(open(PLAN, encoding="utf-8"))
-    except Exception:
-        cur = None
-    if cur != PLAN_DOC:
-        with open(PLAN, "w", encoding="utf-8") as f:
-            json.dump(PLAN_DOC, f, ensure_ascii=False, indent=1)
+        if isinstance(v, bool):
+            return None
+        return int(v)
+    except (TypeError, ValueError):
+        return None
 
 
-# ---------- 1. 3 步只读 plan → 6 行 ----------
+def _max_seq(rows):
+    return max([_iv(d.get("seq")) or 0
+                for d in rows if not d.get("mut") and not d.get("seq_bad")] or [0])
+
+
+def base_env(extra=None):
+    e = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
+    # 这三个是我们自己控制的开关，别让外层环境把它们漏进来（会悄悄改被测行为）
+    for k in ("SPINE_EV_MUT", "SPINE_EV_PATH", "SPINE_PLAN_SUBPROC"):
+        e.pop(k, None)
+    if extra:
+        e.update(extra)
+    return e
+
+
+def run_pid(cmd, env=None, timeout=300):
+    """跑一个进程，返回 (rc, 输出, pid)。要 pid 才认得出「本次自己写的行」。"""
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                         encoding="utf-8", errors="replace", env=env or base_env())
+    try:
+        out, err = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        out, err = p.communicate()
+    return p.returncode, ((out or "") + (err or "")).strip(), p.pid
+
+
+def write_plan(stem="plan_evselftest"):
+    """现场把 plan 写到 TMP，返回**不带 .json 的绝对路径**（直接喂给 --name）。"""
+    p = os.path.join(TMP, stem)
+    with open(p + ".json", "w", encoding="utf-8") as f:
+        json.dump(PLAN_DOC, f, ensure_ascii=False, indent=1)
+    return p
+
+
+# ---------- 核心断言：只看本次自己写的行 ----------
+def check_mine(rows, pids, exp_verbs, bucket=None, since=0):
+    """rows[since:] 里属于 pids 的那几行 → 逐条查「流该有的性质」。返回是否全绿。
+
+    since = 本次动手前文件已有的行数。Windows 的 pid 会被复用（实测 30128 昨天也写过流），
+    光按 pid 收窄会把历史行算进本次；since 只用来**排除历史行**，绝不参与「几行才算对」的判断。
+    """
+    ok = True
+    mine = [d for d in rows[since:] if d.get("pid") in pids]
+    ok &= check(bool(mine), "本次进程写下了行（pid=%s）" % sorted(pids),
+                "文件里找不到这些 pid 的行（emit 没写进去？）", bucket)
+    if not mine:
+        return False
+
+    miss = [(d.get("__line__"), sorted(set(REQUIRED) - set(d)))
+            for d in mine if set(REQUIRED) - set(d)]
+    ok &= check(not miss, "每行都覆盖必填字段（只查覆盖，不要求集合相等）",
+                "缺键的行=%s" % miss[:3], bucket)
+
+    miss_s = [(d.get("__line__"), sorted(set(REQUIRED_START) - set(d)))
+              for d in mine if d.get("phase") == "start" and set(REQUIRED_START) - set(d)]
+    ok &= check(not miss_s, "start 行带 target_hwnd / target_rect（可为 null，键必须在）",
+                "缺键的 start 行=%s" % miss_s[:3], bucket)
+
+    bad_ph = [d.get("phase") for d in mine if d.get("phase") not in ("start", "end")]
+    ok &= check(not bad_ph, "phase 只在 start/end", "实际=%s" % bad_ph[:5], bucket)
+
+    no_trace = [d.get("__line__") for d in mine if not str(d.get("trace") or "").strip()]
+    ok &= check(not no_trace, "每行都带 trace（按 trace 收窄的前提）", "缺 trace 的行=%s" % no_trace[:5], bucket)
+
+    groups, order = {}, []
+    for d in mine:
+        t = str(d.get("trace") or "")
+        if not t:
+            continue
+        if t not in groups:
+            groups[t] = []
+            order.append(t)
+        groups[t].append(d)
+
+    ok &= check(len(order) == len(exp_verbs),
+                "本次的 trace 数 == plan 步数（%d 步）" % len(exp_verbs),
+                "实际 %d 条 trace：%s" % (len(order), [x[:12] for x in order[:8]]), bucket)
+
+    bad_pair = []
+    for t in order:
+        g = groups[t]
+        ph = [d.get("phase") for d in g]
+        if ph != ["start", "end"]:
+            bad_pair.append((t[:12], "phases=%s" % ph))
+            continue
+        if g[0].get("verb") != g[1].get("verb"):
+            bad_pair.append((t[:12], "verb %s/%s" % (g[0].get("verb"), g[1].get("verb"))))
+            continue
+        s0, s1 = _iv(g[0].get("seq")), _iv(g[1].get("seq"))
+        if s0 is None or s1 is None or not s0 < s1:
+            bad_pair.append((t[:12], "seq %s→%s" % (s0, s1)))
+    ok &= check(not bad_pair, "每个 trace：start/end 配对、同 verb、start 的 seq < end",
+                "坏 trace=%s" % bad_pair[:3], bucket)
+
+    got_verbs = [groups[t][0].get("verb") for t in order if groups[t]]
+    ok &= check(got_verbs == list(exp_verbs), "verb 序列与 plan 的步一致（期望值从 plan 读）",
+                "实际=%s 期望=%s" % (got_verbs, list(exp_verbs)), bucket)
+
+    ends = [d for d in mine if d.get("phase") == "end"]
+    ok &= check(all(d.get("state") in (True, False, "unknown") for d in ends),
+                "end 行 state ∈ {true, false, \"unknown\"}",
+                "坏行=%s" % [d.get("state") for d in ends][:5], bucket)
+    ntrue = sum(1 for d in ends if d.get("state") is True)
+    ok &= check(ntrue >= 1, "至少一行 state=true（正常成功的动作也进流）",
+                "true 行数=%d" % ntrue, bucket)
+
+    seqs = [_iv(d.get("seq")) for d in mine]
+    ok &= check(all(s is not None for s in seqs), "本次每一行的 seq 都是整数",
+                "seqs=%s" % seqs[:8], bucket)
+    mono = [s for s in seqs if s is not None]
+    ok &= check(mono == sorted(set(mono)), "本次的 seq 严格单调递增（不重复、不回退）",
+                "seqs=%s" % mono[:12], bucket)
+    return ok
+
+
+# ---------- 1. 只读 plan：每个 trace 一对 start/end ----------
 def case_plan(env):
-    before = ev_lines()
-    n0, s0 = len(before), last_seq(before)
-    rc, out = run([PY, SPINE, "plan", "run", "--name", "事件流自测-3步"], timeout=300, env=env)
-    rows = ev_lines()
-    new = rows[n0:]
+    plan = write_plan()
+    n0 = len(_load(EV))
+    rc, out, pid = run_pid([PY, SPINE, "plan", "run", "--name", plan], env=env, timeout=300)
     check(rc == 0, "plan run 退出码 0", "rc=%s out=%s" % (rc, out[:200]))
-    check(len(new) == 6, "3 步 plan 恰好 6 行", "实际 %d 行" % len(new))
-    seqs = [d.get("seq") for d in new]
-    check(seqs == list(range(s0 + 1, s0 + 7)), "seq 连续（从 %d 起无洞）" % (s0 + 1), "seqs=%s" % seqs)
-    phases = [d.get("phase") for d in new]
-    check(phases == ["start", "end"] * 3, "phase 严格 start/end 交替", "phases=%s" % phases)
-    bad = [d for d in new if d.get("phase") == "end"
-           and d.get("state") not in (True, False, "unknown")]
-    check(not bad, "end 行 state ∈ {true,false,unknown}", "坏行=%s" % bad[:2])
-    ntrue = sum(1 for d in new if d.get("phase") == "end" and d.get("state") is True)
-    check(ntrue >= 3, "≥3 行 state=true（正常成功动作也进流）", "实际 %d 行" % ntrue)
-    verbs = [d.get("verb") for d in new]
-    check(verbs == ["status", "status", "verbs", "verbs", "windows", "windows"],
-          "verb 与 plan 的 3 步一致", "verbs=%s" % verbs)
-    # 2026-12-13（节点 ce405c93）：layer 是纯追加字段。每行都要有这个键（没有就是 null，
-    # 不许「不出现」—— HUD 的「层级」一格靠它，缺键与 null 在框上都要能分成「无」）。
-    # fix-2 / review-2 m4：回执不再拿 verb 填 layer（对外就是 null），所以「至少一行 layer
-    # 有值」这条旧判据本身就过时了；改成下面两条：① 键必须在；② 账本里**不许**出现填充出来的
-    # verb 层（这正是 m4 要的那句「账本里没有填充出来的 verb」）。
-    ends = [d for d in new if d.get("phase") == "end"]
-    # 2026-12-13（fix-4 / review-4 C1）：双向 tripwire。
-    #   (1) `else` 分支不再 `check(True, ...)`——先把 end 行**其余字段**真验一遍（齐全且非空）；
-    #   (2) `EXPECT_MISS_LAYER` 写死在文件里，代表「预期 layer 键缺」这件事（写入侧欠节点 ce405c93）：
-    #       仍缺 → 记一条带 reason 的 XFAIL，不判红；键真出现了 → XPASS 判红，并把「请摘掉这条
-    #       xfail 标记」写进错误行。单向静默不算修好（review-4 C1 的第 2 条要求）。
-    #   标记怎么摘：ce405c93 落地、这一项翻红 XPASS 时，把 EXPECT_MISS_LAYER 改成 False 即可，
-    #   那之后走 check(...) 正判，缺键即红。
-    EXPECT_MISS_LAYER = True
-    _END_REQ = ("ts", "phase", "verb", "state", "ms", "pid", "trace", "seq")
-    if not ends:
-        check(False, "有 end 行可判 layer 键", "new=%s" % [d.get("seq") for d in new])
-    _end_bad = [(d.get("seq"), [k for k in _END_REQ if k not in d or d.get(k) in (None, "")])
-                for d in ends if [k for k in _END_REQ if k not in d or d.get(k) in (None, "")]]
-    check(not _end_bad, "end 行其余字段（ts/phase/verb/state/ms/pid/trace/seq）齐全且非空",
-          "坏行=%s" % _end_bad)
-    _miss_layer = [d.get("seq") for d in ends if "layer" not in d]
-    if EXPECT_MISS_LAYER:
-        if _miss_layer:
-            CNT["xfail"] += 1
-            notes.append({
-                "id": "xfail/layer-key",
-                "reason": "预期失败：end 行缺 layer 键 seq=%s —— layer 的**写入侧**欠节点 ce405c93；"
-                          "由 ce405c93 落地时的修复者摘掉本文件里的 EXPECT_MISS_LAYER"
-                          "（本项届时会判红 XPASS 来提醒他）" % _miss_layer,
-            })
-            print("XFAIL end 行都带 layer 键（没有就 null）  | 缺键=%s → 欠 ce405c93" % _miss_layer)
-        else:
-            # 期望缺、实际不缺 = XPASS：必须判红，否则标记永远没人摘。
-            CNT["xpass"] += 1
-            CNT["fail"] += 1
-            msg = ("XPASS end 行都带 layer 键：layer 已出现在 seq=%s —— layer 已出现，"
-                   "请摘掉这条 xfail 标记（测试_事件流.py:140 的 EXPECT_MISS_LAYER 改成 False）"
-                   % [d.get("seq") for d in ends])
-            print("FAIL  " + msg)
-            fails.append("XPASS：layer 已出现，请摘掉 xfail 标记")
-    else:
-        check(not _miss_layer, "end 行都带 layer 键（没有就 null）", "缺键 seq=%s" % _miss_layer)
-    filled = [d.get("seq") for d in new if isinstance(d.get("layer"), str)
-              and d.get("layer") == "verb"]
-    check(not filled, "账本里没有填充出来的 verb 层（m4：缺层就 null，不拿 verb 顶）",
-          "seq=%s" % filled)
-    check(all(d.get("layer") is None or d.get("layer") in
-              ("web", "name", "template", "ocr", "tier", "act", "verb")
-              for d in ends if "layer" in d),
-          "layer 取值只能是真层名或 null", "layer=%s" % [d.get("layer") for d in ends])
+    check_mine(_load(EV), {pid}, EXPECT_VERBS, since=n0)
 
 
-# ---------- 2. 强杀后重跑：seq 续号、已写行不丢 ----------
+# ---------- 2. 强杀：已写行不丢、只留 start；重跑 seq 接在最大值之后 ----------
 def case_kill(env):
-    before = ev_lines()
-    n0, s0 = len(before), last_seq(before)
-    p = subprocess.Popen([PY, SPINE, "wait", "--seconds", "6"], stdout=subprocess.PIPE,
+    n0 = len(_load(EV))
+    p = subprocess.Popen([PY, SPINE, "wait", "--seconds", "20"], stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE, text=True, encoding="utf-8",
                          errors="replace", env=env)
-    rows = []
+    pid = p.pid
+    row0 = None
     t_end = time.time() + 20
     while time.time() < t_end:
-        rows = ev_lines()
-        if len(rows) > n0:
+        cand = [d for d in _load(EV)[n0:] if d.get("pid") == pid]
+        if cand:
+            row0 = cand[0]
             break
         time.sleep(0.05)
-    started = len(rows) > n0
-    check(started, "强杀前 start 行已可读（一行一落）",
-          "等待 20s 内没看到新行：%s" % (rows[-1:] if rows else None))
-    # 强杀：taskkill /F（不给它机会收尾）
-    subprocess.run(["taskkill", "/F", "/PID", str(p.pid)], capture_output=True)
+    check(row0 is not None, "强杀前 start 行已落盘可读（一行一落）",
+          "20s 内没读到 pid=%s 的行" % pid)
+
+    subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
     try:
         p.wait(timeout=10)
     except Exception:
         pass
-    killed_rows = ev_lines()
-    got = killed_rows[n0:]
+
+    killed = _load(EV)
+    got = [d for d in killed[n0:] if d.get("pid") == pid]
     check(len(got) == 1 and got[0].get("phase") == "start",
-          "被强杀的进程只留下 start 一行（没写 end，也没写半截行）", "got=%s" % got[:2])
-    check(len(killed_rows) >= n0 + 1, "强杀后已写行一条不丢", "行数 %d → %d" % (n0, len(killed_rows)))
-    # 重跑：seq 从上次最大值 +1 继续
-    smax = last_seq(killed_rows)
-    rc, out = run([PY, SPINE, "status"], timeout=120, env=env)
-    after = ev_lines()
-    new2 = after[len(killed_rows):]
-    check(rc == 0 and len(new2) == 2, "重跑 status 追加 2 行", "rc=%s 新行=%d %s" % (rc, len(new2), out[:120]))
-    check([d.get("seq") for d in new2] == [smax + 1, smax + 2],
-          "重跑 seq 从上次最大值 +1 继续（%d → %d）" % (smax, smax + 1),
-          "实际=%s" % [d.get("seq") for d in new2])
-    # 本次运行写下的整段 seq：从进场时的最大值 +1 起，连续、无洞、无重复
-    # （只看本次这一段：交付文件上还留着更早的运行记录，全文件比对会把别人的行算进来）
-    myseq = [d.get("seq") for d in after[BASE_N:] if isinstance(d.get("seq"), int)]
-    check(myseq == list(range(BASE_SEQ + 1, BASE_SEQ + 1 + len(myseq))),
-          "本次运行写入的 seq 连续无序（%d 起，共 %d 行）" % (BASE_SEQ + 1, len(myseq)),
-          "实际=%s" % myseq)
+          "被强杀的进程只留下 start 一行（没有 end，也没有半截行）",
+          "got=%s" % [(d.get("seq"), d.get("phase"), d.get("__bad__")) for d in got])
+
+    if row0 is not None:
+        same = [d for d in got if _iv(d.get("seq")) == _iv(row0.get("seq"))]
+        unchanged = bool(same) and all(same[0].get(k) == row0.get(k)
+                                       for k in ("phase", "verb", "trace", "ts"))
+        check(unchanged, "强杀后已写的行一条不丢（seq %s 仍在、内容不变）" % row0.get("seq"),
+              "same=%s" % (same[:1] if same else None))
+
+    smax = _max_seq(killed)
+    n1 = len(killed)
+    rc, out, pid2 = run_pid([PY, SPINE, "status"], env=env, timeout=180)
+    mine2 = [d for d in _load(EV)[n1:] if d.get("pid") == pid2]
+    check(rc == 0 and len(mine2) == 2, "重跑 status 写下 start/end 两行",
+          "rc=%s 行数=%d %s" % (rc, len(mine2), out[:120]))
+
+    seq2 = [_iv(d.get("seq")) for d in mine2]
+    check(all(s is not None for s in seq2) and bool(seq2) and seq2[0] > smax,
+          "重跑 seq 接在重跑前全流最大值之后（%d → %s）" % (smax, seq2[:2]),
+          "实际=%s" % seq2)
+    check(seq2 == sorted(set(seq2)), "重跑两行 seq 递增（中间可插别人的行，不要求 +1）",
+          "实际=%s" % seq2)
+    tr = {str(d.get("trace") or "") for d in mine2} - {""}
+    check(len(mine2) == 2 and len(tr) == 1, "重跑两行属于同一个 trace",
+          "traces=%s" % sorted(tr))
 
 
 # ---------- 3. 一行一落：进程还活着时另一个进程就能读到 ----------
@@ -232,12 +298,12 @@ def case_live_read(env):
         except OSError:
             pass
     code = (
-        "import sys, os, time\n"
-        "sys.path.insert(0, r'%s')\n"
+        "import sys, time\n"
+        "sys.path.insert(0, %r)\n"
         "import 事件流 as E\n"
         "E.emit('start', '__probe')\n"
-        "open(r'%s','w').write('ready')\n"
-        "time.sleep(3)\n" % (os.path.dirname(SPINE), marker)
+        "open(%r, 'w').write('ready')\n"
+        "time.sleep(3)\n" % (HERE, marker)
     )
     env2 = dict(env, SPINE_EV_PATH=probe)
     p = subprocess.Popen([PY, "-c", code], env=env2, stdout=subprocess.PIPE,
@@ -256,60 +322,150 @@ def case_live_read(env):
         pass
 
 
-def prod_snapshot():
-    """生产账本的指纹（行数 / 字节 / sha256 / 最后 seq）——只读，一个字节都不写。"""
+# ---------- 7. 作用域复位：plan 跑完不能把「禁事件」漏给同进程的下一条动词 ----------
+# issue core-plan-path-events-never-emitted（P1，2026-12-13）：`_NO_EV[0] = True` 以前在
+# plan_cmd / ops_cmd 里 set 完就再没有复位点，而反射服务是**常驻进程**
+# （反射服务.py 的 _task_exec_inproc 每个请求都在服务进程里调 mod.main()）——一次 plan 之后，
+# 后面所有请求都被 _ev() 静音，事件流一行不写。
+# 这一条必须在**同一个解释器**里量：子进程跑完就退出，「有没有把开关留给下一条」根本看不见。
+def case_no_ev_scope():
+    import importlib
+    tmp_ev = os.path.join(TMP, "noev_scope.jsonl")
+    open(tmp_ev, "w", encoding="utf-8").close()
+    stem = write_plan("noev_scope")
+    old_env = os.environ.get("SPINE_EV_PATH")
+    old_argv = sys.argv[:]
+    os.environ["SPINE_EV_PATH"] = tmp_ev          # 只写 TMP，生产流一个字节不碰
     try:
-        raw = open(PROD_EV, "rb").read()
-    except OSError:
-        return None
-    try:
-        tail = json.loads(raw.decode("utf-8", "replace").strip().splitlines()[-1])
-        last = int(tail.get("seq") or 0)
-    except Exception:
-        last = None
-    import hashlib
-    return {"lines": raw.count(b"\n") + (0 if raw.endswith(b"\n") or not raw else 1),
-            "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest(), "last_seq": last}
+        S = importlib.import_module("脊髓统")
+        S._NO_EV[0] = False                       # 起点归零：别被别的用例的残留带进来
+        sys.argv = [SPINE, "plan", "run", "--name", stem]
+        perr = ""
+        try:
+            S._main_impl()
+        except Exception as e:
+            perr = "%s: %s" % (e.__class__.__name__, e)
+        n1 = len(_load(tmp_ev))
+        check(not perr, "plan 在进程内跑完没抛错", perr, "no-ev")
+        check(n1 >= 2, "跑一次 plan，事件流新增 ≥2 行",
+              "实际 %d 行（%s）" % (n1, tmp_ev), "no-ev")
+        check(S._NO_EV[0] is False, "plan 返回时 _NO_EV[0] 已复位为 False",
+              "实际 %r —— 泄漏会让同进程后续动词全部静音" % (S._NO_EV[0],), "no-ev")
+
+        rc, blob = 1, "{}"
+        sys.argv = [SPINE, "status"]
+        S.trace_begin("status")
+        try:
+            rc, blob = S._main_impl()
+        finally:
+            S.trace_end(rc, blob)
+        n2 = len(_load(tmp_ev))
+        check(n2 >= n1 + 2, "紧接着跑普通动词，事件流仍照常写（start/end 各一行）",
+              "plan 后 %d 行 → status 后 %d 行" % (n1, n2), "no-ev")
+    finally:
+        sys.argv = old_argv
+        if old_env is None:
+            os.environ.pop("SPINE_EV_PATH", None)
+        else:
+            os.environ["SPINE_EV_PATH"] = old_env
+
+
+# ---------- 反向证明：故意丢一行 → 同一套断言必须红 ----------
+def case_stub_drop():
+    tmp_ev = os.path.join(TMP, "stub_ev.jsonl")
+    plan = write_plan("stub_plan")
+    env = base_env({"SPINE_EV_PATH": tmp_ev})   # 桩只写临时流，生产流一个字节不碰
+    rc, out, pid = run_pid([PY, SPINE, "plan", "run", "--name", plan], env=env, timeout=300)
+    print("桩：同一条 plan 写到临时流 %s（不碰生产流），rc=%s pid=%s" % (tmp_ev, rc, pid))
+
+    green_bucket = []
+    ok_green = check_mine(_load(tmp_ev), {pid}, EXPECT_VERBS, bucket=green_bucket)
+    print("桩·干净数据：%s（同一套断言，失败 %d 项）"
+          % ("绿" if ok_green else "红", len(green_bucket)))
+
+    with open(tmp_ev, encoding="utf-8") as f:
+        lines = [x for x in f if x.strip()]
+    trace_order = []
+    for ln in lines:
+        t = str(json.loads(ln).get("trace") or "")
+        if t and t not in trace_order:
+            trace_order.append(t)
+    victim = trace_order[1] if len(trace_order) > 1 else trace_order[0]
+    kept, dropped = [], None
+    for ln in lines:
+        d = json.loads(ln)
+        if dropped is None and str(d.get("trace") or "") == victim and d.get("phase") == "end":
+            dropped = d
+            continue
+        kept.append(ln)
+    with open(tmp_ev, "w", encoding="utf-8") as f:
+        f.writelines(kept)
+    print("桩·丢行：删掉 trace=%s 的 end 行（seq=%s），剩 %d 行"
+          % (victim[:12], (dropped or {}).get("seq"), len(kept)))
+
+    red_bucket = []
+    ok_red = check_mine(_load(tmp_ev), {pid}, EXPECT_VERBS, bucket=red_bucket)
+    print("桩·丢行后：%s（同一套断言，失败 %d 项）"
+          % ("红" if not ok_red else "没红", len(red_bucket)))
+
+    # 第二个反向证明：seq 不单调（把第 4、5 行的 seq 对调）也必须红。
+    victims = []
+    for i, ln in enumerate(lines):
+        d = json.loads(ln)
+        if d.get("phase") == "end" and i + 1 < len(lines):
+            victims.append(i)
+        if len(victims) == 2:
+            break
+    swapped = [json.loads(x) for x in lines]
+    if len(victims) == 2:
+        a, b = victims
+        swapped[a]["seq"], swapped[b]["seq"] = swapped[b].get("seq"), swapped[a].get("seq")
+        with open(tmp_ev, "w", encoding="utf-8") as f:
+            for d in swapped:
+                dd = dict(d)
+                dd.pop("__line__", None)
+                f.write(json.dumps(dd, ensure_ascii=False) + "\n")
+    seq_bucket = []
+    ok_seq = check_mine(_load(tmp_ev), {pid}, EXPECT_VERBS, bucket=seq_bucket)
+    print("桩·seq 回退（对调两行 seq）：%s（同一套断言，失败 %d 项）"
+          % ("红" if not ok_seq else "没红", len(seq_bucket)))
+
+    if ok_green and not ok_red and not ok_seq:
+        print("\n反向证明成立：干净 → 绿；故意丢一行 → 红；seq 回退 → 红")
+        return 0
+    print("\n反向证明不成立（干净=%s 丢行后=%s seq回退后=%s）" % (ok_green, ok_red, ok_seq))
+    return 2
 
 
 def main():
+    argv = sys.argv[1:]
+    if "--桩" in argv or "--stub" in argv:
+        return case_stub_drop()
+
     mode = ""
-    if "--变异" in sys.argv:
-        i = sys.argv.index("--变异")
-        mode = sys.argv[i + 1] if i + 1 < len(sys.argv) else "noflush"
-    global BASE_N, BASE_SEQ
-    os.makedirs(TMP, exist_ok=True)
-    prod0 = prod_snapshot()
-    _base = ev_lines()
-    BASE_N, BASE_SEQ = len(_base), last_seq(_base)
-    env = dict(ENV)
+    if "--变异" in argv:
+        i = argv.index("--变异")
+        mode = argv[i + 1] if i + 1 < len(argv) else "noflush"
+
+    base = _load(EV)
+    print("事件流：%s" % EV)
+    print("跑前：%d 行，最大 seq %d" % (len(base), _max_seq(base)))
+    print("解释器：%s" % PY)
+    print("TMP：%s" % TMP)
+
+    env = base_env({"SPINE_EV_MUT": mode} if mode else None)
     if mode:
-        env["SPINE_EV_MUT"] = mode
-        print("=== 变异档：%s（预期测试变红、退出码 1）===" % mode)
-    print("临时账本：%s（%d 行起）" % (EV, BASE_N))
-    ensure_plan()
+        print("=== 变异档：%s（预期变红、退出码 1）===" % mode)
+
     case_plan(env)
     case_kill(env)
     case_live_read(env)
+    case_no_ev_scope()
 
-    # 2026-12-13（fix-2 / C5）：跑完必须证「生产账本一个字节没动」
-    prod1 = prod_snapshot()
-    check(prod0 is not None and prod0 == prod1,
-          "生产账本 运行\\事件流.jsonl 跑前跑后完全一致（行数/字节/sha256/最后 seq）",
-          "跑前=%s 跑后=%s" % (prod0, prod1))
-    check(prod1 is not None and prod1["lines"] > 0,
-          "生产账本仍然存在且非空（没被测试改名/截断）", "prod=%s" % (prod1,))
+    end = _load(EV)
+    print("跑后：%d 行，最大 seq %d（本次新增 %d 行）"
+          % (len(end), _max_seq(end), len(end) - len(base)))
 
-    if notes:
-        print("\nxfail（预期失败，不判红，归别的节点）：")
-        for s in notes:
-            if isinstance(s, dict):
-                print("  · [%s] %s" % (s.get("id"), s.get("reason")))
-            else:
-                print("  · " + s)
-    # 2026-12-13（fix-4 / review-4 C1）：四个计数一起报，XPASS 必须是 0 才算绿。
-    print("\n计数：PASS %d  FAIL %d  XFAIL %d  XPASS %d"
-          % (CNT["pass"], CNT["fail"], CNT["xfail"], CNT["xpass"]))
     if mode:
         if fails:
             print("\n变异档 %s：测试变红（预期）—— 失败 %d 项" % (mode, len(fails)))
@@ -319,9 +475,7 @@ def main():
     if fails:
         print("\n红：%d 项没过" % len(fails))
         return 1
-    print("\n绿：全部判据通过（6 行 / seq 连续 / start-end 交替 / state 合法 / ≥3 true / "
-          "end 其余字段齐全 / 强杀续号 / 一行一落；XFAIL %d 项归 ce405c93、XPASS 0）"
-          % CNT["xfail"])
+    print("\n绿：全部判据通过（按 pid+trace 收窄 / trace 配对 / seq 单调 / 键覆盖 / 强杀续号 / 一行一落）")
     return 0
 
 

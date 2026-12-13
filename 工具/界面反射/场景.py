@@ -12,12 +12,12 @@
   bench  [--window 名]
 """
 import argparse, hashlib, json, os, sys, time, ctypes
-from ctypes import wintypes
 from difflib import SequenceMatcher
 
 DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, DIR)
 import 元素 as ELEM
+import 网页帧 as WF   # 找窗/取帧/CSS↔屏幕：唯一实现在 网页帧.py（2026-12-13 去重）
 import mss
 
 try:
@@ -25,7 +25,6 @@ try:
 except Exception:
     pass
 
-_user32 = ctypes.windll.user32
 CACHE = os.path.abspath(os.path.join(DIR, "..", "..", "_tmp", "场景缓存.json"))
 
 
@@ -36,44 +35,38 @@ def screen_sig(mon=(0, 0, 2560, 1440)):
     return hashlib.blake2b(raw[::97], digest_size=8).hexdigest()
 
 
+# 2026-12-13（locate-read-screen-scene-duplicate）：这四件以前在 读屏/场景 各抄一份，
+# 现在唯一实现搬到 网页帧.py（算术再往下委托 坐标.py）。这里保留同名薄包装——
+# 快读.py / _dbg_parent.py 都按 `场景.frames / 场景.css_to_screen` 调。
 def find_hwnd_by_client(w, h):
-    found = []
-
-    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-    def cb(hwnd, lp):
-        if not _user32.IsWindowVisible(hwnd):
-            return True
-        r = wintypes.RECT()
-        _user32.GetClientRect(hwnd, ctypes.byref(r))
-        if abs(r.right - w) <= 2 and abs(r.bottom - h) <= 2:
-            found.append(hwnd)
-        return True
-
-    _user32.EnumWindows(cb, 0)
-    return found[0] if found else None
+    """按客户区物理尺寸找窗口（±2px）。→ 网页帧.find_hwnd_by_client"""
+    return WF.find_hwnd_by_client(w, h)
 
 
 def client_origin(hwnd):
-    r = wintypes.RECT()
-    _user32.GetClientRect(hwnd, ctypes.byref(r))
-    pt = wintypes.POINT(0, 0)
-    _user32.ClientToScreen(hwnd, ctypes.byref(pt))
-    return pt.x, pt.y, r.right, r.bottom
+    """客户区 4 元组 (x, y, w, h)。→ 网页帧.client_origin"""
+    return WF.client_origin(hwnd)
 
 
-def frames(target):
-    d = json.loads(ELEM.eval_js(target, "JSON.stringify({dpr:devicePixelRatio,vw:innerWidth,vh:innerHeight})"))
-    dpr = float(d["dpr"]); vw, vh = int(d["vw"]), int(d["vh"])
-    pw, ph = round(vw * dpr), round(vh * dpr)
-    hwnd = find_hwnd_by_client(pw, ph)
-    ox, oy = (client_origin(hwnd)[:2] if hwnd else (None, None))
-    return {"dpr": dpr, "vw": vw, "vh": vh, "phys": [pw, ph], "origin": [ox, oy], "hwnd": hwnd}
+def frames(target, eval_js=None, hwnd=None):
+    """{dpr, vw, vh, phys, origin, hwnd:int|None, scale, check}。
+
+    返回结构取并集（旧 场景 版没有 hwnd int / check，读屏 版更全，以读屏为准）。
+    eval_js / hwnd 是末尾可选参数，只给自测与桩用；老调用 `场景.frames(t)` 不变
+    （两个参数都为 None 时按单参调用，替身 lambda 也照收）。
+    → 网页帧.frames
+    """
+    kw = {}
+    if eval_js is not None:
+        kw["eval_js"] = eval_js
+    if hwnd is not None:
+        kw["hwnd"] = hwnd
+    return WF.frames(target, **kw)
 
 
 def css_to_screen(rect, fr):
-    ox, oy = fr["origin"]; dpr = fr["dpr"]
-    return [round(ox + rect[0] * dpr), round(oy + rect[1] * dpr),
-            round(rect[2] * dpr), round(rect[3] * dpr)]
+    """CSS 矩形 → 屏幕物理矩形。→ 网页帧.css_to_screen"""
+    return WF.css_to_screen(rect, fr)
 
 
 JS_STRUCT = """

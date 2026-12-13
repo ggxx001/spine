@@ -9,6 +9,7 @@
 import json, os, sys, time
 
 LIB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "学习到的元素.json")
+_ELIB = None
 
 
 def _now():
@@ -47,52 +48,72 @@ def _match(items, item, key):
     return False
 
 
-def record(key, ok, note="", count=1):
-    """回写一次使用结果。返回命中的条目数（0 表示库里没有这条）。"""
-    try:
-        j = _load()
-    except Exception as e:
-        return {"ok": False, "err": str(e)[:100]}
-    hit = 0
-    _all = j.get("items", [])
-    for it in _all:
-        if not _match(_all, it, key):
-            continue
-        hit += 1
-        # 2026-11-25（t29-1）：三本账分开记——attempts/success 是旧字段（敏化在用），
-        # use/hit/miss 是这次加的显式计数，回执里能直接看到「用了没、成了没」。
-        it["attempts"] = int(it.get("attempts") or 0) + count
-        it["use"] = int(it.get("use") or 0) + count
-        if ok:
-            it["success"] = int(it.get("success") or 0) + count
-            it["hit"] = int(it.get("hit") or 0) + count
-            it["miss_streak"] = 0
-            it["last_hit"] = _now()
-            # 命中过的候选升为 active（用得上就别让它沉底）
-            if it.get("status") == "candidate":
-                it["status"] = "active"
-            it.pop("last_miss", None)
-        else:
-            it["miss"] = int(it.get("miss") or 0) + count
-            it["last_miss"] = _now()
-            # 2026-11-25（t29-1）：连续失败 ≥2 次 → 降权（active→candidate），**不删**。
-            # 原来只写 last_miss，遗忘元素.py 只按日期判，失败永远换不来降级。
-            it["miss_streak"] = int(it.get("miss_streak") or 0) + count
-            if it["miss_streak"] >= 2 and it.get("status") == "active":
-                it["status"] = "candidate"
-                it["demoted_at"] = _now()
-                it["demote_why"] = "连续失败 %d 次（t29，降权不删）" % it["miss_streak"]
-        if note:
-            it["last_note"] = str(note)[:80]
-    if hit:
+def _elib():
+    """元素库（跨进程锁 + 原子写）——回写一律走它，这里不再自己 open(...,"w")。
+    2026-12-13（element-store-bare-writes）：以前自己拼 tmp + os.replace，绕过了锁，
+    并发下 `record` 会 `[WinError 5]`/`[Errno 13]`，attempts 丢 10/60。"""
+    global _ELIB
+    if _ELIB is None:
         try:
-            tmp = LIB + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(j, f, ensure_ascii=False, indent=1)
-            os.replace(tmp, LIB)
-        except Exception as e:
-            return {"ok": False, "err": "写盘失败：" + str(e)[:80], "hit": hit}
-    return {"ok": True, "hit": hit}
+            import 元素库 as m
+        except Exception:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location(
+                "spine_element_store_fb", os.path.join(os.path.dirname(os.path.abspath(__file__)), "元素库.py"))
+            m = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(m)
+        _ELIB = m
+    return _ELIB
+
+
+def record(key, ok, note="", count=1):
+    """回写一次使用结果。返回 {"ok": bool, "hit": 命中的条目数}（0 = 库里没有这条）。
+
+    读锁→读库→改→原子写 全在 元素库.edit() 里；拿不到锁就 ok=False 并带 reason/holder/重试时间，
+    不再降级成无锁写。
+    """
+    elib = _elib()
+    got = {"n": 0}
+    try:
+        with elib.edit(LIB) as j:
+            _all = j.get("items", [])
+            for it in _all:
+                if not _match(_all, it, key):
+                    continue
+                got["n"] += 1
+                # 2026-11-25（t29-1）：三本账分开记——attempts/success 是旧字段（敏化在用），
+                # use/hit/miss 是这次加的显式计数，回执里能直接看到「用了没、成了没」。
+                it["attempts"] = int(it.get("attempts") or 0) + count
+                it["use"] = int(it.get("use") or 0) + count
+                if ok:
+                    it["success"] = int(it.get("success") or 0) + count
+                    it["hit"] = int(it.get("hit") or 0) + count
+                    it["miss_streak"] = 0
+                    it["last_hit"] = _now()
+                    # 命中过的候选升为 active（用得上就别让它沉底）
+                    if it.get("status") == "candidate":
+                        it["status"] = "active"
+                    it.pop("last_miss", None)
+                else:
+                    it["miss"] = int(it.get("miss") or 0) + count
+                    it["last_miss"] = _now()
+                    # 2026-11-25（t29-1）：连续失败 ≥2 次 → 降权（active→candidate），**不删**。
+                    # 原来只写 last_miss，遗忘元素.py 只按日期判，失败永远换不来降级。
+                    it["miss_streak"] = int(it.get("miss_streak") or 0) + count
+                    if it["miss_streak"] >= 2 and it.get("status") == "active":
+                        it["status"] = "candidate"
+                        it["demoted_at"] = _now()
+                        it["demote_why"] = "连续失败 %d 次（t29，降权不删）" % it["miss_streak"]
+                if note:
+                    it["last_note"] = str(note)[:80]
+    except elib.LockBusy as e:
+        return {"ok": False, "reason": "lock_timeout", "hit": got["n"], "holder": e.holder,
+                "retry_after_s": e.retry_after_s, "err": str(e)[:160]}
+    except elib.BadStore as e:
+        return {"ok": False, "err": str(e)[:100]}
+    except Exception as e:
+        return {"ok": False, "err": "写盘失败：" + str(e)[:80], "hit": got["n"]}
+    return {"ok": True, "hit": got["n"]}
 
 
 def penalty(key, floor=0.5):

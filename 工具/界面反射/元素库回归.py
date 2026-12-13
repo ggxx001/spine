@@ -8,21 +8,18 @@ PY = sys.executable
 LIB = os.path.join(HERE, '学习到的元素.json')
 
 def visible_titles():
+    """可见、有标题、且不是离屏哨兵、宽度>200 的窗口标题列表。
+
+    2026-12-13 core-window-enum-clones：枚举收口到 `窗口表.列举`，剩下的两条
+    （left>-30000、宽>200）是本脚本自己的采样前提，作为显式过滤传进去。
+    """
     u = ctypes.windll.user32
     try: ctypes.windll.shcore.SetProcessDpiAwareness(2)
     except Exception: u.SetProcessDPIAware()
-    out = []
-    EP = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
-    def cb(h, l):
-        n = u.GetWindowTextLengthW(h)
-        if n and u.IsWindowVisible(h):
-            b = ctypes.create_unicode_buffer(n+1); u.GetWindowTextW(h, b, n+1)
-            r = wt.RECT(); u.GetWindowRect(h, ctypes.byref(r))
-            if r.left > -30000 and (r.right-r.left) > 200:
-                out.append(b.value)
-        return True
-    u.EnumWindows(EP(cb), 0)
-    return out
+    import 窗口表
+    return [w["title"] for w in 窗口表.安全列举(
+        过滤=[{"visible": True, "title": True},
+            lambda w: w["rect"][0] > -30000 and w["rect"][2] > 200], 排序="z")]
 
 def main():
     ap = argparse.ArgumentParser()

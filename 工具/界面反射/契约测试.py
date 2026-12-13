@@ -10,7 +10,7 @@
   python 契约测试.py --schema <path>     # 用临时 schema 校验（验证「改 schema 后指出哪些动词不匹配」）
 
 约束：
-- 本文件不 import uiautomation/comtypes/脊髓统；动词一律用 subprocess 调 脊髓统.py。
+- 本文件不 import uiautomation/comtypes/脊髓统；动词一律用 子进程_无窗.跑 调 脊髓统.py。
 - 动作动词全部带 --dry；只读动词不带动作参数；窗口名用不存在的 __schema_probe__ 触发 refused。
 - 环境固定 SPINE_EVIDENCE=0（不落失败证据包）、SPINE_OCR_FALLBACK=0（不跑 OCR 兜底）。
 """
@@ -33,6 +33,9 @@ sys.path.insert(0, HERE)
 
 import 指标  # noqa: E402  轻量模块（不拉起 uiautomation）
 import 回执  # noqa: E402
+# 2026-12-13（fix-nowin）：起子进程一律走 子进程_无窗（CREATE_NO_WINDOW=0x08000000）——
+# 本文件对每个动词、每条负例各起一次子进程，裸 subprocess 调用从无控制台宿主跑就是几十个黑框。
+import 子进程_无窗 as 子进程  # noqa: E402
 
 PROBE = "__schema_probe__"
 VERB_ARGS = {
@@ -130,23 +133,28 @@ def _child_env(extra=None):
     return env
 
 
+try:
+    from 回执解析 import 解析 as _解析回执
+except ImportError:      # 被当包内模块导入时，脚本目录不在 sys.path
+    import os as _os_hp, sys as _sys_hp
+    _sys_hp.path.insert(0, _os_hp.path.dirname(_os_hp.path.abspath(__file__)))
+    from 回执解析 import 解析 as _解析回执
+
+
 def _last_json_obj(text):
-    for line in reversed((text or "").splitlines()):
-        s = line.strip()
-        if s.startswith("{") and s.endswith("}"):
-            try:
-                return json.loads(s)
-            except Exception:
-                continue
-    return None
+    """回执 → dict，抓不到 None。
+    2026-12-13（债 core-json-scrape-clones）：抓取收到 回执解析（唯一实现）。
+    改前是「逆序逐行 json.loads」：多行 pretty JSON 一行都解析不出来 → 整份契约测试读到
+    parsed=None，把「回执是好的、只是分多行」判成「没回执」。"""
+    r = _解析回执(text, expect="last")
+    return r["data"] if (r["ok"] and isinstance(r["data"], dict)) else None
 
 
 def run_verb(verb, args, timeout=90):
     t0 = time.time()
     try:
-        r = subprocess.run([sys.executable, SPINE, verb] + list(args),
-                           capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           env=_child_env(), cwd=BASE, timeout=timeout)
+        r = 子进程.跑([sys.executable, SPINE, verb] + list(args),
+                     env=_child_env(), cwd=BASE, timeout=timeout)
         out, rc = (r.stdout or ""), r.returncode
         err = (r.stderr or "")
     except subprocess.TimeoutExpired:
@@ -202,8 +210,7 @@ def run_negatives(schema_path, schema):
             with open(f, "w", encoding="utf-8") as fh:
                 json.dump(rec, fh, ensure_ascii=False)
             cmd = [sys.executable, CHECKER, "--check", f, "--schema", schema_path] + list(extra_cli)
-            r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
-                               errors="replace", env=_child_env(), cwd=BASE, timeout=60)
+            r = 子进程.跑(cmd, env=_child_env(), cwd=BASE, timeout=60)
             out = _last_json_obj(r.stdout or "") or {}
             fields = out.get("fields") or []
             caught = (r.returncode != 0) if want_caught else (r.returncode == 0)
@@ -349,9 +356,8 @@ def main(argv):
     check_row = None
     if not no_run and (not only or "status" in only):
         run_on = run_verb("status", [])
-        r2 = subprocess.run([sys.executable, SPINE, "status"], capture_output=True, text=True,
-                            encoding="utf-8", errors="replace",
-                            env=_child_env({"SPINE_SCHEMA_CHECK": "1"}), cwd=BASE, timeout=90)
+        r2 = 子进程.跑([sys.executable, SPINE, "status"],
+                     env=_child_env({"SPINE_SCHEMA_CHECK": "1"}), cwd=BASE, timeout=90)
         rec2 = _last_json_obj(r2.stdout or "") or {}
         check_row = {"ok": not rec2.get("schema_error") and bool(rec2.get("api_version")),
                      "schema_error": rec2.get("schema_error"),

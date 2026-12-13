@@ -5,6 +5,11 @@
 退出码: 0=全过 1=有失败
 """
 import sys, os, json, subprocess, time
+try:
+    from 回执解析 import 解析 as _解析回执
+except ImportError:      # 被当包内模块导入时，脚本目录不在 sys.path
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from 回执解析 import 解析 as _解析回执
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PY = sys.executable
@@ -17,14 +22,15 @@ def run(args, timeout=90):
 
 
 def jrun(args):
+    """跑一条命令并抓回执：抓不到 obj=None（本文件判据一律看 obj 是否 None，不拿 {} 当成功）。
+    2026-12-13（债 core-json-scrape-clones）：抓取收到 回执解析（唯一实现）。
+    改前是「第一个 { 到最后一个 }」整段 loads —— 多行 JSON 里夹一行日志就整段废掉。
+    """
     rc, out = run(args)
     obj = None
-    s = out.find("{")
-    if s >= 0:
-        try:
-            obj = json.loads(out[s:out.rfind("}") + 1])
-        except Exception:
-            obj = None
+    r = _解析回执(out, expect="auto")
+    if r["ok"] and isinstance(r["data"], dict):
+        obj = r["data"]
     return rc, obj, out
 
 

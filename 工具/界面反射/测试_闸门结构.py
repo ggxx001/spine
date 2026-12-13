@@ -46,6 +46,11 @@ import json
 import os
 import subprocess
 import sys
+try:
+    from 回执解析 import 解析 as _解析回执
+except ImportError:      # 被当包内模块导入时，脚本目录不在 sys.path
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from 回执解析 import 解析 as _解析回执
 import time
 import tokenize
 from ctypes import wintypes
@@ -598,15 +603,11 @@ def _subproc_case(name, argv, want_rc, c0):
         rc, blob = p.returncode, (p.stdout or "") + (p.stderr or "")
     except Exception as e:
         rc, blob = -1, "exception %s: %s" % (type(e).__name__, e)
-    try:
-        d = json.loads(blob.strip().splitlines()[-1]) if blob.strip() else {}
-    except Exception:
-        # ps1 会先打一行「gate ok=... 闸门通过」，回执夹在文本里：取第一个 { 到最后一个 }
-        _i, _k = blob.find("{"), blob.rfind("}")
-        try:
-            d = json.loads(blob[_i:_k + 1]) if 0 <= _i < _k else {"raw": blob.strip()[:200]}
-        except Exception:
-            d = {"raw": blob.strip()[:200]}
+    # 2026-12-13（债 core-json-scrape-clones）：以前是「末行 loads → 失败就 find/rfind 整段」
+    # 两级手写；收成 回执解析（唯一实现）后一次就够——ps1 先打一行「gate ok=...」再打 JSON，
+    # 属「前置日志行」，多行 pretty JSON 也认。
+    _r = _解析回执(blob, expect="last")
+    d = _r["data"] if (_r["ok"] and isinstance(_r["data"], dict)) else {"raw": blob.strip()[:200]}
     c1 = _cursor()
     row = {"path": name, "argv": [str(x) for x in argv[1:]], "rc": rc,
            "ok": d.get("ok"), "need_user": d.get("need_user"), "reason": d.get("reason"),
@@ -621,7 +622,7 @@ def _subproc_case(name, argv, want_rc, c0):
     return row
 
 
-def run_paths():
+def run_paths(headless=False):
     import importlib.util
     import 坐标 as XY
     import 测试_兼容矩阵 as MT
@@ -635,20 +636,42 @@ def run_paths():
     os.makedirs(TMP, exist_ok=True)
     if os.path.exists(hits):
         os.remove(hits)
-    tgt = MT.Target(hits)
-    tgt.pump(1.0)
-    # 键盘类动词要先有「可输入控件」才谈得上派发：靶窗加一个 Entry 并让它拿到焦点，
-    # 否则 type/key 会在自己的前置检查里被拒（那是另一道闸，与本轮要证的提权闸无关）。
-    import tkinter as tk
-    _entry = tk.Entry(tgt.root, width=24)
-    _entry.insert(0, "gate")
-    _entry.place(x=8, y=int(MT.CANVAS_H) - 28)
-    tgt.root.update()
-    _entry.focus_force()
-    tgt.root.update()
-    hwnd, box = MT.win_box(tgt.title)
-    cx, cy = int(box[0] + box[2] // 2), int(box[1] + box[3] // 2)
-    res = {"title": tgt.title, "hwnd": hwnd, "point": [cx, cy], "cases": []}
+    if not headless:
+        tgt = MT.Target(hits)
+        tgt.pump(1.0)
+        # 键盘类动词要先有「可输入控件」才谈得上派发：靶窗加一个 Entry 并让它拿到焦点，
+        # 否则 type/key 会在自己的前置检查里被拒（那是另一道闸，与本轮要证的提权闸无关）。
+        import tkinter as tk
+        _entry = tk.Entry(tgt.root, width=24)
+        _entry.insert(0, "gate")
+        _entry.place(x=8, y=int(MT.CANVAS_H) - 28)
+        tgt.root.update()
+        _entry.focus_force()
+        tgt.root.update()
+        hwnd, box = MT.win_box(tgt.title)
+        cx, cy = int(box[0] + box[2] // 2), int(box[1] + box[3] // 2)
+        title = tgt.title
+        res = {"title": title, "hwnd": hwnd, "point": [cx, cy], "cases": []}
+    else:
+        # ★ headless 档：不建任何 HWND（连 WS_EX_TOOLWINDOW 的隐藏窗都不建）。
+        # 只把「窗口/焦点/UIA 查询」这一层桩掉，判定链
+        # gate_before_motor → gate_decision → guard_common → _gate_refusal → run_motor → is_edit
+        # 一行不改地真跑。靶的 elevation 由 闸门无窗靶 直接吐 elevated_target——
+        # 这条路要证的是「提权闸的判定」，不是「UIA 的读数精度」（后者由 static 面与真机 run 档覆盖）。
+        import importlib.util as _ilu_h
+        _spec_h = _ilu_h.spec_from_file_location("sui_nowin", os.path.join(HERE, "闸门无窗靶.py"))
+        _NW = _ilu_h.module_from_spec(_spec_h)
+        _spec_h.loader.exec_module(_NW)
+        _tgt = _NW.无窗靶()
+        _fg0, _vis0 = _NW.前台hwnd(), _NW.可见顶层窗(os.getpid())
+        _vis0_all = _NW.可见顶层窗()          # 全系统可见顶层窗（不按 pid 过滤）
+        _probe = _NW.采样()
+        _probe.start()
+        _tgt.装(SP, XY)
+        title, hwnd = _tgt.title, _tgt.hwnd
+        cx, cy = _tgt.point
+        res = {"title": title, "hwnd": hwnd, "point": [cx, cy], "cases": [],
+               "headless": True}
 
     real_gap = XY.elevation_gap
     real_run_py = SP.run_py
@@ -736,7 +759,7 @@ def run_paths():
         SP.run_py = fake_run_py
         SP.gate_before_motor = logged_gate
 
-        W = ["--window", tgt.title]
+        W = ["--window", title]
         # 鼠标类 7 个动词（落点 → 窗口）
         _one("mouse_click", ["click", "--x", str(cx), "--y", str(cy)] + W)
         _one("mouse_hover_no_win", ["hover", "--x", str(cx), "--y", str(cy)])
@@ -759,11 +782,11 @@ def run_paths():
                                          "--x", str(cx), "--y", str(cy)],
              want_reason="need_window", want_step="guard")
         # 组合动词（内部派发）
-        _one("act", ["act", "--name", "靶", "--window", tgt.title])
-        _one("see_click", ["see", "--tpl", "gate_struct_dummy.png", "--window", tgt.title, "--click"])
-        _one("text_click", ["text", "--text", "靶", "--window", tgt.title, "--click"])
+        _one("act", ["act", "--name", "靶", "--window", title])
+        _one("see_click", ["see", "--tpl", "gate_struct_dummy.png", "--window", title, "--click"])
+        _one("text_click", ["text", "--text", "靶", "--window", title, "--click"])
         # 键盘类 2 个动词 × 两条路（显式窗口 / 前台）——靶窗换成原生 Edit（Tk 的框 UIA 认不出）
-        _et = _EditTarget()
+        _et = _NW.空靶(title) if headless else _EditTarget()
         try:
             _one("key_window", ["key", "--keys", "a", "--window", _et.title])
             _one("type_window", ["type", "--text", "hi", "--window", _et.title])
@@ -789,7 +812,7 @@ def run_paths():
         finally:
             _et.close()
         # fix-5（C1）：menu 第一级键 Alt+F 撞闸，拒绝必须原样透出（不是 send_failed）
-        _mt = _MenuTarget()
+        _mt = _NW.空靶(title) if headless else _MenuTarget()
         try:
             _row_menu = _one("menu_gate",
                              ["menu", "--window", _mt.title, "--path", "文件(F)/打开(O)"],
@@ -880,10 +903,53 @@ def run_paths():
         SP.run_py = real_run_py
         SP.gate_before_motor = real_gate
         SP._SPINE_MOTOR = real_sink
-        try:
-            tgt.close()
-        except Exception:
-            pass
+        if not headless:
+            try:
+                tgt.close()
+            except Exception:
+                pass
+        else:
+            # ---- 无窗档收尾取证：先拆桩、停采样，再记三条前后读数（原始值，不加工）----
+            _nwr = {}
+            try:
+                _tgt.卸(SP, XY)
+            except Exception as _e:
+                _nwr["uninstall_error"] = "%s: %s" % (type(_e).__name__, _e)
+            try:
+                _probe.stop()
+                _probe.join(2.0)
+                _nwr["sampler"] = _probe.report()
+            except Exception as _e:
+                _nwr["sampler_error"] = "%s: %s" % (type(_e).__name__, _e)
+            _fg1, _vis1 = _NW.前台hwnd(), _NW.可见顶层窗(os.getpid())
+            _vis1_all = _NW.可见顶层窗()
+            _seg = _nwr.get("sampler") or {}
+            _ev = {"foreground_before": _fg0, "foreground_after": _fg1,
+                   "foreground_same": _fg0 == _fg1,
+                   "visible_ours_before": len(_vis0), "visible_ours_after": len(_vis1),
+                   "visible_ours_same": len(_vis0) == len(_vis1),
+                   "visible_before": len(_vis0_all), "visible_after": len(_vis1_all),
+                   "visible_same": len(_vis0_all) == len(_vis1_all)}
+            _ev.update(_nwr)
+            # 三条基线，缺一条都不算过：
+            # ① 前台：轮前轮后同一个 hwnd，且整轮里没有一次前台是本进程的窗
+            # ② 可见顶层窗：轮前轮后数量一致，且整轮里本进程可见窗峰值是 0
+            # ③ 键鼠：所有用例的光标一动没动
+            _ev["ok"] = bool(
+                _ev["foreground_same"] and _seg.get("our_foreground_samples", 1) == 0
+                and _ev["visible_same"] and _ev["visible_ours_same"]
+                and _seg.get("our_visible_peak_during", 1) == 0
+                and not any(r.get("cursor_moved") for r in res["cases"]))
+            res["evidence"] = _ev
+            print("  [headless] 前台 %s→%s（%s）｜ 可见顶层窗 %d→%d（%s）｜ 本进程可见窗 %d→%d（%s）"
+                  "｜ 本进程可见窗峰值=%s 抢前台=%s 光标动=%s"
+                  % (_fg0, _fg1, "同" if _ev["foreground_same"] else "变了",
+                     _ev["visible_before"], _ev["visible_after"],
+                     "同" if _ev["visible_same"] else "变了",
+                     _ev["visible_ours_before"], _ev["visible_ours_after"],
+                     "同" if _ev["visible_ours_same"] else "变了",
+                     _seg.get("our_visible_peak_during"), _seg.get("our_foreground_samples"),
+                     any(r.get("cursor_moved") for r in res["cases"])), flush=True)
 
     # 另两条真 CLI 入口（不经脊髓统主进程，各自有闸）：给无效 hwnd，只可能被拒
     # 动.py 自己还有让位闸（她 4 秒内动过键鼠就 rc=3）——先等她手停够 4 秒，别让让位闸顶掉提权闸的判据
@@ -914,7 +980,7 @@ def run_paths():
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--mode", default="all", choices=["static", "run", "all"])
+    ap.add_argument("--mode", default="all", choices=["static", "run", "headless", "all"])
     ap.add_argument("--mutate-static", action="store_true")
     ap.add_argument("--out", default="")
     a = ap.parse_args()
@@ -933,10 +999,16 @@ def main():
                                   and not m.get("still_green"))
         print("  [mutate] 变异后变红的用例：%r / 分支变异：%r"
               % (m.get("red"), m.get("red_branch")), flush=True)
-    if a.mode in ("run", "all"):
-        res["run"] = run_paths()
+    if a.mode in ("run", "headless", "all"):
+        res["run"] = run_paths(headless=(a.mode == "headless"))
     res["pass"] = all([res.get(k, {}).get("pass") for k in ("static", "run") if k in res]) and \
         (res.get("mutate_pass", True) if res.get("mutate") is not None else True)
+    if "run" in res and res["run"].get("headless"):
+        # 无窗档：20+2 条全绿之外，三条基线（前台/可见窗/键鼠）也必须成立才算过
+        _ev = res["run"].get("evidence") or {}
+        res["headless_ok"] = bool(_ev.get("ok"))
+        if not res["headless_ok"]:
+            res["pass"] = False
     out = a.out or os.path.join(TMP, "gate_struct.json")
     os.makedirs(os.path.dirname(out), exist_ok=True)
     with open(out, "w", encoding="utf-8") as f:
@@ -944,6 +1016,10 @@ def main():
     print(json.dumps({"pass": res["pass"],
                       "static_pass": res.get("static", {}).get("pass"),
                       "run_pass": res.get("run", {}).get("pass"),
+                      "run_cases": len((res.get("run") or {}).get("cases") or []),
+                      "headless": (res.get("run") or {}).get("headless"),
+                      "headless_ok": res.get("headless_ok"),
+                      "evidence": (res.get("run") or {}).get("evidence"),
                       "mutate_pass": res.get("mutate_pass"),
                       "out": out}, ensure_ascii=False))
     return 0 if res["pass"] else 1

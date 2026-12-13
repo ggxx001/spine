@@ -7,7 +7,15 @@
 #  changed = (diff_pct > 阈值) or (焦点变了 and diff_pct > 静态下限)
 #  阈值 = 封顶后的 3×噪声底；噪声底 = 等画面稳住后若干短格的最小值，再与上次基线衰减融合。
 #  详细理由见下面 NOISE_* 注释块，规则本体在 脊髓.py（fuse_noise / thr_from_noise）。
-import sys, json, time, os, argparse, ctypes, ctypes.wintypes as wt
+# 2026-12-13 收口（act-pointclick-direct-inject）：本文件**不再自己发鼠标事件**。
+#  落点动作一律调唯一执行入口 `动.py click`（它进 脊髓统.pre_motor_gate：规则闸／脊髓锁(归属锁)／
+#  让位闸／提权闸／落点窗／置前与弹窗覆盖判定）。原来那份「闸门.check + 提权闸.for_point + 自己往
+#  user32 注入」是与 动.py 平行的第三份闸，已整块删掉——闸只有一份，判据不在这个文件里。
+#  回执里 `via` 与 `gate` 两个字段就是「谁判的、怎么判的」的原样留痕。
+#  留下来的只有本文件独有的那层：**点前噪声基线 + settle 观测 + 像素判据**。
+#  这层是**粗信号**：像素变了 ≠ 点对了（焦点跳走、别的窗口在动都会让像素变）。
+#  要判定「点对了」请用 --expect（转给 验.py 回读目标状态），那才是判据。
+import sys, json, time, os, argparse, ctypes, subprocess, ctypes.wintypes as wt
 try:
     sys.stdout.reconfigure(encoding='utf-8')
 except Exception:
@@ -109,6 +117,49 @@ def fg_window_title():
         return ""
 
 
+def _click_via(x, y, n=1):
+    """唯一执行入口：`动.py click`。本文件不碰 user32，也不在这里重写任何闸判定。
+
+    为什么调子进程而不是 import 动.py：动.py 的 main() 自己做 argparse + 退出码 + 闸门 mark，
+    子进程边界让「执行层」这件事只有一份实现，本文件连它的内部都不依赖。
+    返回 {"via","rc","gate":{"verdict","by","rc",("body")},"why","ms"}。
+    rc != 0 = 闸拒或执行失败 —— 调用方一次都不许点（闸拒时根本没有鼠标事件发出去）。
+    """
+    here = os.path.dirname(os.path.abspath(__file__))
+    cmd = [sys.executable, os.path.join(here, "动.py"), "click", str(int(x)), str(int(y)), str(int(n))]
+    t0 = time.time()
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=60)
+    except Exception as e:
+        return {"via": "动.py click", "rc": "EXC",
+                "gate": {"verdict": "deny", "by": "脊髓统.pre_motor_gate", "rc": "EXC"},
+                "why": ("动.py 调不起来：%s" % str(e))[:200],
+                "ms": int((time.time() - t0) * 1000)}
+    body = None
+    for ln in reversed(((p.stdout or "") + "\n" + (p.stderr or "")).splitlines()):
+        s = ln.strip()
+        if s.startswith("{") and s.endswith("}"):
+            try:
+                body = json.loads(s)
+                break
+            except ValueError:
+                continue
+    why = None
+    if p.returncode != 0:
+        if isinstance(body, dict):
+            why = str(body.get("why") or body.get("reason") or body)[:200]
+        else:
+            _lines = ((p.stdout or "") + (p.stderr or "")).strip().splitlines()
+            why = _lines[-1][:200] if _lines else ""
+    gate = {"verdict": "pass" if p.returncode == 0 else "deny",
+            "by": "脊髓统.pre_motor_gate", "rc": p.returncode}
+    if body is not None:
+        gate["body"] = body
+    return {"via": "动.py click", "rc": p.returncode, "gate": gate, "why": why,
+            "ms": int((time.time() - t0) * 1000)}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--x', type=int, required=True)
@@ -127,18 +178,13 @@ def main():
     def rect_for():
         if not a.window:
             return (0, 0, u.GetSystemMetrics(0), u.GetSystemMetrics(1))
-        hits = []
-        EP = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
-        def cb(h, l):
-            if u.IsWindowVisible(h):
-                n = u.GetWindowTextLengthW(h)
-                if n:
-                    b = ctypes.create_unicode_buffer(n+1); u.GetWindowTextW(h, b, n+1)
-                    if a.window.lower() in b.value.lower():
-                        r = wt.RECT(); u.GetWindowRect(h, ctypes.byref(r)); hits.append((r.left, r.top, r.right, r.bottom))
-            return True
-        u.EnumWindows(EP(cb), 0)
-        return hits[0] if hits else (0, 0, u.GetSystemMetrics(0), u.GetSystemMetrics(1))
+        import 窗口表
+        hits = [w for w in 窗口表.安全列举(过滤=[{"visible": True, "title": True},
+                                                {"title_in": a.window}], 排序="z")]
+        if hits:
+            r = hits[0]["rect_ltrb"]
+            return (r[0], r[1], r[2], r[3])
+        return (0, 0, u.GetSystemMetrics(0), u.GetSystemMetrics(1))
 
     def grab():
         box = rect_for()
@@ -160,6 +206,14 @@ def main():
         a.window = fg_window_title()
 
     def _ratio(p, q):
+        """像素变化占比 —— **粗信号**。注意这是**粗信号**，要判定「点对了」请用 --expect
+        （口径同 序列.changed_coarse：「像素变了」只说明画面动过，不说明这一下点在你要的地方；
+        焦点跳走、别的窗口在动、光标闪烁都会让它变 True）。
+
+        尺寸不符仍 return 1.0：这是 2026-12-13 收口**之前**的口径（序列.changed_coarse 现在对该
+        情形返回 None 三态）。本轮只收口「注入通道」，判定层这条旧口径逐字保留，
+        好让改前／改后逐条对照成立——要三态判据请用 --expect，不要从这个数上猜。
+        """
         if p.shape != q.shape:
             return 1.0
         return float((np.abs(p - q) > 12).mean())
@@ -197,34 +251,21 @@ def main():
     noise = _fuse(noise_raw, _last_noise, _last_ts, time.time())
     thr, thr_capped = _thr_for(noise, a.thresh)
     _save_noise_state(noise)
-    # 2026-11-20 红队：spine click 原来完全不过闸。这里补上（与 动.py 同一个闸门）
-    import subprocess as _sp
-    _gate = _sp.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "闸门.py"), "check"],
-                    capture_output=True, text=True, encoding="utf-8", errors="replace")
-    if _gate.returncode != 0:
-        print(json.dumps({"ok": False, "gate": _gate.returncode,
-                          "why": (_gate.stdout or "").strip()[:160]}, ensure_ascii=False))
-        return 3
-    # 2026-12-06 fix-4（C2）：提权闸——落点窗口比本进程高就一个字节都不发（判据只有一份：
-    # 坐标.elevation_gate_hwnd，经 提权闸.for_point 定位）。上一版这条路径完全没有提权判定。
-    try:
-        import 提权闸 as _EG
-        _el = _EG.for_point(a.x, a.y)
-    except Exception as _e:
-        _el = {"ok": False, "need_user": True, "reason": "unknown_elevation",
-               "why": "提权闸不可用（%s）——判不了就不动" % str(_e)[:120]}
-    if _el:
-        _el.setdefault("via", "点并验")
-        print(json.dumps(_el, ensure_ascii=False))
-        return 2
+    # ==== 2026-12-13 收口：落点动作只走唯一执行入口 动.py click ====
+    # 原来这里顺序是「闸门.check → 提权闸.for_point → 自己往 user32 注入按下/抬起 → 自己 mark」，
+    # 那是与 脊髓统.pre_motor_gate 平行的第三份闸：缺规则闸(check_rules)、缺脊髓锁(归属锁/lease)、
+    # 缺置前与弹窗覆盖、缺焦点递送判定。现在这些一道都不在这里判——
+    # 谁判由 动.py 里的 pre_motor_gate 决定，这里只把它的 rc 与 body 原样写进回执（via / gate）。
+    # 闸拒 = 一个鼠标事件都没发出去（不是「点了以后发现被拒」）。
     b0 = grab(); f0 = focus_name()
-    u.SetCursorPos(a.x, a.y); time.sleep(0.12)
-    u.mouse_event(0x0002, 0, 0, 0, 0); time.sleep(0.06); u.mouse_event(0x0004, 0, 0, 0, 0)
-    try:
-        _sp.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "闸门.py"), "mark"],
-                capture_output=True, timeout=10)
-    except Exception:
-        pass
+    _click = _click_via(a.x, a.y)
+    if _click["rc"] != 0:
+        print(json.dumps({"ok": False, "changed": None, "via": _click["via"],
+                          "gate": _click["gate"], "why": _click["why"],
+                          "noise": round(noise, 5), "thresh": round(thr, 5),
+                          "at": [a.x, a.y], "window": a.window or '(全屏)',
+                          "click_ms": _click["ms"]}, ensure_ascii=False))
+        return _click["rc"] if isinstance(_click["rc"], int) and _click["rc"] > 0 else 3
     time.sleep(0.25)
     post_settle_ms = settle(1200)   # 点完也等动画收尾再比：拿「动画中间帧」和「静止帧」比会两头错
     b1 = grab(); f1 = focus_name()
@@ -255,9 +296,11 @@ def main():
                       'noise_samples': noise_samples, 'settled_ms': settled_ms, 'post_settle_ms': post_settle_ms,
                       'thr_capped': thr_capped, 'focus_changed': focus_changed,
                       'focus_before': f0, 'focus_after': f1,
-                      'at': [a.x, a.y], 'window': a.window or '(全屏)'}, ensure_ascii=False))
+                      'at': [a.x, a.y], 'window': a.window or '(全屏)',
+                      # 2026-12-13：落点走的是谁、闸是谁判的，原样带出来（看着回执就能追）
+                      'via': _click["via"], 'gate': _click["gate"], 'click_ms': _click["ms"]}, ensure_ascii=False))
     # 2026-11-20 独立验收 F2/F3：原来永远 return 0，插件层把「进程退出码 0」当成功 → 失败报成功。
-    # 现在按目标状态返回：有 --expect 就只认 goal_ok；没有 --expect 才退回「画面变了」
+    # 现在按目标状态返回：有 --expect 就只认 goal_ok；没有 --expect 才退回「画面变了」（粗信号）
     return 0 if goal_ok else 1
 
 if __name__ == '__main__':

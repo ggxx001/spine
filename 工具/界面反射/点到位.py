@@ -37,20 +37,12 @@ def fg_title():
 
 
 def win_titles():
-    out = []
-    EP = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+    """可见、有标题的顶层窗口标题列表（z 序）。
 
-    def cb(h, l):
-        if u.IsWindowVisible(h):
-            n = u.GetWindowTextLengthW(h)
-            if n:
-                b = ctypes.create_unicode_buffer(n + 1)
-                u.GetWindowTextW(h, b, n + 1)
-                out.append(b.value)
-        return True
-
-    u.EnumWindows(EP(cb), 0)
-    return out
+    2026-12-13 core-window-enum-clones：枚举收口到 `窗口表.列举(过滤="有标题")`。
+    """
+    import 窗口表
+    return [w["title"] for w in 窗口表.安全列举(过滤="有标题", 排序="z")]
 
 
 EPISODE = os.path.join(r"D:\嘎嘎大鱼", "训练", "ui-detect", "实验数据.jsonl")

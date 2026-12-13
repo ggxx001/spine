@@ -49,6 +49,38 @@ def ps1(cmd, timeout=120, env=None):
                           capture_output=True, text=True, encoding="utf-8", errors="replace",
                           env=(env or ENV), creationflags=NO_WIN, timeout=timeout)
 
+
+def _probe_gate(r):
+    """把 `动作.ps1 -Action probe` 的输出解析成真值（2026-12-13，债 act-probe-fake-gate-green）。
+
+    以前这里（和 学习弧/手眼/验收清单）只有一句 `"gate ok=True" in stdout`：闸说 false 时
+    拿到的只是「没匹配上」，不带原因、也没有可停的字段，重试循环于是把「未放行」当「先跳过」，
+    继续往下判效果。现在优先读 probe 打的那行 JSON（真值 + 原因），读不到才退回子串，
+    两种都拿不到一律当 False（判不了=不放行，与 闸门.py 同极性）。
+
+    返回 {"gate": bool, "ok": bool, "why": str, "src": "json"|"text"|"none"}。
+    """
+    blob = (getattr(r, "stdout", "") or "") + (getattr(r, "stderr", "") or "")
+    for line in reversed([x.strip() for x in blob.splitlines() if x.strip()]):
+        if line.startswith("{") and line.endswith("}"):
+            try:
+                d = json.loads(line)
+            except Exception:
+                continue
+            if "gate" in d or "ok" in d:
+                _g = d.get("gate")
+                _o = d.get("ok")
+                _v = bool(_g) if _g is not None else bool(_o)
+                return {"gate": _v, "ok": bool(_o) if _o is not None else _v,
+                        "why": str(d.get("why") or ""), "src": "json"}
+    if "gate ok=True" in blob:
+        return {"gate": True, "ok": True, "why": "", "src": "text"}
+    _why = ""
+    for line in blob.splitlines():
+        if "gate ok=" in line:
+            _why = line.split("gate ok=", 1)[1].strip()
+    return {"gate": False, "ok": False, "why": _why or "probe 没给出可读的闸结果", "src": "text" if _why else "none"}
+
 # ==== 2026-11-24（t27）启动应用时剥掉 ELECTRON_RUN_AS_NODE ====
 # DSH 自己的进程环境里带 ELECTRON_RUN_AS_NODE=1；Electron 应用（xTool Studio、豆包）继承后
 # 会被当成 plain Node 跑，1.5 秒内静默退出、没有窗口 → wait_process 等 32s 超时。
@@ -242,7 +274,9 @@ BLOCKER_KINDS = ("key", "type", "scroll", "click", "window", "drag", "rclick", "
 
 
 def blocker_clear(st, kind, dry=False):
-    """动手前的最后一关。返回 (ok, phase, detail)；ok=False → 必须停链报人。"""
+    """动手前的最后一关。返回 (ok, phase, detail)，ok 是三态：
+    True=查过、清；False=查过、有阻挡；None=判据没查到底（子进程异常/超时）。
+    只有 True 允许动手——False 与 None 都必须停链报人，回执措辞要分开。"""
     chk = [PY, BLOCKER_SCRIPT, "clear", "--json"]
     tgt = st.get("target") or st.get("title") or ""
     if isinstance(tgt, list):
@@ -259,16 +293,27 @@ def blocker_clear(st, kind, dry=False):
         r = subprocess.run(chk, capture_output=True, text=True, encoding="utf-8", errors="replace",
                            env=ENV, creationflags=NO_WIN, timeout=40)
     except Exception as e:
-        # 阻挡模块自己坏了，不许因此假装「可以动」也不许因此停链：记下来继续，风险留给上层的 gate
-        return True, "", "blocker 调用异常（不阻断）：%r" % e
+        # 2026-12-13 fix（债 act-arc-blocker-exception-pass）：原来这里 return True（不阻断）——
+        # 「阻挡模块自己坏了」被写成了「可以动」，等于把「没查到底」当「查过且清」，异常时放行后面所有动手步骤。
+        # 现在返回 None（三态里的「没查到底」）：调用方必须按「不许动手」处理，且回执要写明是异常、不是有阻挡。
+        return None, "", "阻挡判据没查到底（异常：%s: %r）" % (type(e).__name__, e)
     try:
         info = json.loads((r.stdout or "").strip() or "{}")
     except Exception:
         info = {}
     ph = info.get("phase") or ""
     det = "；".join(info.get("actions") or [])[:160]
+    # 2026-12-13（债 act-blocker-postmessage-ungated）：rc=4 / gated=false 是「让位闸或提权闸
+    # 不放行、一条消息都没发」——不是「界面上有东西挡住」。单独一态交回调用方，别混进 blocker 归因。
+    if r.returncode == 4 or info.get("gated") is False:
+        return "gated", "gated", (info.get("gate_why") or det or info.get("why") or "闸拒绝，未发任何消息")
     if r.returncode == 3:
         return False, ph or "blocker", det or (r.stdout or "")[:160]
+    if r.returncode != 0:
+        # 2026-12-13 复审 review-p1b H1：子进程非 0 非 3（脚本自己崩了）原来是 return True 静默放行，
+        # 与本函数 docstring 的「None=子进程异常」自相矛盾——崩溃照样是「没查到底」，不许当成「没人挡」。
+        return None, ph, "阻挡判据没查到底（blocker 子进程 rc=%s：%s）" % (
+            r.returncode, (r.stderr or r.stdout or "")[:160])
     return True, ph, det
 
 
@@ -550,25 +595,49 @@ def _arc_body_pass(name, dry=False, start=1):
         blocker_phase = ""
         if BLOCKER_ON and kind in BLOCKER_KINDS:
             okb, blocker_phase, det = blocker_clear(st, kind, dry=dry)
-            if not okb:
-                log("  突发阻挡（%s），整段停下：%s" % (blocker_phase, det))
-                _recover_log({"why": "突发阻挡（%s）" % blocker_phase, "blocker": blocker_phase}, kind,
-                             json.dumps(st, ensure_ascii=False), "突发阻挡（%s）：%s" % (blocker_phase, det),
+            # 2026-12-13 fix（债 act-arc-blocker-exception-pass）：okb 是三态——True 清 / False 有阻挡 /
+            # None 判据没查到底。**只有 True 才允许动手**；None 以前被 blocker_clear 写成 True 放行，
+            # 现在与 False 同走停车出口，但「为什么停」必须分开写：没查到底 ≠ 有阻挡，更 ≠ 已清。
+            if okb is not True:
+                if okb is None:
+                    why_stop = "阻挡判据没查到底（不放行）"
+                    _d = det or "blocker_clear 返回 None，无细节"
+                    # 异常分支的 detail 本身已带「没查到底」，别重复贴两遍
+                    note_stop = _d if "没查到底" in _d else "%s：%s" % (why_stop, _d)
+                    blocker_phase = blocker_phase or "unknowable"
+                elif okb == "gated":
+                    # 2026-12-13（债 act-blocker-postmessage-ungated）：闸不放行 ≠ 界面阻挡。
+                    # 不写进 blocker 归因（blocker_phase 清空），只按「停链报人」收口。
+                    why_stop = "闸拒绝（不是界面阻挡，未发任何消息）"
+                    note_stop = det or "闸拒绝：未放行"
+                    blocker_phase = ""
+                else:
+                    why_stop = "突发阻挡（%s）" % blocker_phase
+                    note_stop = "突发阻挡（%s）：%s" % (blocker_phase, det)
+                log("  %s，整段停下：%s" % (why_stop, det))
+                _recover_log({"why": why_stop, "blocker": blocker_phase}, kind,
+                             json.dumps(st, ensure_ascii=False), note_stop,
                              target=None, step=i)
                 try:
                     import 真实事件
                     真实事件.record("arc_break", arc.get("name", name), st.get("x"), st.get("y"),
                                     None, None, None,
-                                    {"step_kind": kind, "blocker": blocker_phase, "note": det[:120]},
-                                    None, False, "blocker:%s %s" % (blocker_phase, det[:160]), 0.0)
+                                    {"step_kind": kind, "blocker": blocker_phase,
+                                     "blocker_ok": okb, "note": det[:120]},
+                                    None, False, note_stop[:160], 0.0)
                 except Exception:
                     pass
                 # 2026-12-13 fix（问题 arc-stop-path-crashes ②）：这里原来是 `return 1`，
                 # 而本函数其余出口一律返回 {"rc":…}，上层 _run_arc_body 走 r.get("rc",1)
                 # 当场 AttributeError（int 没有 get）——安全刹车变成未捕获异常、弧表停在半途。
                 # 现在与其它停车出口同形状，rc=3 表示「外部阻挡，交给人看，不许自动重试」。
-                return {"rc": 3, "step": i, "kind": kind, "st": st,
-                        "note": "突发阻挡（%s）：%s" % (blocker_phase, det), "effect": "none"}
+                # 第三态（None）同样 rc=3：判据没查到底也不许自动重跑，免得把「没查」刷成「重试过」。
+                _stop = {"rc": 3, "step": i, "kind": kind, "st": st,
+                         "note": note_stop, "effect": "none",
+                         "blocker": blocker_phase, "blocker_ok": okb}
+                if okb == "gated":
+                    _stop["gated"] = False
+                return _stop
             if blocker_phase and blocker_phase != "bg_dialog":
                 log("  突发阻挡已处置：%s ｜ %s" % (blocker_phase, det))
         if kind == "launch":
@@ -831,6 +900,7 @@ def _arc_body_pass(name, dry=False, start=1):
             ok = False; note = "未知步骤 " + str(kind)
         # 被让位闸挡下时等一下再试（她刚好在动键鼠）
         gate_retry = 0
+        gate_block = ""
         if (not ok) and kind in NON_IDEMPOTENT:
             # 动手步骤失败（含 rc=3 STOP 急停）：不重试。重试只对只读步骤有意义（见 NON_IDEMPOTENT 注释）
             log("  %d 不重试：%s 不是幂等步骤（note=%s）" % (i, kind, str(note)[:80]))
@@ -838,10 +908,20 @@ def _arc_body_pass(name, dry=False, start=1):
             gate_retry += 1
             time.sleep(3)
             r = ps1("& '" + os.path.join(HERE, "动作.ps1") + "' -Action probe")
-            if "gate ok=True" in ((r.stdout or "") + (r.stderr or "")):
-                if kind == "scroll":
-                    r2 = ps1("& '" + os.path.join(HERE, "动作.ps1") + "' -Action scroll -Direction " + st.get("dir", "down") + " -Amount " + str(st.get("amount", 3)))
-                    ok = r2.returncode == 0
+            _pg = _probe_gate(r)
+            # 2026-12-13（债 act-probe-fake-gate-green）：以前这里只抠 "gate ok=True" 子串——
+            # 闸说 false 时既无原因、也没个能停的字段，循环接着转，转完当「本来就是 false」继续
+            # 往下判效果，等于把「没验证」当「可以先往下走」。现在 gate=false 就是**停下**：
+            # 记下闸给的原因、跳出重试，让本步按失败收口（下面的 not ok 出口会写 blocker 回执）。
+            if not _pg["gate"]:
+                gate_block = "probe 实测 gate=false（%s）：%s" % (_pg["src"], _pg["why"] or "闸未给原因")
+                log("  %d 让位闸拦下，不重试：%s" % (i, gate_block))
+                break
+            if kind == "scroll":
+                r2 = ps1("& '" + os.path.join(HERE, "动作.ps1") + "' -Action scroll -Direction " + st.get("dir", "down") + " -Amount " + str(st.get("amount", 3)))
+                ok = r2.returncode == 0
+        if gate_block:
+            note = "让位闸拦下（%s）｜%s" % (gate_block, note)
         # ==== 2026-11-26：effect 观察值 ====
         # 弧里的步骤过去只知道自己 rc=0（动作发出去了），不知道界面有没有反应。
         # 这里量前后画面：screen=变了 / none=没变 / unknown=量不到。

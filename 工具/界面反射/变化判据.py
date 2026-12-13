@@ -11,20 +11,16 @@ from PIL import ImageGrab
 import numpy as np
 
 def rect_for(title):
-    u = ctypes.windll.user32
-    hits = []
-    EP = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
-    def cb(h, l):
-        if u.IsWindowVisible(h):
-            n = u.GetWindowTextLengthW(h)
-            if n:
-                b = ctypes.create_unicode_buffer(n + 1); u.GetWindowTextW(h, b, n + 1)
-                if title.lower() in b.value.lower():
-                    r = wt.RECT(); u.GetWindowRect(h, ctypes.byref(r))
-                    hits.append((r.left, r.top, r.right, r.bottom))
-        return True
-    u.EnumWindows(EP(cb), 0)
-    return hits[0] if hits else None
+    """可见窗口里标题含 `title` 的第一扇（z 序最上）的 (l,t,r,b)；没有返回 None。
+
+    2026-12-13 core-window-enum-clones：枚举收口到 `窗口表.列举`，substring 作为显式过滤。
+    """
+    import 窗口表
+    for w in 窗口表.安全列举(过滤=[{"visible": True, "title": True},
+                                {"title_in": title}], 排序="z"):
+        r = w["rect_ltrb"]
+        return (r[0], r[1], r[2], r[3])
+    return None
 
 def frames(box, k, gap):
     out = []

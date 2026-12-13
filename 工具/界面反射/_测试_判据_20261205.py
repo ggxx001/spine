@@ -721,13 +721,18 @@ def 关卡_click_像素归属没查到底红():
 
 
 @case
-def 关卡_click_只信settle自报不算稳定绿红():
+def 关卡_click_只信settle自报不算稳定绿_缺帧记未验证():
     """2026-12-05 fix-6（节点 4182 m5，复审 minor ⑤）：稳定绿不许只信 settle_confirmed 自报。
-    这里 settle_confirmed=True、但没有落点矩形 → 判据抓不了帧 → 红（不再拿自报当稳定证据）。"""
+    2026-12-13（fix-stability）改口径：settle_confirmed=True、但没有落点矩形 → 判据抓不了帧
+    → 「缺证据」记未验证（不再判红，也不再拿自报当稳定证据）：
+    不放行（gate_pass=False）、级别不是绿、动作层结果保持（pass=True）。
+    与 判无变化 同一构造的裁定一致（那边同样记未验证），口径统一在 _三帧稳定。"""
     r = Y.关卡("click", _点击(target_rect=None))
-    assert r["pass"] is False and "稳定绿" in r["拒因"], r
+    assert r["pass"] is True and r["gate_pass"] is False and r["级别"] == "未验证", r
+    assert "稳定绿" in r["拒因"] and "未验证" in r["拒因"], r
     _c = [c for c in r["checks"] if c["判据"].startswith("稳定绿")][0]
     assert "settle_confirmed=True" in _c["why"] and "自抓 0/0" in _c["why"], _c
+    assert "缺的是" in _c["why"], _c
 
 
 @case
@@ -831,12 +836,14 @@ def 关卡_click_效应none未声明_判红():
 
 
 @case
-def 关卡_click_效应none声明无变化_抓不到帧判红():
-    """声明了 --expect none，但判据抓不到帧（没有落点矩形）→ 缺独立证据，判红。
-    （「抓不到」不等于「没变化」，fix-5 起不许拿未验证冒充放行。）"""
+def 关卡_click_效应none声明无变化_抓不到帧记未验证():
+    """声明了 --expect none，但判据抓不到帧（没有落点矩形）→ 缺独立证据。
+    2026-12-13（fix-stability）改口径：「抓不到」不等于「没变化」，也不等于「变化了」——
+    记未验证（不放行、不判红），动作层结果 ok 保持；与 验点击 的 screen 分支同构造同裁定。
+    （fix-5 的那条「不许拿未验证冒充放行」仍然成立：gate_pass 必须 False。）"""
     r = Y.关卡("click", _点击(effect="none", pixel_changed=False, expect_no_effect=True))
-    assert r["pass"] is False and r["级别"] == "红", r
-    assert "终态匹配" in r["拒因"], r
+    assert r["pass"] is True and r["gate_pass"] is False and r["级别"] == "未验证", r
+    assert "终态匹配" in r["拒因"] and "未验证" in r["拒因"], r
 
 
 @case
@@ -1345,6 +1352,69 @@ def 判无变化_只有window_rect也抓帧_且连抓3帧():
                   "window_hwnd": 7, "window_hwnd_after": 7})
     assert r["绿"] is True, r
     assert "3/3" in r["why"], r
+
+
+@case
+def 三帧稳定_两条路径同构造同裁定_且缺证据都未验证():
+    """2026-12-13（fix-stability，条目 sense-judge-stability-two-verdicts）：
+    「判据自己抓 3 帧 / 有效≥2 / 帧间一致」只有一份实现 _三帧稳定，
+    判无变化 与 验点击 的 screen 分支都必须调它，缺证据的口径由调用方显式选，
+    且两边缺证据时都记未验证（历史债：一个未验证、一个判红）。纯内存桩，不截屏。"""
+    _真抓 = Y._抓帧
+
+    def _桩工厂(序列):
+        _own = [0]
+
+        def 桩(box):
+            if box is None:
+                return None
+            i = min(_own[0], len(序列) - 1)
+            _own[0] += 1
+            return 序列[i]
+        return 桩
+
+    try:
+        for 序列, 期望 in (([11, 22, 33], False), ([44, 44, 44], True)):
+            for 有矩形 in (True, False):
+                box = [0, 0, 8, 8] if 有矩形 else None
+                Y._抓帧 = _桩工厂(序列)
+                r1 = Y.判无变化({"expect_no_effect": True, "window_hwnd": 7,
+                              "window_hwnd_after": 7,
+                              "target_rect": box, "window_rect": box})
+                Y._抓帧 = _桩工厂(序列)
+                r2 = Y.关卡("click", _点击(effect="screen", pixel_changed=True,
+                                        window_hwnd=7, window_hwnd_after=7,
+                                        target_rect=box, window_rect=box))
+                if not 有矩形:
+                    # 缺证据：两条路径都 未验证、都不放行、都不判红
+                    assert r1["绿"] is None and r2["级别"] == "未验证", (r1, r2)
+                    assert r2["pass"] is True and r2["gate_pass"] is False, r2
+                    assert "缺的是" in r1["why"] and "缺的是" in [c for c in r2["checks"]
+                        if c["判据"].startswith("稳定绿")][0]["why"], (r1, r2)
+                else:
+                    assert r1["绿"] is 期望, r1
+                    assert r2["级别"] == ("绿" if 期望 else "红"), r2
+    finally:
+        Y._抓帧 = _真抓
+
+
+@case
+def 判无变化_判决走严格_稳定绿_不是内联手算():
+    """注释点名的辅助函数必须真被调用（历史债：注释写 严格_稳定绿，代码内联手算了 集合相等）。
+    「只认稳定绿」这句话只由 严格_稳定绿 产出：why 里有它 = 判决确实走了那个函数。"""
+    _真抓 = Y._抓帧
+    try:
+        _n = [0]
+
+        def 全同框(box):
+            _n[0] += 1
+            return 7
+        Y._抓帧 = 全同框
+        r = Y.判无变化({"expect_no_effect": True, "window_hwnd": 7, "window_hwnd_after": 7,
+                      "target_rect": [0, 0, 8, 8]})
+        assert r["绿"] is True and "只认稳定绿" in r["why"] and "3/3" in r["why"], r
+    finally:
+        Y._抓帧 = _真抓
 
 
 if __name__ == "__main__":

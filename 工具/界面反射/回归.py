@@ -91,6 +91,14 @@ def why_tail(out, n=2):
     return (" ｜ ".join(pick))[:200]
 
 
+try:
+    from 回执解析 import 记录 as _解析记录
+except ImportError:      # 被当包内模块导入时，脚本目录不在 sys.path
+    import os as _os_hp, sys as _sys_hp
+    _sys_hp.path.insert(0, _os_hp.path.dirname(_os_hp.path.abspath(__file__)))
+    from 回执解析 import 记录 as _解析记录
+
+
 def parse_json(out):
     """从输出里取「脚本自报结论」的那一块 JSON（脚本可能先打一堆日志再打结果）。
     2026-12-08（fix-7）：子进程的 stdout/stderr 是分开收的、run_one 里拼成一段，
@@ -102,23 +110,18 @@ def parse_json(out):
     `{`，旧写法从末尾往前扫，第一个 `{` 行就是**最后那条 case**（`{"case":…,"pass":true}`）——
     于是 `{"pass":6,"total":6}` 这个根被顶掉，计数没了就掉进文本分支，5 个原本绿的用例被判红。
     现在先按「行首无缩进的 `{`」（= 文档根，多行缩进 JSON 与单行紧凑 JSON 都成立）从后往前找，
-    根里没有判据键再退到任意缩进（兼容旧行为），最后才认非计数的任意对象供 why_from_json 取线索。"""
-    lines = out.splitlines()
-    dec = json.JSONDecoder()
+    根里没有判据键再退到任意缩进（兼容旧行为），最后才认非计数的任意对象供 why_from_json 取线索。
+
+    2026-12-13（债 core-json-scrape-clones）：扫描 / raw_decode / 嵌套剔除这套定位逻辑
+    收到 `回执解析.记录`（唯一实现，参数 含嵌套=True 只是把嵌套也交出来）。
+    本函数只剩「挑哪一块」这条业务规则——那是判据语义，属于本文件，不进叶子模块。
+    """
+    recs, _ = _解析记录(out or "", 含嵌套=True)
     roots, nested, first_any = [], [], None
-    for i, ln in enumerate(lines):
-        if not ln.strip().startswith("{"):
-            continue
-        try:
-            obj, _end = dec.raw_decode("\n".join(lines[i:]).strip())
-        except Exception:
-            continue          # 截断的 JSON 片段：不当结论
+    for obj, _s, _e, 列首 in recs:
         if not isinstance(obj, dict):
             continue
-        if ln.startswith("{"):
-            roots.append(obj)     # 行首无缩进：文档根
-        else:
-            nested.append(obj)
+        (roots if 列首 else nested).append(obj)
         if first_any is None:
             first_any = obj
     for pool in (roots, nested):
@@ -153,10 +156,11 @@ def _case_ran(j):
     return (v + failn) > 0
 
 
-# 2026-12-12（repair-b1 C4）：补登套件的调用参数。`测试_闸门结构.py` 默认 --mode all，其中
-# --mode run 那段会 import 脊髓统、开 tkinter 靶窗抢焦点（等于自己动键鼠），回归批量跑不能这么来；
-# 静态档才是「结构不可绕过」那套断言。
-CASE_ARGS = {"测试_闸门结构.py": ["--mode", "static"]}
+# 2026-12-13（fix-gaterun）：运行面那 20+2 条（8 个直接键鼠动词 + act/see/text + type×2/key +
+# 动.py CLI + 动作.ps1）长期不采集——只给 --mode static，等于「静态绿冒充全套绿」。
+# 现在改走 --mode headless：不建任何 HWND、不抢焦点，判定链照旧真跑，三条基线（前台/可见窗/键鼠）
+# 由用例自己前后取证。--mode static 的老行为原样保留，谁写 `--mode static` 还是只有静态面。
+CASE_ARGS = {"测试_闸门结构.py": ["--mode", "headless"]}
 
 
 def run_one(path, args=None):

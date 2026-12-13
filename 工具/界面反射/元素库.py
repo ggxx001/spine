@@ -18,15 +18,27 @@
     python 元素库.py migrate [--dry]
     python 元素库.py stat
     python 元素库.py find --name 关闭 [--tag DSH]
+
+写盘分工（2026-12-13，act-learned-json-read-modify-write）：
+    - 批量/维护用 save()/load()：v2 视图，会补 targets[]、重算 windows.count。别用它做「读一次改一个字段」。
+    - 手眼.py 的热路径（点一次 bump 一次）用 edit()：取跨进程文件锁 → load_raw → 改 → save_raw（原子替换）。
+      它不碰 version/windows/targets，落盘口径与改前手眼.py 的 json.dump(ensure_ascii=False, indent=1) 一致。
+    - 只读（is_disabled / find_by_name_ranked）直接 load()，不取写锁。
 """
 import argparse
+import contextlib
 import json
 import os
 import sys
+import threading
 import time
+import uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-LEARNED = os.path.join(HERE, "学习到的元素.json")
+# 2026-12-13（act-learned-json-read-modify-write）：路径可被环境变量指走，
+# 并发桩/回归要能在 .tmp 下隔离真库。SPINE_LEARNED_PATH 是前向契约测试用的名字，SPINE_LEARNED 作别名。
+LEARNED = (os.environ.get("SPINE_LEARNED_PATH") or os.environ.get("SPINE_LEARNED")
+           or os.path.join(HERE, "学习到的元素.json"))
 VERSION = 2
 
 UIA_KEYS = ("ui_text", "name", "uia_name", "type", "class", "auto_id")
@@ -159,19 +171,272 @@ def note_window(data, title, tag=None, alias=None):
     return tag
 
 
+EVENT_LOG = os.path.join(HERE, "元素库事件.jsonl")
+BAK_MAX_BYTES = 4 * 1024 * 1024      # 超过 4MB 就不覆盖同名 .bak，改写带时间戳的，免得每次全量复制
+
+
+def _event(kind, **kw):
+    """护栏自己的流水账（备份失败、放弃备份…）。写不进就算了——护栏坏了不许连累主写。"""
+    rec = {"at": _now(), "kind": kind}
+    rec.update(kw)
+    try:
+        with open(EVENT_LOG, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+    return rec
+
+
+def _backup_before_overwrite(p):
+    """覆盖写之前留一份原件：`<name>.bak`；原件大于 BAK_MAX_BYTES 时改用 `<name>.bak-<时间戳>`。
+
+    element-store-backup-guard-missing（2026-12-13）：备份失败**不阻断**写，但要落一条事件——
+    宁可这次没备份也别把一整次点击卡死在这里。
+    """
+    if not os.path.exists(p):
+        return None
+    try:
+        big = os.path.getsize(p) > BAK_MAX_BYTES
+    except Exception:
+        big = False
+    dst = p + ".bak" if not big else p + ".bak-" + time.strftime("%Y%m%d-%H%M%S")
+    try:
+        with open(p, "rb") as src, open(dst, "wb") as out:
+            out.write(src.read())
+        return dst
+    except Exception as e:
+        _event("backup_failed", path=p, dst=dst, err=str(e)[:120])
+        return None
+
+
 def save(data, path=None, backup=None):
-    """原子写：先写 .tmp 再 replace；backup 给后缀就先把原文件复制一份。"""
+    """原子写：先写 .tmp 再 replace；覆盖前默认留一份 `<name>.bak`（backup 给了就按它的后缀另存一份）。"""
     p = path or LEARNED
     data["version"] = VERSION
     data["windows"] = merge_windows(data.get("windows") or {}, data.get("items") or [])
+    _backup_before_overwrite(p)
     if backup and os.path.exists(p):
-        with open(p, "rb") as src, open(p + backup, "wb") as dst:
-            dst.write(src.read())
-    tmp = p + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=1)
-    os.replace(tmp, p)
+        try:
+            with open(p, "rb") as src, open(p + backup, "wb") as dst:
+                dst.write(src.read())
+        except Exception as e:
+            _event("backup_failed", path=p, dst=p + backup, err=str(e)[:120])
+    # 落盘走 save_raw：唯一临时名 + fsync + replace，不给两个进程共用同一个 <库>.tmp 的机会
+    save_raw(data, p)
     return p
+
+
+# ═══════ 原始读写 + 跨进程写锁（2026-12-13 act-learned-json-read-modify-write）═══════
+# 为什么另起一对称 raw，而不是直接把 load()/save() 给手眼.py 用：
+#   load()/save() 是 v2 视图——load 会现场推 targets[]，save 会重算 windows.count，而
+#   merge_windows 是「在已有 count 上累加」的，load→save 往返一次窗口计数就涨一次。
+#   手眼.py 的热路径是「点一次就 bump 一次」，不能每写一次就把整份库改 schema / 涨计数。
+#   raw 只做「读 JSON / 原子写 JSON」，与改前手眼.py 的 json.dump(ensure_ascii=False, indent=1) 同口径。
+#
+# 锁复用 租约.py 的 _file_lock_acquire/_file_lock_release（不新造第五套）：
+#   它已经是这三件事的唯一实现——O_CREAT|O_EXCL 建锁文件、按 pid 判活接管陈旧锁、
+#   释放前比对 token 只删自己那把；而且它是**阻塞等待 + 超时返回空**，正是读-改-写要的形状。
+#   任务簿.py 的 _Lock 抢不到直接抛 busy（rc=4），锁名绑在 task_id 的目录下，两样都不合适。
+#   代价：租约.py 的 _lock_path/_file_lock_* 各多一个可选 lease_file 参数（不给时口径不变）。
+DEFAULT_LOCK_WAIT_S = 8.0
+LOCK_WAIT_ENV = "SPINE_LEARNED_LOCK_WAIT_S"
+_RLOCK = threading.RLock()          # 进程内：反射服务是 ThreadingHTTPServer，同进程多线程也真的会撞
+_TLS = threading.local()            # 线程内重入深度：嵌套 edit() 不再抢同一把文件锁
+_LOCK_MOD = None
+
+
+class BadStore(Exception):
+    """元素库读不出来（文件不存在 / 坏 JSON / 顶层不是对象）。调用方按改前的口径各自兜底。"""
+
+
+class LockBusy(Exception):
+    """等锁超时：别的进程正攥着 `<库>.lock`。
+
+    2026-12-13（element-store-edit-degrades-without-lock）：**fail-closed**——拿不到锁就不再
+    降级成无锁读-改-写。异常带 `holder`（谁持锁）与 `retry_after_s`（多久后重试），
+    调用方要么把回执标成失败，要么自己稍后重来，不许闷头写。
+    """
+    kind = "lock_timeout"
+
+    def __init__(self, path, holder="", waited=0.0, retry_after_s=1.0):
+        self.path = path
+        self.lock_file = path + ".lock"
+        self.holder = holder or ""
+        self.waited = float(waited or 0.0)
+        self.retry_after_s = float(retry_after_s or 0.0)
+        Exception.__init__(self, "元素库被 %s 占着，等满 %.2fs 没拿到锁；%.2fs 后重试（或确认持有者已死后删 %s）"
+                           % (self.holder or "未知进程", self.waited, self.retry_after_s, self.lock_file))
+
+
+class LockBroken(Exception):
+    """锁原语用不了（锁名被目录占住 / 建不了锁文件）。立刻失败，不空等。"""
+    kind = "write_failed"
+
+    def __init__(self, path, why=""):
+        self.path = path
+        self.lock_file = path + ".lock"
+        self.why = str(why or "")
+        Exception.__init__(self, "拿不到锁原语（%s）：%s" % (self.lock_file, self.why or "原因不明"))
+
+
+class Result(dict):
+    """统一回执：dict 形态，`bool(回执)` 跟随 `ok`。
+
+    手眼.py 的四个封装改成回 dict 之后，旧代码里 `if learn_element(...)` 这种写法必须继续按
+    「成功为真、失败为假」走——所以失败回执在布尔上下文里是假。
+    """
+    def __bool__(self):
+        return bool(self.get("ok"))
+
+
+def _lock_holder(lock_file):
+    """锁文件里写的是持锁者（pid 或 token），读出来给人看。读不出就说读不出，别编。"""
+    try:
+        with open(lock_file, "rb") as f:
+            raw = f.read(200)
+    except Exception as e:
+        return "（读不出持锁者：%s）" % str(e)[:40]
+    txt = raw.decode("utf-8", "replace").strip()
+    if not txt:
+        return "（锁文件是空的）"
+    return txt[:60]
+
+
+def lock_wait_s():
+    """等锁上限：env 只认 (0, 300] 内的有限数，其余一律回落 8s（NaN/inf/负数/0/非数字都不放行）。"""
+    raw = os.environ.get(LOCK_WAIT_ENV)
+    if raw is None or str(raw).strip() == "":
+        return DEFAULT_LOCK_WAIT_S
+    try:
+        v = float(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_LOCK_WAIT_S
+    if v != v or v in (float("inf"), float("-inf")) or v <= 0 or v > 300:
+        return DEFAULT_LOCK_WAIT_S
+    return v
+
+
+def _lock_mod():
+    """按文件路径加载 租约.py，不依赖 sys.path。
+    元素库.py 会被 目标.py 用 spec_from_file_location 加载，那时目录未必在 sys.path 上。"""
+    global _LOCK_MOD
+    if _LOCK_MOD is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("spine_lease_lock", os.path.join(HERE, "租约.py"))
+        m = importlib.util.module_from_spec(spec)
+        # 租约.py 里有 `import 锁回执`：元素库被 spec 加载时 HERE 未必在 sys.path 上，临时补一下
+        added = HERE not in sys.path
+        if added:
+            sys.path.insert(0, HERE)
+        try:
+            spec.loader.exec_module(m)
+        finally:
+            if added:
+                try:
+                    sys.path.remove(HERE)
+                except ValueError:
+                    pass
+        _LOCK_MOD = m
+    return _LOCK_MOD
+
+
+def load_raw(path=None):
+    """只读 JSON，不做 v2 变换、不补字段、不写盘。读不出来抛 BadStore。"""
+    p = path or LEARNED
+    try:
+        with open(p, encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception as e:
+        raise BadStore("%s 读不出来：%s" % (p, e))
+    if not isinstance(data, dict):
+        raise BadStore("%s 顶层不是对象（%s）" % (p, type(data).__name__))
+    return data
+
+
+def save_raw(data, path=None):
+    """原子写：唯一临时名（pid+随机）+ flush/fsync + os.replace。不碰 version/windows/targets。
+
+    机制本身在 租约.py:write_bytes_atomic（跨进程写库的唯一实现，单一处 os.replace）；
+    这里只负责把 dict 序列化成 JSON 字节。临时名带随机后缀，是为了不同进程各写各的 tmp，
+    谁也别踩谁的半截文件。
+
+    2026-12-13（element-store-backup-guard-missing）：**所有**写库路径（save / edit / 面板 /
+    手眼 的 writer）都收口到这里，所以覆盖前的备份护栏也放这里：目标已存在且 `<name>.bak`
+    还没有时，先留一份写前内容；`<name>.bak` 一旦存在就不再覆盖（第一次的写前快照才是要留的）。
+    备份失败只记一条事件，不阻断写。
+    """
+    p = path or LEARNED
+    if os.path.exists(p) and not os.path.exists(p + ".bak"):
+        _backup_before_overwrite(p)
+    blob = json.dumps(data, ensure_ascii=False, indent=1).encode("utf-8")
+    return _lock_mod().write_bytes_atomic(p, blob)
+
+
+def _digest(data):
+    """内容指纹：只看内容，用来判断这次 edit 到底改没改（没改就不落盘，别白刷 mtime）。"""
+    try:
+        return json.dumps(data, ensure_ascii=False, sort_keys=True)
+    except Exception:
+        return None
+
+
+@contextlib.contextmanager
+def edit(path=None, create=False, writer=None):
+    """「取锁 → 读 → 改 → 写了才算完」的唯一入口。
+
+        with 元素库.edit(LEARNED) as kb:
+            kb["items"].append(...)
+
+    - 进入：线程内 RLock（同进程多线程）→ 深度 0 时抢跨进程文件锁 <库>.lock → load_raw。
+    - 退出：内容真变了才落盘（默认 save_raw；writer 给了就用它，签名 writer(data, path)）；然后释放锁。
+    - 体内抛异常：不落盘，异常原样上抛。
+    - create=False 且库读不出来 → 抛 BadStore，由调用方按各自改前的兜底口径处理（不写盘）。
+      create=True → 给一份 {"items": []}，照常写（learn_element 的「坏库重建」语义）。
+    - 拿不到锁：**fail-closed**，抛 LockBusy（带 holder「谁持锁」与 retry_after_s「多久后重试」）；
+      锁原语本身坏了（锁名被目录占住等）抛 LockBroken（kind=write_failed）。
+      2026-12-13（element-store-edit-degrades-without-lock）：以前这里返回空 token 然后降级成
+      无锁读-改-写，实测「锁超时的调用仍然动了库」——宁可这次点击失败，也不许绕过锁写盘。
+    - 别在体内再调 edit()/别的写函数：嵌套只保证不死锁，不合并两份内存视图（见 touch_learned 把
+      prune_learned 放在 with 外面的原因）。
+    """
+    p = path or LEARNED
+    _RLOCK.acquire()
+    depth = int(getattr(_TLS, "depth", 0) or 0)
+    token = ""
+    _TLS.depth = depth + 1
+    try:
+        if depth == 0:
+            wait = lock_wait_s()
+            lock_file = p + ".lock"
+            if os.path.isdir(lock_file):
+                raise LockBroken(p, "锁名被同名目录占住（%s）" % lock_file)
+            try:
+                token = _lock_mod()._file_lock_acquire(wait, p)
+            except LockBusy:
+                raise
+            except Exception as e:
+                raise LockBroken(p, "%s: %s" % (type(e).__name__, str(e)[:80]))
+            if not token:
+                raise LockBusy(p, _lock_holder(lock_file), wait,
+                               retry_after_s=min(2.0, max(0.2, wait / 4.0)))
+        try:
+            data = load_raw(p)
+        except Exception as e:
+            if not create:
+                raise BadStore(str(e))
+            data = {"items": []}
+        before = _digest(data)
+        yield data
+        if _digest(data) != before:
+            (writer or save_raw)(data, p)
+    finally:
+        _TLS.depth = depth
+        if depth == 0 and token:
+            try:
+                _lock_mod()._file_lock_release(token, p)
+            except Exception:
+                pass
+        _RLOCK.release()
 
 
 def find_item(data, name=None, template=None, tag=None):

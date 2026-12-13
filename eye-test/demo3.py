@@ -1,0 +1,11 @@
+from PIL import Image
+im = Image.open(r'D:\嘎嘎大鱼\eye-test\full.png').convert('RGB')
+badge = im.crop((1030, 0, 1530, 80))
+ring = im.crop((1140, 690, 1340, 890))
+btn = im.crop((2230, 1300, 2560, 1400))
+out = Image.new('RGB', (740, 460), (12, 14, 20))
+out.paste(badge, (10, 10))
+out.paste(ring, (10, 110))
+out.paste(btn.resize((330, 100), Image.LANCZOS), (250, 330))
+out.save(r'D:\嘎嘎大鱼\eye-test\hud_final_demo.jpg', quality=86)
+print('ok')

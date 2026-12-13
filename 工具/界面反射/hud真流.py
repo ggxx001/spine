@@ -36,26 +36,18 @@ def rrect(x0,y0,x1,y1,r,**kw):
 
 # ---- 窗口查找：find 动词的 target 现在只有 title ----
 def rect_by_title(title):
+    """标题前 6 字命中、面积>60x40 的第一扇可见窗 (l,t,r,b)。
+
+    2026-12-13 core-window-enum-clones：枚举收口到 窗口表（本文件原来自己抄了一份）。
+    """
     if not title: return None
-    found = []
-    @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
-    def cb(h, l):
-        if not u32.IsWindowVisible(h): return True
-        n = u32.GetWindowTextLengthW(h)
-        if n:
-            buf = ctypes.create_unicode_buffer(n+1)
-            u32.GetWindowTextW(h, buf, n+1)
-            if title[:6] in buf.value:
-                r = ctypes.wintypes.RECT() if hasattr(ctypes,"wintypes") else None
-                from ctypes import wintypes
-                r = wintypes.RECT()
-                u32.GetWindowRect(h, ctypes.byref(r))
-                if r.right-r.left > 60 and r.bottom-r.top > 40:
-                    found.append((r.left, r.top, r.right, r.bottom))
-            return True
-        return True
-    u32.EnumWindows(cb, 0)
-    return found[0] if found else None
+    import 窗口表
+    for w in 窗口表.安全列举(过滤=[{"visible": True, "title": True},
+                               {"title_in": title[:6]}], 排序="z"):
+        if w["rect"][2] > 60 and w["rect"][3] > 40:
+            return (w["rect_ltrb"][0], w["rect_ltrb"][1],
+                    w["rect_ltrb"][2], w["rect_ltrb"][3])
+    return None
 
 stat = {"seen":0, "start":0, "end":0, "lat":[]}
 pos = None
@@ -69,19 +61,18 @@ def cb(h, l): return True
 
 from ctypes import wintypes
 def rect_by_title2(title):
+    """标题前缀（前 6 字）命中、且面积大于 60x40 的第一扇可见窗 (l,t,r,b)；没有 None。
+
+    2026-12-13 core-window-enum-clones：枚举收口到 `窗口表.列举`。
+    """
     if not title: return None
-    out=[]
-    def _cb(h, l):
-        if u32.IsWindowVisible(h):
-            n=u32.GetWindowTextLengthW(h)
-            if n:
-                b=ctypes.create_unicode_buffer(n+1); u32.GetWindowTextW(h,b,n+1)
-                if title[:6] in b.value:
-                    r=wintypes.RECT(); u32.GetWindowRect(h, ctypes.byref(r))
-                    if r.right-r.left>60 and r.bottom-r.top>40: out.append((r.left,r.top,r.right,r.bottom))
-        return True
-    u32.EnumWindows(ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)(_cb), 0)
-    return out[0] if out else None
+    import 窗口表
+    for w in 窗口表.安全列举(过滤=[{"visible": True, "title": True},
+                                {"title_in": title[:6]}], 排序="z"):
+        if w["rect"][2] > 60 and w["rect"][3] > 40:
+            return (w["rect_ltrb"][0], w["rect_ltrb"][1],
+                    w["rect_ltrb"][2], w["rect_ltrb"][3])
+    return None
 
 boxes = {}   # trace -> (canvas items, rect)
 

@@ -14,7 +14,7 @@ r"""突发阻挡.py —— 动手前问一次「现在还能不能动」，挡�
   python 突发阻挡.py probe [--target 计算器] [--point 100,200]
   python 突发阻挡.py clear [--target 计算器] [--point 100,200] [--no-focus]
                           [--hang-wait 8] [--irreversible] [--dry] [--json]
-退出码: 0=可以动 3=必须停 2=参数/环境错误
+退出码: 0=可以动 3=必须停（界面阻挡） 4=闸拒绝（让位闸/提权闸不放行，一条消息都没发，≠界面阻挡） 2=参数/环境错误
 留痕: D:\嘎嘎大鱼\训练\ui-detect\突发阻挡.jsonl（phase=popup_handled/hung/occluded/focus_lost…）
 """
 import sys, os, json, time, ctypes, ctypes.wintypes as wt
@@ -29,6 +29,10 @@ BASE = r"D:\嘎嘎大鱼"
 OUT = os.path.join(BASE, "训练", "ui-detect", "突发阻挡.jsonl")
 WL = os.path.join(HERE, "弹窗白名单.json")
 DEFAULT_ALLOW = ["另存为", "打开", "选择文件", "Save As", "Open"]
+
+# 闸门/提权闸与被本文件同目录；被当模块导入时（测试）cwd 可能不在这一层。
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
 
 u = ctypes.windll.user32
 k32 = ctypes.windll.kernel32
@@ -78,6 +82,8 @@ PRIORITY = {
     "occluded": 3, "minimized": 3, "fg_stolen": 3,
     "slow": 4, "hung_recovered": 4,
     "bg_dialog": 5, "grab_failed": 5,
+    # 闸拒绝（让位闸/提权闸不放行，一条消息都没发）：不是界面阻挡，但也必须停手报人。
+    "gated": 1,
     # 处置成功的那些 phase 也要有级号（否则落盘是 -1，统计时看不出它属于哪一级）
     "popup_handled": 2, "occluded_recovered": 3, "focus_recovered": 3,
 }
@@ -185,39 +191,40 @@ def is_whitelisted(title, allow=None):
 
 
 def find_target(title=None, hwnd=0):
+    """可见 + 标题含 title + 在屏上 的第一扇窗（z 序最上），没有返回 0。
+
+    2026-12-13 core-window-enum-clones：枚举收口到 `窗口表.列举(过滤="可见")`，
+    标题非空/包含/在屏仍是本模块自己的判据（在屏用本模块 _onscreen，不换口径）。
+    """
     if hwnd:
         return int(hwnd)
     if not title:
         return 0
-    hit = {"h": 0}
-    EP = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
-
-    def cb(h, l):
-        if hit["h"]:
-            return True
-        if not u.IsWindowVisible(h):
-            return True
-        t = _text(h)
-        if t and title.lower() in t.lower() and _onscreen(h):
-            hit["h"] = int(h)
-        return True
-    u.EnumWindows(EP(cb), 0)
-    return hit["h"]
+    import 窗口表
+    for w in 窗口表.安全列举(过滤={"visible": True}, 排序="z"):
+        t = w["title"] or ""
+        if t and title.lower() in t.lower() and _onscreen(int(w["hwnd"])):
+            return int(w["hwnd"])
+    return 0
 
 
 def enum_dialogs():
-    out = []
-    EP = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+    """可见、在屏上的 #32770 对话框列表。
 
-    def cb(h, l):
+    2026-12-13 core-window-enum-clones：枚举收口到 `窗口表.列举`，cls_in + visible
+    作为显式过滤；在屏判定与按钮探测仍是本模块的（_onscreen / _buttons）。
+    """
+    import 窗口表
+    out = []
+    for w in 窗口表.安全列举(过滤={"visible": True, "cls_in": ["#32770"]}, 排序="z"):
+        h = int(w["hwnd"])
         try:
-            if u.IsWindowVisible(h) and _cls(h) == "#32770" and _onscreen(h):
-                out.append({"hwnd": int(h), "title": _text(h), "cls": "#32770",
-                            "pid": _pid(h), "rect": _rect(h), "buttons": _buttons(h)})
+            if _onscreen(h):
+                out.append({"hwnd": h, "title": w["title"], "cls": "#32770",
+                            "pid": int(w["pid"]), "rect": list(w["rect_ltrb"]),
+                            "buttons": _buttons(h)})
         except Exception:
             pass
-        return True
-    u.EnumWindows(EP(cb), 0)
     return out
 
 
@@ -302,22 +309,102 @@ def activate(h):
         return False
 
 
+# ==== 2026-12-13 fix（债 act-blocker-postmessage-ungated）====
+# 本模块只有 send_key / close_dialog 两个发消息出口。原来它们直接 PostMessageW——没有闸，
+# 而 弧.blocker_clear 每次动手之前都先跑本模块，等于闸之前的注入通道。现在两个出口都先过：
+#   · 让位闸 闸门.check()      —— 她还在动键鼠就不发（rc 0 放行 / 3 拒绝）
+#   · 提权闸 提权闸.for_hwnd() —— 目标进程权限高于本进程就发不进去（None 放行 / dict 拒绝）
+# 闸模块导入失败、判定抛异常 → fail-closed（判不了就不发），绝不 fail-open。
+GATE_YIELD = "让位闸"
+GATE_ELEV = "提权闸"
+
+
+def _gate_deny(gate, state, why):
+    """闸拒绝的统一回执。state=failed 是「闸明确说不」；unverified 是「判不了」（fail-closed）。"""
+    return {"ok": False, "gated": False, "state": state, "gate": gate, "why": why, "sent": 0}
+
+
+def _gate_send(h):
+    """发 PostMessage 前唯一的闸。放行 → None；不放行 → 回执 dict（一条消息都不发）。
+
+    两道闸都问，把两边的拒绝原因合并写进 why；任一道明确拒绝即 state=failed，
+    只有「一道都没放行、且全是判不了」才是 unverified。顺序按 闸门.guard_common 的口径：
+    先提权（确定性判据，等也没用），再让位（她手在键鼠上）。
+    """
+    denys = []
+    try:
+        import 提权闸 as EG
+    except Exception as e:
+        denys.append((GATE_ELEV, "unverified",
+                      "提权闸.py 导入失败（%s: %s），判不了就不发" % (type(e).__name__, str(e)[:120])))
+    else:
+        try:
+            d = EG.for_hwnd(int(h or 0))
+        except Exception as e:
+            denys.append((GATE_ELEV, "unverified",
+                          "提权闸.for_hwnd 抛异常（%s: %s），判不了就不发" % (type(e).__name__, str(e)[:120])))
+        else:
+            if d:
+                denys.append((GATE_ELEV, "failed", "提权闸不放行：%s" % (
+                    d.get("why") or d.get("reason") or "目标进程权限高于本进程")))
+    try:
+        import 闸门 as GM
+    except Exception as e:
+        denys.append((GATE_YIELD, "unverified",
+                      "闸门.py 导入失败（%s: %s），判不了就不发" % (type(e).__name__, str(e)[:120])))
+    else:
+        try:
+            rc, why = GM.check()
+        except Exception as e:
+            denys.append((GATE_YIELD, "unverified",
+                          "闸门.check() 抛异常（%s: %s），判不了就不发" % (type(e).__name__, str(e)[:120])))
+        else:
+            try:
+                bad = int(rc) != 0
+            except Exception:
+                bad = True
+            if bad:
+                denys.append((GATE_YIELD, "failed", "让位闸不放行：%s（rc=%r）" % (why or "未给原因", rc)))
+    if not denys:
+        return None
+    state = "failed" if any(s == "failed" for _g, s, _w in denys) else "unverified"
+    gates = []
+    for g, _s, _w in denys:
+        if g not in gates:
+            gates.append(g)
+    return _gate_deny("+".join(gates), state, "；".join(w for _g, _s, w in denys))
+
+
 def send_key(h, vk):
+    """发一次按键（DOWN+UP）。发之前必须先过 _gate_send。
+
+    返回 dict：放行并发出 → {"ok": True, "gated": True, "sent": 2}；
+    被闸拒 → {"ok": False, "gated": False, "state": failed|unverified, "gate", "why"}。
+    """
+    deny = _gate_send(h)
+    if deny:
+        return deny
     try:
         u.PostMessageW(h, WM_KEYDOWN, vk, 0)
         time.sleep(0.05)
         u.PostMessageW(h, WM_KEYUP, vk, 0)
-        return True
-    except Exception:
-        return False
+        return {"ok": True, "gated": True, "state": "sent", "gate": "", "why": "", "sent": 2}
+    except Exception as e:
+        return {"ok": False, "gated": True, "state": "failed", "gate": "PostMessage",
+                "why": "PostMessageW 抛异常（%s: %s）" % (type(e).__name__, str(e)[:120]), "sent": 0}
 
 
 def close_dialog(h):
+    """发 WM_CLOSE。同样必须先过 _gate_send，回执形状与 send_key 一致。"""
+    deny = _gate_send(h)
+    if deny:
+        return deny
     try:
         u.PostMessageW(h, WM_CLOSE, 0, 0)
-        return True
-    except Exception:
-        return False
+        return {"ok": True, "gated": True, "state": "sent", "gate": "", "why": "", "sent": 1}
+    except Exception as e:
+        return {"ok": False, "gated": True, "state": "failed", "gate": "PostMessage",
+                "why": "PostMessageW 抛异常（%s: %s）" % (type(e).__name__, str(e)[:120]), "sent": 0}
 
 
 def alive(h):
@@ -341,11 +428,17 @@ def handle_dialog(d, dry=False, irreversible=False):
         act = "ESC" if kind == "whitelist_dialog" else "ESC→WM_CLOSE"
         return True, "dry:" + act, "dry：本来会 %s 关掉「%s」" % (act, (d.get("title") or "")[:30]), "popup_handled"
     if kind == "whitelist_dialog":
-        send_key(d["hwnd"], VK_ESCAPE)
+        # 2026-12-13（债 act-blocker-postmessage-ungated）：ESC 与 WM_CLOSE 都必须走受闸出口，
+        # 被闸拒就当场收手——不许「ESC 没发出去还接着发 WM_CLOSE」。
+        r = send_key(d["hwnd"], VK_ESCAPE)
+        if r.get("ok") is not True:
+            return False, "gated", "闸拒绝（%s）：%s" % (r.get("gate") or "闸", r.get("why") or ""), "gated"
         time.sleep(0.25)
         if not alive(d["hwnd"]):
             return True, "ESC", "白名单弹窗「%s」已 ESC 取消" % (d.get("title") or "")[:30], "popup_handled"
-        close_dialog(d["hwnd"])
+        r = close_dialog(d["hwnd"])
+        if r.get("ok") is not True:
+            return False, "gated", "闸拒绝（%s）：%s" % (r.get("gate") or "闸", r.get("why") or ""), "gated"
         time.sleep(0.25)
         if not alive(d["hwnd"]):
             return True, "WM_CLOSE", "白名单弹窗「%s」ESC 无效，已 WM_CLOSE" % (d.get("title") or "")[:30], "popup_handled"
@@ -353,11 +446,17 @@ def handle_dialog(d, dry=False, irreversible=False):
     # unknown_dialog（P2）：先 ESC（取消语义最安全），再 WM_CLOSE；都不成停手。
     # 2026-11-24 改：原来按 ENTER。升级/试用提示的默认按钮常是「立即升级/继续试用」，
     # ENTER 等于替她做了选择；ESC/WM_CLOSE 最坏只是没关掉，由 P2 停手报人。
-    send_key(d["hwnd"], VK_ESCAPE)
+    send_key_res = send_key(d["hwnd"], VK_ESCAPE)
+    if send_key_res.get("ok") is not True:
+        return False, "gated", "闸拒绝（%s）：%s" % (send_key_res.get("gate") or "闸",
+                                                    send_key_res.get("why") or ""), "gated"
     time.sleep(0.25)
     if not alive(d["hwnd"]):
         return True, "ESC", "未知提示框「%s」已 ESC 关闭（P2）" % (d.get("title") or "")[:30], "popup_handled"
-    close_dialog(d["hwnd"])
+    close_res = close_dialog(d["hwnd"])
+    if close_res.get("ok") is not True:
+        return False, "gated", "闸拒绝（%s）：%s" % (close_res.get("gate") or "闸",
+                                                    close_res.get("why") or ""), "gated"
     time.sleep(0.25)
     if not alive(d["hwnd"]):
         return True, "WM_CLOSE", "未知提示框「%s」ESC 无效，已 WM_CLOSE（P2）" % (d.get("title") or "")[:30], "popup_handled"
@@ -372,6 +471,9 @@ def ensure_clear(target_title=None, point=None, need_focus=True, hang_wait=15.0,
     blockers = []
     phase = ""
     ok = True
+    # 2026-12-13：被闸拒 ≠ 有东西挡着。单独记一处，最后作为 gated=False 交回去，
+    # 让调用方（弧）自己决定，别把「我能不能发键」混进 blocker 归因。
+    gated_fail = None
 
     # 0) 安全桌面：UAC/锁屏。两条判据都用上——桌名可能读不到，consent.exe 也可能先起
     #    （2026-11-09 剪映首次联网触发防火墙授权，坐标对也点不动：UIPI 挡 SendInput）
@@ -421,7 +523,12 @@ def ensure_clear(target_title=None, point=None, need_focus=True, hang_wait=15.0,
         blockers.append({"kind": kind, "hwnd": d["hwnd"], "title": d["title"],
                          "cls": d["cls"], "pid": d["pid"], "buttons": d["buttons"]})
         ok2, act, note, ph = handle_dialog(d, dry=dry, irreversible=irreversible)
-        actions.append("%s %s：%s" % (ph, act, note))
+        if ph == "gated":
+            # 闸拒绝：note 已写清哪个闸、为什么；不要拼成「gated gated：…」
+            actions.append(note)
+            gated_fail = note
+        else:
+            actions.append("%s %s：%s" % (ph, act, note))
         if ph == "popup_handled":
             phase = "popup_handled"
         if not ok2:
@@ -429,9 +536,14 @@ def ensure_clear(target_title=None, point=None, need_focus=True, hang_wait=15.0,
             phase = ph
             break
     if not ok:
-        return {"ok": False, "phase": phase, "priority": PRIORITY.get(phase, -1),
-                "actions": actions, "blockers": blockers,
-                "target": target, "ms": int((time.time() - t0) * 1000)}
+        out = {"ok": False, "phase": phase, "priority": PRIORITY.get(phase, -1),
+               "actions": actions, "blockers": blockers,
+               "target": target, "ms": int((time.time() - t0) * 1000)}
+        if gated_fail is not None:
+            # 2026-12-13（债 act-blocker-postmessage-ungated）：单独字段，别让调用方把它读成「有阻挡」。
+            out["gated"] = False
+            out["gate_why"] = gated_fail
+        return out
 
     if not th:
         return {"ok": True, "phase": phase, "priority": PRIORITY.get(phase, -1),
@@ -534,6 +646,17 @@ def record(res, target_title=None, point=None, irreversible=False, dry=False):
         return ""
 
 
+def _rc(res):
+    """退出码：0=可以动 3=界面阻挡 4=闸拒绝（一条消息都没发，不是界面阻挡）。
+
+    2026-12-13（债 act-blocker-postmessage-ungated）：4 是给调用方留的第三个出口，
+    让它能把「闸不放行」和「界面上有东西挡着」分开归因，而不是都写成 blocker。
+    """
+    if res.get("gated") is False:
+        return 4
+    return 0 if res.get("ok") else 3
+
+
 def main(argv):
     if not argv or argv[0] in ("-h", "--help"):
         print(__doc__)
@@ -598,7 +721,7 @@ def main(argv):
     else:
         print(("可以动" if res["ok"] else "停：%s" % res["phase"]) +
               ((" ｜ " + "；".join(res.get("actions") or [])) if res.get("actions") else ""))
-    return 0 if res["ok"] else 3
+    return _rc(res)
 
 
 if __name__ == "__main__":

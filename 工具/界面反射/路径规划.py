@@ -215,22 +215,13 @@ def _ths_client_origin():
     import ctypes
     from ctypes import wintypes
     u = ctypes.windll.user32
-    found = []
-
-    def cb(hw, l):
-        if u.IsWindowVisible(hw):
-            n = u.GetWindowTextLengthW(hw)
-            if n:
-                b = ctypes.create_unicode_buffer(n + 1)
-                u.GetWindowTextW(hw, b, n + 1)
-                if "同花顺" in b.value and " - " in b.value:
-                    found.append(hw)
-        return True
-
-    u.EnumWindows(ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)(cb), 0)
-    if not found:
+    import 窗口表
+    cand = [w for w in 窗口表.安全列举(
+        过滤=[{"visible": True, "title": True}, {"title_in": "同花顺"}], 排序="z")
+        if " - " in w["title"]]
+    if not cand:
         return None, None
-    h = found[0]
+    h = int(cand[0]["hwnd"])
     rc = wintypes.RECT()
     u.GetWindowRect(h, ctypes.byref(rc))
     pt = wintypes.POINT(0, 0)
@@ -304,25 +295,13 @@ def _to_home(tries=2):
 
 
 def _ths_pids():
-    import ctypes
-    from ctypes import wintypes
-    u = ctypes.windll.user32
-    pids = set()
+    """标题含「同花顺」的可见窗口所属进程 pid 集合。
 
-    def cb(hw, l):
-        if u.IsWindowVisible(hw):
-            n = u.GetWindowTextLengthW(hw)
-            if n:
-                b = ctypes.create_unicode_buffer(n + 1)
-                u.GetWindowTextW(hw, b, n + 1)
-                if "同花顺" in b.value:
-                    pid = wintypes.DWORD()
-                    u.GetWindowThreadProcessId(hw, ctypes.byref(pid))
-                    pids.add(pid.value)
-        return True
-
-    u.EnumWindows(ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)(cb), 0)
-    return pids
+    2026-12-13 core-window-enum-clones：枚举收口到 `窗口表.列举`。
+    """
+    import 窗口表
+    return {int(w["pid"]) for w in 窗口表.安全列举(
+        过滤=[{"visible": True, "title": True}, {"title_in": "同花顺"}], 排序="z")}
 
 
 def _close_panels():
@@ -451,21 +430,12 @@ def title():
     u = ctypes.windll.user32
     best = ["", -1]
 
-    def cb(hw, l):
-        if u.IsWindowVisible(hw):
-            n = u.GetWindowTextLengthW(hw)
-            if n:
-                b = ctypes.create_unicode_buffer(n + 1)
-                u.GetWindowTextW(hw, b, n + 1)
-                if "同花顺" in b.value and " - " in b.value:
-                    r = wintypes.RECT()
-                    u.GetWindowRect(hw, ctypes.byref(r))
-                    w = r.right - r.left
-                    if w > best[1]:
-                        best[0], best[1] = b.value, w
-        return True
-
-    u.EnumWindows(ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)(cb), 0)
+    import 窗口表
+    best = ["", 0]
+    for w in 窗口表.安全列举(过滤=[{"visible": True, "title": True},
+                                {"title_in": "同花顺"}], 排序="z"):
+        if " - " in w["title"] and w["rect"][2] > best[1]:
+            best[0], best[1] = w["title"], w["rect"][2]
     return best[0]
 
 

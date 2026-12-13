@@ -9,8 +9,9 @@
 
 用法：python 工具\界面反射\测试_plan两档.py
 退出码：0 = 两档都符合预期；1 = 有断言不符。
-判据（2026-12-12 fix-batch1 C1）：变异档主判据是**退出码**（捕获 1 / 存活 0），
-「变异被捕获」文案只是二次证据；退出码与文案矛盾时判 FAIL。
+判据（2026-12-12 fix-batch1 C1；2026-12-13 fix-mutant-exit 收紧）：变异档**退出码是主判据**
+（捕获 1 / 存活 0），「变异被捕获」文案是**二次证据**；两条各自独立取判再对账——
+任一不符即 FAIL，退出码与文案互相矛盾时点名是哪一条对不上，文案缺失也单独判一类。
 """
 import os
 import subprocess
@@ -60,11 +61,25 @@ def main():
     caught = "变异被捕获" in out_b
     survived = "变异存活" in out_b
     # 2026-12-12（fix-batch1 C1）：主判据是退出码；「变异被捕获」文案只是二次证据。
-    if rc_b == 1 and caught and not survived:
-        print("[PASS] 变异档 exit=1（主判据），且声称「变异被捕获」（二次证据，%.1fs）" % sec_b)
+    # 2026-12-13（fix-mutant-exit）：两条**各自独立取判**再对账，任一不符即 FAIL，矛盾时点名
+    #   是哪一条对不上。以前是一句 `rc_b == 1 and caught and not survived`：结论对，但
+    #   「exit 说抓到、文案说存活」这种自相矛盾只会吐一句「期望 exit=1 且…」，读的人分不出
+    #   是判据没过还是被测物自己前后打架。
+    #   退出码表（测试_plan批量.py --变异 的契约）：1 = 抓到变异（好）；0 = 变异存活（套件拦不住假绿）。
+    _EXIT_VERDICT = {1: "caught", 0: "survived"}
+    by_exit = _EXIT_VERDICT.get(rc_b, "unknown(exit=%s)" % rc_b)
+    _parts = (["caught"] if caught else []) + (["survived"] if survived else [])
+    by_text = "+".join(_parts) or "none"
+    if by_text == "none":
+        bad("变异档 exit=%s 但输出里既没有「变异被捕获」也没有「变异存活」——"
+            "退出码说 %s、文案一条证据都没给，二次证据缺失" % (rc_b, by_exit))
+    elif by_exit != by_text:
+        bad("变异档 退出码与文案矛盾：exit=%s 判 %s，文案判 %s —— 两条都判、任一不符即失败（输出尾：%r）"
+            % (rc_b, by_exit, by_text, out_b[-160:]))
+    elif by_exit == "caught":
+        print("[PASS] 变异档 exit=1（主判据）＋「变异被捕获」（二次证据）——两条一致，%.1fs" % sec_b)
     else:
-        bad("变异档 exit=%s 捕获=%s 存活=%s（期望 exit=1 且 '变异被捕获' 且无 '变异存活'）"
-            % (rc_b, caught, survived))
+        bad("变异档 exit=0 且文案「变异存活」——两条一致地说明这套测试拦不住假绿，套件本身是坏的")
 
     # 反向：两档的**红数**必须拉开。2026-12-13（P18 fix-3 / C3 邻接）原来判「退出码不同」，
     #   正常档一有红就成了 rc_a==rc_b==1 恒红——那是拿「必须全绿」冒充「能分辨真假」。

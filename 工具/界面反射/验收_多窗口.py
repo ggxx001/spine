@@ -166,15 +166,21 @@ def _run(cmd, timeout):
             (err or b"").decode("utf-8", "replace"), wall, timed_out)
 
 
+try:
+    from 回执解析 import 解析 as _解析回执
+except ImportError:      # 被当包内模块导入时，脚本目录不在 sys.path
+    import os as _os_hp, sys as _sys_hp
+    _sys_hp.path.insert(0, _os_hp.path.dirname(_os_hp.path.abspath(__file__)))
+    from 回执解析 import 解析 as _解析回执
+
+
 def _last_json(stdout):
-    for line in reversed((stdout or "").strip().splitlines()):
-        line = line.strip()
-        if line.startswith("{"):
-            try:
-                return json.loads(line)
-            except Exception:
-                continue
-    return None
+    """最后一块 JSON 回执 → dict；抓不到 None。
+    2026-12-13（债 core-json-scrape-clones）：抓取收到 回执解析（唯一实现，多行 JSON 也认）。
+    改前只认「整行 {…}」，而 `目标.py resolve` 是 indent=2 输出 → 整张基线表长期读不到回执。
+    """
+    r = _解析回执(stdout, expect="last")
+    return r["data"] if (r["ok"] and isinstance(r["data"], dict)) else None
 
 
 def port_open(p, timeout=0.2):

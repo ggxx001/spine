@@ -22,6 +22,13 @@ import sys
 import time
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+import 视觉契约 as VC   # 2026-12-13：超时单一来源 + 失败分类（叶子模块，不 import 业务模块）
+import 抓屏  # 2026-12-13（sense-screenshot-three-impls）：抓屏唯一实现（叶子模块）
+
+# 本出口的回执标记（三出口统一用 via 区分：子进程 / 常驻服务 / 模板通道）
+VIA = "ocr-cli"
 _ENGINE = None
 _ENGINE_ERR = ""
 _WIN_ENGINE = None
@@ -135,88 +142,27 @@ def _engine_choice():
 
 
 def _grab(box):
-    from PIL import ImageGrab
-    im = ImageGrab.grab(bbox=(int(box[0]), int(box[1]), int(box[2]), int(box[3])))
-    return im.convert("RGB")
+    """屏幕一块 → PIL.Image（实现见 抓屏.py）；抓不到返回 None，原因见 抓屏.抓 的 kind。"""
+    return 抓屏.抓成PIL(tuple(box))
 
 
 def capture_window(hwnd):
-    """把窗口画到内存里再识别，而不是截屏幕：
-    屏幕截图会读到压在目标窗口上面的别的窗口（2026-11-28 实测：OCR 把计算器/Edge 的字读到画布窗口里）。
-    PrintWindow(PW_RENDERFULLCONTENT=2) 能拿到被遮挡窗口自己的画面。失败返回 (None, why)。
-    2026-12-11（节点 c75e1c31，spec 第 4 条）：PrintWindow 失败时不再 SetForegroundWindow 重试、
-    也不再退回整屏截图（via=screen-fallback）——那两条都在「读一眼」时改了前台/画面归属。
-    现在直接回 state="unknown" / via="printwindow-failed"，调用方自己决定重试还是等她停手。"""
-    try:
-        import ctypes
-        from ctypes import wintypes
-        from PIL import Image
-        u = ctypes.windll.user32
-        g = ctypes.windll.gdi32
-        u.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
-        u.GetWindowDC.argtypes = [wintypes.HWND]
-        u.GetWindowDC.restype = wintypes.HDC
-        u.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
-        u.PrintWindow.argtypes = [wintypes.HWND, wintypes.HDC, wintypes.UINT]
-        u.PrintWindow.restype = wintypes.BOOL
-        g.CreateCompatibleDC.argtypes = [wintypes.HDC]
-        g.CreateCompatibleDC.restype = wintypes.HDC
-        g.CreateCompatibleBitmap.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
-        g.CreateCompatibleBitmap.restype = wintypes.HBITMAP
-        g.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
-        g.SelectObject.restype = wintypes.HGDIOBJ
-        g.DeleteObject.argtypes = [wintypes.HGDIOBJ]
-        g.DeleteDC.argtypes = [wintypes.HDC]
-        g.GetDIBits.argtypes = [wintypes.HDC, wintypes.HBITMAP, wintypes.UINT, wintypes.UINT,
-                                ctypes.c_void_p, ctypes.c_void_p, wintypes.UINT]
-        g.GetDIBits.restype = ctypes.c_int
-        # 服务侧传过来的 hwnd 可能是无符号 64 位，直接给 c_int 会 OverflowError
-        h = wintypes.HWND(int(hwnd) & 0xFFFFFFFF)
-        rect = wintypes.RECT()
-        if not u.GetWindowRect(h, ctypes.byref(rect)):
-            return None, "拿不到窗口矩形"
-        w, hgt = rect.right - rect.left, rect.bottom - rect.top
-        if w < 8 or hgt < 8:
-            return None, "窗口太小（%dx%d）" % (w, hgt)
-        _wr = [int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)]
-        hdc = u.GetWindowDC(h)
-        if not hdc:
-            return None, "拿不到窗口 DC"
-        mdc = g.CreateCompatibleDC(hdc)
-        bmp = g.CreateCompatibleBitmap(hdc, w, hgt)
-        g.SelectObject(mdc, bmp)
-        ok = u.PrintWindow(h, mdc, 2)  # PW_RENDERFULLCONTENT
-        # 取像素
-        class BITMAPINFOHEADER(ctypes.Structure):
-            _fields_ = [("biSize", wintypes.DWORD), ("biWidth", wintypes.LONG),
-                        ("biHeight", wintypes.LONG), ("biPlanes", wintypes.WORD),
-                        ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD),
-                        ("biSizeImage", wintypes.DWORD), ("biXPelsPerMeter", wintypes.LONG),
-                        ("biYPelsPerMeter", wintypes.LONG), ("biClrUsed", wintypes.DWORD),
-                        ("biClrImportant", wintypes.DWORD)]
-        bi = BITMAPINFOHEADER()
-        bi.biSize = ctypes.sizeof(bi)
-        bi.biWidth, bi.biHeight = w, -hgt
-        bi.biPlanes, bi.biBitCount, bi.biCompression = 1, 32, 0
-        buf = ctypes.create_string_buffer(w * hgt * 4)
-        got = g.GetDIBits(mdc, bmp, 0, hgt, buf, ctypes.byref(bi), 0)
-        g.DeleteObject(bmp)
-        g.DeleteDC(mdc)
-        u.ReleaseDC(h, hdc)
-        if not ok or not got:
-            # 2026-12-11（节点 c75e1c31，spec 第 4 条）：这里原来会 SetForegroundWindow(h) 再重试
-            # PrintWindow，另有一条 via="screen-fallback" 的整屏兜底。两条都在「读一眼」这件事上
-            # 改动了前台/画面归属——她正在动键鼠时，读屏不该抢前台，也不该把别人的画面当作目标窗口。
-            # 现在统一 fail-closed：PrintWindow 拿不到就直接回失败，由上层标 state="unknown"，
-            # 让调用方（find_text/ocr_box）自己决定是重试、换 hwnd，还是等她停手。
-            return None, {"ok": False, "state": "unknown", "via": "printwindow-failed",
-                          "rect": _wr, "printwindow": bool(ok), "got_pixels": int(got or 0),
-                          "size": [w, hgt],
-                          "note": "PrintWindow 失败（ok=%s got=%s），不抢前台、不改画面归属" % (ok, got)}
-        im = Image.frombuffer("RGBA", (w, hgt), buf, "raw", "BGRA", 0, 1).convert("RGB")
-        return im, {"ms": 0, "size": [w, hgt], "via": "printwindow", "rect": _wr}
-    except Exception as e:
-        return None, "窗口截图失败：%s" % e
+    """把窗口画到内存里再识别，而不是截屏幕 —— 走 PrintWindow，被遮挡的窗口也能拿到自己的画面。
+
+    2026-12-13（sense-screenshot-three-impls）：抓屏收成 抓屏.py 的唯一实现；这里保留原来的
+    返回形状：(im, meta) 或 (None, why字符串)。PrintWindow 接口级失败时仍回
+    state="unknown" / via="printwindow-failed" 的 dict（调用方按这个 key 判未知）。
+    不再 SetForegroundWindow 重试、也不退回整屏截图——读一眼不该改前台、也不该改画面归属。
+    """
+    r = 抓屏.抓(hwnd=hwnd, as_pil=True)
+    if r["ok"]:
+        return r["img"], {"ms": r["ms"], "size": r["size"], "via": "printwindow",
+                          "rect": (r["meta"] or {}).get("window_rect")}
+    if r["kind"] == "no_screen":
+        return None, r["why"]
+    return None, {"ok": False, "state": "unknown", "via": "printwindow-failed",
+                  "kind": r["kind"], "printwindow": False, "size": r["size"],
+                  "note": r["why"]}
 
 
 def _ocr_windows(im, min_score=0.0):
@@ -239,10 +185,11 @@ def _ocr_windows(im, min_score=0.0):
     # winsdk 的 IAsyncOperation 在这里不能直接给 asyncio.run（不是 coroutine），
     # 用「轮询 status + get_results」同步等，2ms 一查，失败如实抛。
     op = eng.recognize_async(sb)
-    t_end = time.time() + 8.0
+    _lim = float(VC.TIMEOUT_S["ocr_engine"])          # 2026-12-13：原来硬写 8.0，改成契约里那一处
+    t_end = time.time() + _lim
     while op.status == AsyncStatus.STARTED:
         if time.time() > t_end:
-            raise TimeoutError("Windows OCR 8 秒没回")
+            raise TimeoutError("Windows OCR %.0f 秒没回" % _lim)
         time.sleep(0.002)
     if op.status != AsyncStatus.COMPLETED:
         raise RuntimeError("Windows OCR 失败（status=%s）" % op.status)
@@ -269,13 +216,41 @@ def _ocr_windows(im, min_score=0.0):
     return items, None
 
 
-def ocr_box(box, min_score=0.45, hwnd=None, engine=None):
+def _fail_from(meta, via=VIA, ms=None):
+    """把库里的失败 meta（str 或 dict）折成契约回执 {ok:false, why, cls}，不删 meta 里原有键。
+    2026-12-13：以前 ocr_box 失败只回 None + str/dict，三条出口各写一份兼容；现在只有一个折法。"""
+    base = dict(meta) if isinstance(meta, dict) else {"why": str(meta or "识别失败")}
+    base["ok"] = False
+    if "why" not in base:
+        base["why"] = base.get("reason") or base.get("note") or "识别失败"
+    cls = None
+    if base.get("reason") == "ocr_unavailable" or base.get("via") == "printwindow-failed":
+        cls = "unreachable"          # 引擎没装/加载失败/拿不到窗口画面：都不是「没找到」
+    elif "区域太小" in str(base.get("why")):
+        cls = "bad_shape"
+    return VC.normalize(base, via=via, ms=ms, cls=cls)
+
+
+def ocr_box(box, min_score=0.45, hwnd=None, engine=None, image=None):
     """识别屏幕区域 box=(l,t,r,b)，返回 [{text, score, box:[l,t,w,b], center:[x,y]}]（屏幕物理像素）。
     给了 hwnd 就用窗口自身画面（被遮挡也准）；否则截屏幕。
+    给了 image（png 路径）就直接读这张图——box 当图内坐标用（2026-12-13 加：
+    三条出口要能拿同一张现成截图跑，不许为了对表去新截屏）。
     engine: auto（默认，Windows OCR 优先）/ windows / rapid。"""
-    box = [int(x) for x in box]
-    ox, oy = box[0], box[1]
-    if hwnd:
+    if image:
+        from PIL import Image
+        try:
+            im = Image.open(image).convert("RGB")
+        except Exception as e:
+            return None, {"ok": False, "why": "图读不到：%s" % e, "cls": "bad_shape",
+                          "via": "image", "image": str(image)}
+        box = [int(x) for x in (box or [0, 0, im.size[0], im.size[1]])]
+        ox, oy = 0, 0                 # 图内坐标即回执坐标，不叠加屏幕偏移
+        imeta = {"via": "image", "rect": box, "size": [im.size[0], im.size[1]]}
+    else:
+        box = [int(x) for x in box]
+        ox, oy = box[0], box[1]
+    if hwnd and not image:
         im, imeta = capture_window(hwnd)
         if im is None:
             return None, imeta
@@ -289,7 +264,7 @@ def ocr_box(box, min_score=0.45, hwnd=None, engine=None):
                 ox, oy = box[0], box[1]
             except Exception:
                 pass
-    else:
+    elif not image:
         w, h = box[2] - box[0], box[3] - box[1]
         if w < 8 or h < 8:
             return [], "区域太小"
@@ -407,7 +382,7 @@ def _sub_center(it, want):
 
 
 def find_text(box, want, exact=False, min_score=0.45, hwnd=None, engine=None,
-              keep_low=False, floor=0.0):
+              keep_low=False, floor=0.0, image=None):
     """在一块区域里找文字：返回 (命中项 list, meta)。exact=True 要整行相等，否则包含。
     比较前统一去空白，所以「新会话」能对上 OCR 的「新 会 话」。
     命中项的 center 已按目标词在行内的位置换算，可以直接当落点用。
@@ -417,7 +392,7 @@ def find_text(box, want, exact=False, min_score=0.45, hwnd=None, engine=None,
     默认 False 时行为与以前完全一致（低分在 ocr_box 阶段就滤掉），
     这样 verify --by ocr 等既有调用方的门槛不变。"""
     eff_min = float(floor) if keep_low else float(min_score)
-    items, meta = ocr_box(box, min_score=eff_min, hwnd=hwnd, engine=engine)
+    items, meta = ocr_box(box, min_score=eff_min, hwnd=hwnd, engine=engine, image=image)
     if items is None:
         return None, meta
     nwant, _ = _norm(str(want or "").strip())
@@ -453,21 +428,27 @@ def _win_box(title):
 
 
 def main():
+    t0 = time.time()
     ap = argparse.ArgumentParser()
     ap.add_argument("--window", default="")
     ap.add_argument("--hwnd", type=int, default=0)
     ap.add_argument("--rect", default="")
+    ap.add_argument("--image", default="")     # 2026-12-13：直接读现成 png（三出口对表用，不新截屏）
     ap.add_argument("--text", default="")
     ap.add_argument("--exact", action="store_true")
     ap.add_argument("--min-score", type=float, default=0.45)
     ap.add_argument("--engine", default="auto", choices=["auto", "windows", "rapid"])
     a = ap.parse_args()
-    if a.rect:
+    box = None
+    if a.image:
+        box = [int(x) for x in a.rect.split(",")] if a.rect else None
+    elif a.rect:
         box = [int(x) for x in a.rect.split(",")]
     elif a.window:
         box, err = _win_box(a.window)
         if not box:
-            print(json.dumps({"ok": False, "why": err}, ensure_ascii=False))
+            r = VC.fail("unreachable", err, ms=int((time.time() - t0) * 1000), via=VIA)
+            print(json.dumps(r, ensure_ascii=False))
             return 1
         if not a.hwnd:                     # 按窗口截（被遮挡/出屏也读得到），别退回整屏
             try:
@@ -477,23 +458,42 @@ def main():
             except Exception:
                 a.hwnd = 0
     else:
-        print(json.dumps({"ok": False, "why": "要 --window 或 --rect"}, ensure_ascii=False))
+        r = VC.fail("bad_shape", "要 --window / --rect / --image", via=VIA)
+        print(json.dumps(r, ensure_ascii=False))
         return 2
     eng = None if a.engine == "auto" else a.engine
+
+    def _ms():
+        return int((time.time() - t0) * 1000)
+
     if a.text:
-        hits, meta = find_text(box, a.text, exact=a.exact, min_score=a.min_score, engine=eng, hwnd=a.hwnd or None)
+        hits, meta = find_text(box, a.text, exact=a.exact, min_score=a.min_score, engine=eng,
+                               hwnd=(a.hwnd or None) if not a.image else None,
+                               image=(a.image or None))
         if hits is None:
-            print(json.dumps({"ok": False, "why": meta}, ensure_ascii=False))
+            r = _fail_from(meta, ms=_ms())
+            print(json.dumps(r, ensure_ascii=False))
             return 1
-        print(json.dumps({"ok": bool(hits), "n": len(hits), "hits": hits[:8], "meta": meta,
-                          "box": box}, ensure_ascii=False))
-        return 0 if hits else 9
-    items, meta = ocr_box(box, min_score=a.min_score, engine=eng, hwnd=a.hwnd or None)
+        if not hits:
+            # 2026-12-13：以前这里 ok:false 却没有 why；现在 not_found + 原字段都留着
+            r = VC.fail("not_found", "没找到 %r" % a.text, ms=_ms(), via=VIA)
+            r.update({"n": 0, "hits": [], "meta": meta, "box": box})
+            print(json.dumps(r, ensure_ascii=False))
+            return 9
+        r = VC.normalize({"ok": True, "n": len(hits), "hits": hits[:8], "meta": meta,
+                          "box": box}, via=VIA, ms=_ms())
+        print(json.dumps(r, ensure_ascii=False))
+        return 0
+    items, meta = ocr_box(box, min_score=a.min_score, engine=eng,
+                          hwnd=(a.hwnd or None) if not a.image else None,
+                          image=(a.image or None))
     if items is None:
-        print(json.dumps({"ok": False, "why": meta}, ensure_ascii=False))
+        r = _fail_from(meta, ms=_ms())
+        print(json.dumps(r, ensure_ascii=False))
         return 1
-    print(json.dumps({"ok": True, "box": box, "meta": meta, "items": items[:40]},
-                     ensure_ascii=False))
+    r = VC.normalize({"ok": True, "box": box, "meta": meta, "items": items[:40]},
+                     via=VIA, ms=_ms())
+    print(json.dumps(r, ensure_ascii=False))
     return 0
 
 

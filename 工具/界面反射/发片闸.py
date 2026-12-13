@@ -9,6 +9,11 @@
 退出码: 0=通过 1=不通过 2=环境错
 """
 import sys, os, json, subprocess, urllib.request, urllib.parse
+try:
+    from 回执解析 import 解析 as _解析回执, 记录 as _解析记录
+except ImportError:      # 被当包内模块导入时，脚本目录不在 sys.path
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from 回执解析 import 解析 as _解析回执, 记录 as _解析记录
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PY = sys.executable
@@ -19,15 +24,16 @@ def before():
                        encoding="utf-8", errors="replace", timeout=120)
     blob = (r.stdout or "") + (r.stderr or "")
     info = None
-    # bili_verify.py 输出的是多行缩进 JSON：取第一个 { 到最后一个 } 整段解析
-    s, e = blob.find("{"), blob.rfind("}")
-    if s >= 0 and e > s:
-        try:
-            info = json.loads(blob[s:e + 1])
-        except Exception:
-            info = None
+    # bili_verify.py 输出的是多行缩进 JSON。
+    # 2026-12-13（债 core-json-scrape-clones）：抓取收到 回执解析（唯一实现）。
+    # 改前是「第一个 { 到最后一个 }」整段 loads —— 尾随一行总结/告警就把整段弄坏，
+    # 于是回退成「投稿页没打开或 CDP 不通」环境错（rc=2），把「页面对着但解析坏了」误报成环境问题。
+    _r = _解析回执(blob, expect="auto")
+    if _r["ok"] and isinstance(_r["data"], dict):
+        info = _r["data"]
     if info is None:
-        return 2, {"ok": False, "err": "bili_verify.py 没给出 JSON（投稿页没打开或 CDP 不通）", "tail": blob[-200:]}
+        return 2, {"ok": False, "err": "bili_verify.py 没给出 JSON（投稿页没打开或 CDP 不通）",
+                   "kind": _r["kind"], "why": _r["why"], "tail": blob[-200:]}
     gate = info.get("gate") or []
     ok = bool(info.get("uploadDone")) and not gate
     return (0 if ok else 1), {"ok": ok, "verify": info, "gate": gate, "raw_tail": blob[-160:]}

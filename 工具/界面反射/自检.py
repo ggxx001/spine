@@ -9,6 +9,11 @@
    一晚上没人发现，就是因为没有这一步。
 """
 import json, os, subprocess, sys, time
+try:
+    from 回执解析 import 解析 as _解析回执
+except ImportError:      # 被当包内模块导入时，脚本目录不在 sys.path
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from 回执解析 import 解析 as _解析回执
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PY = sys.executable
@@ -23,26 +28,11 @@ def sh(args, timeout=60):
 def j(out):
     """2026-11-21：原来是「整段第一个 { 到最后一个 }」，遇到多行 JSON 会抓错
     （新加的 no_edge_switch 输出 6 行 JSON，一抓就解析失败）。
-    改成逐行找，取最后一个能解析的——这也是 脊髓统.py 的 _last_json 一直在用的做法。"""
-    t = (out or "").strip()
-    # ① 先试整段：脊髓.py --info 这类是 indent=1 的多行 pretty JSON
-    s0, e0 = t.find("{"), t.rfind("}")
-    if s0 >= 0 and e0 > s0:
-        try:
-            return json.loads(t[s0:e0 + 1])
-        except Exception:
-            pass
-    # ② 再逐行取最后一个能解析的：多行多条 JSON（每行一个对象）
-    best = None
-    for line in t.split("\n"):
-        s = line.strip()
-        if not s.startswith("{"):
-            continue
-        try:
-            best = json.loads(s)
-        except Exception:
-            pass
-    return best
+    2026-12-13（债 core-json-scrape-clones）：整段优先 + 逐行兜底这两层收进 回执解析
+    （唯一实现）：它按「行首无缩进的文档根优先、其次最后一个完整值」选，多行 pretty JSON
+    与「多条一行一个对象」两种都成立，不用再在这里分两段写。"""
+    r = _解析回执(out or "", expect="auto")
+    return r["data"] if r["ok"] else None
 
 def mk_img():
     """造一张自检样图（不依赖外部文件）。"""

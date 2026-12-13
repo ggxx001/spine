@@ -8,18 +8,15 @@ try: ctypes.windll.shcore.SetProcessDpiAwareness(2)
 except Exception: u.SetProcessDPIAware()
 
 def all_windows():
-    out = []
-    EP = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
-    def cb(h, l):
-        n = u.GetWindowTextLengthW(h)
-        if n:
-            b = ctypes.create_unicode_buffer(n+1); u.GetWindowTextW(h, b, n+1)
-            r = wt.RECT(); u.GetWindowRect(h, ctypes.byref(r))
-            out.append({'hwnd': h, 'title': b.value, 'visible': bool(u.IsWindowVisible(h)),
-                        'rect': [r.left, r.top, r.right-r.left, r.bottom-r.top]})
-        return True
-    u.EnumWindows(EP(cb), 0)
-    return out
+    """所有有标题的顶层窗口（**不要求可见**）[{"hwnd","title","visible","rect":[l,t,w,h]}]。
+
+    2026-12-13 core-window-enum-clones：枚举收口到 `窗口表.列举`；"不要求可见"
+    是本脚本的老口径（要对比可见/不可见），所以这里只用 title 过滤，visible 仅作字段。
+    """
+    import 窗口表
+    return [{"hwnd": int(w["hwnd"]), "title": w["title"], "visible": bool(w["visible"]),
+             "rect": list(w["rect"])}
+            for w in 窗口表.安全列举(过滤={"title": True}, 排序="z")]
 
 def find_like_script(title_key):
     """复刻 _ui.ps1 Find-Window：标题完全匹配 + IsWindowVisible + 面积最大"""

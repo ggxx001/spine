@@ -1,15 +1,18 @@
 # -*- coding: utf-8 -*-
 """能力表.py —— 脊髓动词能力清单（给机器读的「系统调用表」）。
 
-唯一真值
-    本文件是「每个动词干什么、要哪些参数、多危险、回执有什么」的唯一来源。
+唯一真值（分工，2026-12-13 fix-verb-drift 定）
+    「有哪些动词」**不在本文件**：唯一口径是 `动词属性.all_verbs()`，它 ast 读
+    `脊髓统.py` 模块级 `_VERB_TABLE` 里 dispatch=True 的行（顺序 = 分派表源码顺序）。
+    本文件只负责「每个动词干什么、要哪些参数、多危险、回执有什么」——即**描述**。
+    所以：分派表新加一个动词，本表没写描述时**不许静默少一个**，`脊髓统.py verbs`
+    会把该动词列出来并标「无描述」（`described: false`），同时进 doc.undescribed。
+    谁在别处再手抄一份动词名单，`problems()` / `verb` 校验会当场报出来。
     `脊髓统.py` 的 `os capabilities` 只 import 本模块渲染，**不许在别处再抄一份**。
-    动词集合必须与 脊髓统._VERBS_QUICK / 指标.VERBS / 契约测试.VERB_ARGS /
-    交接\\脊髓-回执schema-v1.json 的 verbs 逐字同序——由 _测试_能力表_20261208.py 锁死。
 
 不做什么
     不 import 脊髓统.py（循环依赖，且会拉起 uiautomation/comtypes，冷启 ≈1s）；
-    不 import 任何动作层；本模块零第三方依赖。
+    只 import 动词属性.py（叶子、纯 stdlib）来取清单/属性，不碰动作层；零第三方依赖。
     装载与序列化都不发键鼠事件、不开窗口、不读写运行状态——纯数据。
 
 字段（每条 9 个键）
@@ -60,7 +63,8 @@ danger 四级定义（判定依据，改级必须改这段注释）
             `训练\\ui-detect\\回执折叠\\<时间>-<动词>-receipt.json`，只返回摘要 + evidence_path；
         (3) 失败快照：任一动词返回 ok=false 时，fail_snap() 把当前屏存成
             `训练\\ui-detect\\fails\\<时间>-<动词>.png`（拒绝路径也走这条）。
-        这三条 44 个动词一律发生；若参与定级，整张表只剩同一个等级，`--danger read` 就失去区分力。
+        这三条对每个动词一律发生（动词总数见 `动词属性.all_verbs()`，别在这里钉数字）；
+        若参与定级，整张表只剩同一个等级，`--danger read` 就失去区分力。
         它们在只读证明里被当作「已知会写的观测项」单列，按「写入来源是否属于本次调用」判定，
         不混进动词定级（review-3 m8 的 A 层折叠 FAIL 就是这个出口造成的，解法是加 `--full`）。
 
@@ -73,7 +77,7 @@ danger 四级定义（判定依据，改级必须改这段注释）
 
     其余口径不变：只读动词自身不写任何文件；写别的文件按 state 记（find 回填元素库、icons 存截图、
     observe 存帧、sheet 存小表图）。动作层拒绝/加载失败写的 `反射日志.txt`、`脊髓统-异常.log`
-    是 fail-closed 的异常通道（44 个动词共用、只在拒绝或异常时发生），同样不参与定级。
+    是 fail-closed 的异常通道（全部分派动词共用、只在拒绝或异常时发生），同样不参与定级。
     追加型审计日志（ledger 的 动作账本.jsonl）按 state 记：它不销毁既有内容、只增一行；
     只有销毁/覆盖既有内容（删文件、覆盖保存、整段改写）才升 irreversible。
 """
@@ -655,12 +659,39 @@ for _row in _ROWS:
     _fill_signature(_row)
 
 
-VERBS = tuple(r["verb"] for r in _ROWS)
+_ROWS_VERBS = tuple(r["verb"] for r in _ROWS)
+
+# ── 清单：唯一来源是 动词属性.all_verbs()（ast 读 脊髓统._VERB_TABLE 的 dispatch=True 行）──
+# 本文件只描述；「有哪些动词、按什么顺序」一律不在这里拍板。
+# 例外只有一个：副本目录（`插件\dsh-spine\python`、`开源\spine\spine\_engine`）带的是本文件的
+# 旧快照、没带 动词来源.py，import 会失败。那里退回本表顺序，`_VERBS_SRC` 写明原因、
+# `problems()` 也会报——不许「悄悄退化成两份口径」。
+try:
+    import 动词属性 as _VA
+    VERBS = tuple(_VA.all_verbs())
+    _VERBS_SRC = "动词属性.all_verbs()"
+except Exception as _e:                # 只在缺 动词属性/动词来源.py 的副本里发生
+    VERBS = _ROWS_VERBS
+    _VERBS_SRC = "回退 _ROWS 顺序（读不到 动词属性/动词来源：%r）" % (_e,)
+
+_ORDER = {v: i for i, v in enumerate(VERBS)}
+
+
+def _ordered(items):
+    """按 VERBS 排；清单里没有的行（描述写多了）排末尾，同级按名字稳定。"""
+    return sorted(items, key=lambda r: (_ORDER.get(r["verb"], len(_ORDER)), r["verb"]))
 
 
 def rows():
-    """返回全部记录（深拷贝一层的字典列表，调用方改不到内部常量）。"""
-    return [{k: (list(v) if isinstance(v, list) else v) for k, v in r.items()} for r in _ROWS]
+    """返回全部记录（深拷贝一层的字典列表，调用方改不到内部常量）。
+
+    顺序 = VERBS = 分派表源码顺序（2026-12-13 fix-verb-drift 定：不再按 `_ROWS` 书写顺序）。
+    """
+    return [_copy_row(r) for r in _ordered(_ROWS)]
+
+
+def _copy_row(r):
+    return {k: (list(v) if isinstance(v, list) else v) for k, v in r.items()}
 
 
 def rows_all():
@@ -730,6 +761,14 @@ def problems():
             bad.append("%s 的 preconditions 空" % v)
         if not isinstance(r.get("receipt_fields"), list) or not r.get("receipt_fields"):
             bad.append("%s 的 receipt_fields 空" % v)
+    # 清单与描述必须是同一批动词（2026-12-13 fix-verb-drift）：分派表加了动词而这里没写描述 →
+    # 报「无描述」；这里写多了而分派表没有 → 报「白写」。顺序差异不报（顺序本来就由上游定）。
+    _only_cli = [v for v in VERBS if v not in seen]
+    _only_tbl = [v for v in _ROWS_VERBS if v not in set(VERBS)]
+    if _only_cli:
+        bad.append("分派表有、能力表无描述（%d 个）：%s" % (len(_only_cli), ",".join(_only_cli)))
+    if _only_tbl:
+        bad.append("能力表有、分派表没有（%d 个）：%s" % (len(_only_tbl), ",".join(_only_tbl)))
     return bad
 
 

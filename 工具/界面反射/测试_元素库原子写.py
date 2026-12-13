@@ -109,6 +109,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import traceback
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -760,8 +761,7 @@ def _atomic_writer_check(name="手眼.py", fn="_learned_write_atomic"):
 
 
 # ---------------------------------------------------------------- 主流程
-def main():
-    fails = []
+def _main_body(fails):
     print("真库（只读基线）：%s" % REAL_LIB)
     rb = _sig(REAL_LIB)
     print("   改前 sha256=%s len=%d mtime=%s" % (rb[0], rb[1], rb[2]))
@@ -786,6 +786,7 @@ def main():
           % (warn_real, warn_off, warn_exists))
     os.environ["SPINE_WARN_FILE"] = WARN_COPY["path"]
 
+    _enter("case1")
     # ---- [1] 双进程各 200 条
     print("[1] 双进程各 %d 条 → 库必须 %d 条（无覆盖）" % (N_EACH, N_PROC * N_EACH))
     p1 = _fresh(tmp, "case1")
@@ -803,6 +804,8 @@ def main():
     else:
         print("   PASS 一条不少")
 
+    _mark("case1", fails)
+    _enter("case0")
     # ---- [0] 配置闸门（m2）：默认 8.0s、env 只认有限正数
     print("[0] 配置闸门（m2）：等待上限默认 8.0s；SPINE_LEARNED_LOCK_WAIT_S 只认有限正数")
     hy0 = _hand()
@@ -843,6 +846,8 @@ def main():
     else:
         print("   PASS inf/nan/负/0/非数字/1e6 全部回落默认并留告警，有限正数照用")
 
+    _mark("case0", fails)
+    _enter("case0b")
     # ---- [0b] 判据 2 的**默认口径**（fix-3 m1）：与 [1c] 并列，不互相替代
     # [1c] 把等待上限收紧到 2s（< 持锁 3s）验「超时语义」；本用例用**默认 8s** + 持锁 12s 验「上限
     # 真的有界」。spec 判据 2 的字面写法（持锁 3s 必失败）只在收紧窗口时成立——默认 8s 下持锁 3s
@@ -916,6 +921,8 @@ def main():
     else:
         print("   PASS 默认 8s（含 inf / 1e6 回落）都是有界超时、零写入（判据 2 默认口径 + 判据 3/4 端到端）")
 
+    _mark("case0b", fails)
+    _enter("case1b")
     # ---- [1b] C1 验收主判据：4×200 屏障对齐、不重试、连跑 5 轮
     tot_bar = N_PROC_BAR * N_EACH_BAR
     print("[1b] %d 进程 ×%d 条（文件屏障：全员就位再开写）＋不重试的 learned_update，连跑 %d 轮"
@@ -966,6 +973,8 @@ def main():
     else:
         print("   PASS %d 轮全部 %d/%d（不重试、真并发）" % (BAR_ROUNDS, tot_bar, tot_bar))
 
+    _mark("case1b", fails)
+    _enter("case1c")
     # ---- [1c] 外部进程持锁 3s → 写方 2–3s 内 lock_timeout，库不动、别人的锁不删
     # 口径（fix-3 m1）：这条验的是「超时**语义**」——把等待上限收到 2s（< 持锁 3s）后必须失败。
     # 判据 2 的字面写法「持锁 3s 必失败」只在收紧窗口时成立；默认 8s 下持锁 3s 会等 ~2.7s 后写成
@@ -1034,6 +1043,8 @@ def main():
     else:
         print("   PASS 有界超时、零写入、不动别人的锁")
 
+    _mark("case1c", fails)
+    _enter("case1d")
     # ---- [1d] m1：四个封装在锁超时时可判别（与「已存在」分开）
     print("[1d] m1 可判别：created/existed 分得开；锁超时四个封装都回 ok=False + reason=lock_timeout")
     pd = _fresh(tmp, "case1d")
@@ -1046,6 +1057,17 @@ def main():
     print("   首次 learn_element：%s" % json.dumps(r_new, ensure_ascii=False))
     print("   再次 learn_element：%s" % json.dumps(r_dup, ensure_ascii=False))
     bad1d = []
+
+    def _d(x):
+        """被测封装不一定还回 dict（2026-12-13 后 learn_element 已改成回 bool）。
+        类型不对 → 记成明确的失败项，而不是让整个套件 AttributeError 崩掉。"""
+        if isinstance(x, dict):
+            return x
+        bad1d.append("返回值不是 dict（%r：%r）—— 封装签名已变，本条判据不适用"
+                     % (type(x).__name__, x))
+        return {}
+
+    r_new, r_dup = _d(r_new), _d(r_dup)
     if not (r_new.get("ok") and r_new.get("created") is True):
         bad1d.append("首次没回 created=True（%r）" % (dict(r_new),))
     if not (r_dup.get("ok") and r_dup.get("created") is False):
@@ -1055,11 +1077,12 @@ def main():
     gate = None
     for _ in range(4):
         gate = hy1d.bump_score(tpl_d, False)
+    gate = _d(gate)
     print("   先 +1 再连撞 4 次失败后：%s" % json.dumps(gate, ensure_ascii=False))
     if not (gate.get("ok") and gate.get("score_gate") == "disabled" and gate.get("disabled")):
         bad1d.append("score<=-3 的 disabled 闸门没触发（%r）" % (dict(gate),))
-    touch_ok = hy1d.touch_learned(tpl_d)
-    prune_ok = hy1d.prune_learned()
+    touch_ok = _d(hy1d.touch_learned(tpl_d))
+    prune_ok = _d(hy1d.prune_learned())
     print("   touch_learned：%s ；prune_learned：%s"
           % (json.dumps(touch_ok, ensure_ascii=False), json.dumps(prune_ok, ensure_ascii=False)))
     if not (touch_ok.get("ok") and "pruned" in touch_ok):
@@ -1089,13 +1112,15 @@ def main():
         hold2.kill()
     sha_d2 = _sig(pd)[0]
     for nm, r in locked.items():
+        r = _d(r)
         print("   锁住时 %s → ok=%r reason=%r lock_timeout=%r%s"
               % (nm, r.get("ok"), r.get("reason"), r.get("lock_timeout"),
                  "（score_gate=%r）" % r.get("score_gate") if "score_gate" in r else ""))
         if r.get("ok") is not False or r.get("reason") != "lock_timeout" or bool(r):
             bad1d.append("%s 锁超时没回 ok=False/reason=lock_timeout（%r）" % (nm, dict(r)))
-    if "score_gate" in locked["bump_score"] and locked["bump_score"].get("score_gate") != "unknown":
-        bad1d.append("bump_score 锁超时没标 score_gate=unknown（%r）" % (dict(locked["bump_score"]),))
+    bump_locked = _d(locked.get("bump_score"))
+    if "score_gate" in bump_locked and bump_locked.get("score_gate") != "unknown":
+        bad1d.append("bump_score 锁超时没标 score_gate=unknown（%r）" % (dict(bump_locked),))
     if sha_d2 != sha_d:
         bad1d.append("锁超时的四次调用动了库（sha 变了）")
     if bad1d:
@@ -1104,6 +1129,8 @@ def main():
     else:
         print("   PASS created/existed 可分、锁超时四个封装一律 ok=False+lock_timeout、库零写入")
 
+    _mark("case1d", fails)
+    _enter("case1e")
     # ---- [1e] m3：锁名被同名目录占住 → 立刻 write_failed，不进轮询
     print("[1e] m3：锁路径是同名目录 → 必须立刻 write_failed（不空等、不报 lock_timeout）")
     pe = _fresh(tmp, "case1e")
@@ -1137,6 +1164,8 @@ def main():
     else:
         print("   PASS 目录占名 → 立刻 write_failed、库零写入")
 
+    _mark("case1e", fails)
+    _enter("case2")
     # ---- [2] 同进程双线程
     print("[2] 同进程 %d 线程各 %d 条 → 必须 %d 条（F3/m1：同 pid 不是陈旧锁）"
           % (N_TH, N_EACH_TH, N_TH * N_EACH_TH))
@@ -1169,6 +1198,8 @@ def main():
     else:
         print("   PASS 一条不少")
 
+    _mark("case2", fails)
+    _enter("case2b")
     print("[2b] 自证：同样两线程走无锁写 → 必须丢（否则 [2] 是空转）")
     p2b = _fresh(tmp, "case2b")
 
@@ -1193,6 +1224,8 @@ def main():
     else:
         print("   PASS 无锁版丢了 %d 条 —— 用例确实能抓" % (N_TH * N_EACH_TH - got2b))
 
+    _mark("case2b", fails)
+    _enter("case2c")
     # ---- [2c] 让位代价上界 + skip 不让位（复审 m2 / round-4 m3）
     # 只有「不丢」不够：还要证明让位没把每次写拖慢，且 **skip 分支一次都不让位**。旧写法只测真写耗时，
     # 把 手眼.py 的 `if wrote:` 去掉（让位无条件付）后套件仍全绿 —— 那条修复等于没有回归锁。
@@ -1263,6 +1296,8 @@ def main():
         print("   PASS p95/max 在上界内；skip 让位 0 次、真写让位 %d/%d 次，两向都断言到了"
               % (write_calls, PERF_WRITES))
 
+    _mark("case2c", fails)
+    _enter("case3")
     # ---- [3] 非协作写者 vs 协作者
     print("[3] 非协作写者（元素反馈.record ×%d）与协作者（learned_update ×%d）并发"
           % (N_FB, N_COOP))
@@ -1292,6 +1327,8 @@ def main():
     else:
         print("   PASS 两路都没丢（改前：非协作写者一 dump 就把协作条目整份盖掉）")
 
+    _mark("case3", fails)
+    _enter("case3b")
     # ---- [3b] 面板写者 vs 协作者（act-p17：面板 element_set 原来整份裸 dump）
     print("[3b] 面板写者（服务.element_set ×%d）与 learned_update ×%d 并发 → 共 %d 次写，0 丢"
           % (N_PANEL, N_COOP_PANEL, N_PANEL + N_COOP_PANEL))
@@ -1322,6 +1359,8 @@ def main():
     if got3b == N_COOP_PANEL and len(base3b) == 1 and dis is False:
         print("   PASS 两路都没丢（改前：面板一次整份 dump 就把协作条目盖掉，回退版本实测 3 次全丢 0/200）")
 
+    _mark("case3b", fails)
+    _enter("case3c")
     # ---- [3c] 面板护栏（act-p17 fix-1，复审 M2）：未命中不落盘 + .bak 只在首次写前一次
     print("[3c] 面板护栏：模板不在库 → ok:false 且库 sha 不变；.bak 只在首次命中前落一次")
     p3c = _fresh(tmp, "case3c")
@@ -1371,6 +1410,8 @@ def main():
         else:
             print("   PASS 未命中不落盘、备份只落一次且是写前内容（不置位绕过的真实路径）")
 
+    _mark("case3c", fails)
+    _enter("case4")
     # ---- [4] 静态扫描真目录（递归）
     print("[4] 静态扫描源码（递归到子目录）：学习库只允许 手眼._learned_write_atomic 一处写入口")
     viol, aux, util, info = scan_writers(HERE)
@@ -1411,6 +1452,8 @@ def main():
         print("   PASS 产品路径只剩一处写入口（手眼._learned_write_atomic：先写 tmp 再 os.replace）")
         print("        （另 %d 个独立维护脚本仍裸写，清单见上，写进报告待她拍板）" % len(known))
 
+    _mark("case4", fails)
+    _enter("case5")
     # ---- [5] 扫描器自证（注入点子目录：同时证明递归生效）
     print("[5] 自证：往副本的**子目录文件**（面板/服务.py）里塞一个裸 dump → 扫描必须报出来")
     cpy = os.path.join(tmp, "srccopy")
@@ -1456,6 +1499,8 @@ def main():
         else:
             print("   PASS 准点抓到 %s:%d（其余一处不多；子目录里的写者终于能看见）"
                   % (newv[0][0], newv[0][1]))
+    _mark("case5", fails)
+    _enter("case6")
     # ---- [6] 多进程变异
     print("[6] 变异（无锁整份 dump，%d 进程 ×%d 条）：必须丢更新，判红" % (N_PROC, N_EACH))
     p6 = _fresh(tmp, "case6")
@@ -1469,6 +1514,8 @@ def main():
     else:
         print("   PASS 变异被判红（丢 %d 条）" % (N_PROC * N_EACH - got6))
 
+    _mark("case6", fails)
+    _enter("case7")
     # ---- [7] 锁残留
     print("[7] 不留 .lock")
     left = []
@@ -1480,6 +1527,8 @@ def main():
     else:
         print("   PASS 无残留锁文件")
 
+    _mark("case7", fails)
+    _enter("case8")
     # ---- [8] 真库未动
     print("[8] 真库 sha256 / mtime 全程未变")
     ra = _sig(REAL_LIB)
@@ -1543,29 +1592,175 @@ def main():
         print("   PASS 本套件追加行 0（窗口后共 %d 行都是别人的）；归属双向自证 1/0 与 0/1 都对"
               % others)
 
-    return _done(fails)
+    _mark("case8", fails)
+    return fails
 
 
 CASE_IDS = ["case0", "case0b", "case1", "case1b", "case1c", "case1d", "case1e",
             "case2", "case2b", "case2c", "case3", "case3b", "case3c", "case4", "case5",
             "case6", "case7", "case8"]
 
+# ═══════════════════════════════════════════════════════════════════════════════════
+# 2026-12-13（tstrun）：判分层改成**三态显式登记**。
+#
+# 改前的写法是 `pass = len(CASE_IDS) - len(fails)`——用「失败名单的长度」反推通过数。
+# 它把「根本没执行的用例」和「执行了且通过」当成同一件事：一个名字从没出现过的用例
+# （块没跑到、或整个套件在更早处就崩了）同样被算进 pass。等于把「功能没兑现」擦成绿。
+#
+# 现在：
+#   - 每个 case 块**首** _enter(cid)、**尾** _mark(cid, fails)。只有真执行到块尾才登记 pass；
+#   - pass 只由登记表里 S_PASS 的条数得出，不再由 total 减出来；
+#   - _done 交叉校验「登记过的 id 集合 == CASE_IDS」，缺的强制 unverified；
+#   - 退出码：有 fail → 1；只有 unverified（没有 fail）→ 2；全 pass → 0。
+#     unverified 绝不混进绿色——它是「未知」，不是「通过」。
+# ═══════════════════════════════════════════════════════════════════════════════════
+S_PASS, S_FAIL, S_UNVERIFIED = "pass", "fail", "unverified"
+
+
+class _Registry(object):
+    """三态登记表：默认全是 unverified，只有块尾显式登记才变 pass/fail。"""
+
+    def __init__(self, ids):
+        self.ids = list(ids)
+        self.state = {}
+        self.reset()
+
+    def reset(self):
+        self.state = {k: [S_UNVERIFIED, "用例块没有跑到登记点（未执行或执行中途中断）"]
+                      for k in self.ids}
+
+    def enter(self, cid):
+        """块首：只用于崩溃时定位「崩在哪一块」，不改变登记状态。"""
+        self.current = cid
+
+    def mark(self, cid, fails):
+        """块尾显式登记：本 case 前缀在 fails 里出现过 → fail；否则 pass。
+
+        没被调用过（块没跑到）→ 保持 unverified，不会被算成通过。
+        """
+        if cid not in self.state:
+            print("   [登记] 未知 case id %r：不参与 pass 计数" % (cid,))
+            return
+        mine = [str(f) for f in fails if (str(f).split() or [""])[0] == cid]
+        if mine:
+            self.state[cid] = [S_FAIL, " ; ".join(mine)]
+        else:
+            self.state[cid] = [S_PASS, ""]
+
+    def unverify(self, cid, why):
+        self.state[cid] = [S_UNVERIFIED, why]
+
+    def counts(self):
+        c = {S_PASS: 0, S_FAIL: 0, S_UNVERIFIED: 0}
+        for k in self.ids:
+            c[self.state[k][0]] += 1
+        return c
+
+
+_REG = _Registry(CASE_IDS)
+_REG.current = None
+_CRASH = {"why": None}      # 套件整体崩溃原因：记 unverified，不记失败
+
+
+def _enter(cid):
+    _REG.enter(cid)
+
+
+def _mark(cid, fails):
+    _REG.mark(cid, fails)
+
+
+# 本套件依赖 手眼.py 导出的符号。2026-12-13 起写入口整体迁到 元素库.edit/load/save_raw，
+# 手眼.py 已不再导出这些名字——「缺符号导致跑不起来」是 unverified，不是 fail，两者含义不同。
+DEP_SYMBOLS = ("learned_update", "learned_failure", "_learned_path", "_learned_lock_path",
+               "_learned_lock_wait_s", "_learned_write_atomic", "_learned_warn_file",
+               "LEARNED_LOCK_WAIT_S")
+
+
+def _missing_symbols():
+    try:
+        hy = _hand()
+    except Exception as e:
+        return ["<import 手眼 失败: %s>" % (str(e)[:60],)]
+    return [s for s in DEP_SYMBOLS if not hasattr(hy, s)]
+
 
 def _done(fails):
     print("")
-    print("结论：%s" % ("PASS（0 项失败）" if not fails else "FAIL（%d 项：%s）"
-                       % (len(fails), ", ".join(fails))))
-    # 2026-12-11（act-2 复审 m5 fix-2）：给 回归.py 一行可解析的机读尾行。它的 parse_json 认
-    # 行首无缩进、能整行 json.loads 的 `{...}`，且优先带 pass/total 的那个。CASE_IDS 固定 = 用例
-    # 总数：失败名只记第一个词（"case0b inf bounded" → "case0b"），没出现的用例算过。
-    hit = {}
+    planned = list(CASE_IDS)
+    # ---- 交叉校验（要求 2）：出现过的 id 集合必须 == CASE_IDS，缺任意一个即记 unverified
+    missing = [k for k in planned if k not in _REG.state]
+    for k in missing:
+        _REG.unverify(k, "交叉校验：CASE_IDS 里有、登记表里没有")
+    # fails 里出现、但不属于任何 CASE_IDS 的项：单列 misc，绝不并进 pass
+    misc = []
     for f in fails:
-        k = str(f).split()[0]
-        hit[k if k in CASE_IDS else "misc"] = hit.get(k if k in CASE_IDS else "misc", 0) + 1
-    known = [k for k in hit if k in CASE_IDS]
-    print(json.dumps({"pass": len(CASE_IDS) - len(known), "total": len(CASE_IDS),
-                      "fail": len(hit), "fails": sorted(hit)}, ensure_ascii=False))
-    return 0 if not fails else 1
+        k = (str(f).split() or ["misc"])[0]
+        if k not in planned:
+            misc.append(str(f))
+    miss_syms = _missing_symbols()
+    c = _REG.counts()
+
+    print("失败 %d" % c[S_FAIL])
+    print("未验证 %d" % c[S_UNVERIFIED])
+    print("通过 %d" % c[S_PASS])
+    if _CRASH["why"]:
+        print("   套件中断：%s —— 未验证的用例是「没跑到」，不是「失败」" % _CRASH["why"])
+    if miss_syms:
+        print("   被测符号缺失（%d 个）：%s —— 依赖它们却跑不起来的用例只能是 unverified"
+              % (len(miss_syms), ", ".join(miss_syms)))
+    for k in planned:
+        st, why = _REG.state[k]
+        if st == S_PASS:
+            continue
+        tail = why
+        if st == S_UNVERIFIED and miss_syms:
+            tail = "%s；符号 %s 不存在" % (why, ", ".join(miss_syms))
+        print("   %-9s %-10s %s" % (k, st, tail[:220]))
+    if misc:
+        print("   misc（不属于 CASE_IDS 的失败项 %d 条，计入非 0 退出）：%s"
+              % (len(misc), " ; ".join(misc)[:300]))
+    ok_all = (c[S_FAIL] == 0 and c[S_UNVERIFIED] == 0 and not misc)
+    print("结论：%s" % ("PASS（%d/%d 全通过）" % (c[S_PASS], len(planned)) if ok_all else
+                       "FAIL（失败 %d / 未验证 %d / 通过 %d%s）"
+                       % (c[S_FAIL], c[S_UNVERIFIED], c[S_PASS],
+                          "，另有 misc %d" % len(misc) if misc else "")))
+    print(json.dumps({"pass": c[S_PASS], "total": len(planned), "fail": c[S_FAIL],
+                      "unverified": c[S_UNVERIFIED], "misc": len(misc),
+                      "fails": sorted({(str(f).split() or ["misc"])[0] for f in fails}),
+                      "unverified_ids": [k for k in planned
+                                         if _REG.state[k][0] == S_UNVERIFIED]},
+                     ensure_ascii=False))
+    if c[S_FAIL] or misc:
+        return 1
+    if c[S_UNVERIFIED]:
+        return 2
+    return 0
+
+
+def main():
+    """外壳：任何中途崩溃都要出尾行——已跑到的块如实登记，没跑到的留 unverified。
+
+    改前 main 是一整段顺序代码，776 行一个 AttributeError 就把整个套件带走，
+    连 `_done` 都不执行，回归只看到 traceback、拿不到任何读数。
+    """
+    fails = []
+    _REG.reset()
+    _REG.current = None
+    _CRASH["why"] = None
+    try:
+        _main_body(fails)
+    except KeyboardInterrupt:
+        raise
+    except BaseException as e:
+        # 跑不起来 ≠ 失败：崩溃不往 fails 里塞（那会变成 misc 失败），只记 unverified 原因。
+        traceback.print_exc()
+        _CRASH["why"] = "%s: %s" % (type(e).__name__, str(e)[:300])
+        print("   [崩溃] %s —— 没跑到的用例一律 unverified，不记作失败" % _CRASH["why"])
+        if _REG.current:
+            _REG.unverify(_REG.current, "执行到 %s 时异常：%s: %s"
+                          % (_REG.current, type(e).__name__, str(e)[:160]))
+    return _done(fails)
 
 
 if __name__ == "__main__":

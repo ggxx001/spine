@@ -14,6 +14,16 @@
             depth, ms, chain, usable, note}
     locate(window=None, name=None, hwnd=None, exact=True, max_depth=6, budget_ms=1500)
         先按名字在窗口 UIA 树里找，找到再 rect_of；找不到给「扫了多少节点」的证据。
+
+三态（2026-12-13，P1 locate-rectcalc-second-l2）：
+    locate 的顶层现在有 state / incomplete_reason / truncated / blocked / nodes_scanned /
+    named / complete。state 只答「这次查询本身可不可信」，与 found 正交：
+      ok          查询结论可用：found=True（拿到了元素）或 found=False（整棵树扫完，确实没有）；
+      incomplete  没查到底（扫到预算/上限，或某支子树 GetChildren 不返回）→ 不能当「没有」；
+      unknown     连窗口/树根都没拿到（没开查），不是「没有」。
+    found=True 时 state 恒为 ok（答案已拿到），若扫描中途被截断，complete=False +
+    incomplete_reason=truncated|budget|blocked 说明「这不是全集里的唯一答案」。
+    incomplete_reason ∈ {"truncated","blocked","budget",""}；空串表示没有具体原因。
     probe(window=None, hwnd=None)
         只报窗口的 UIA 树规模（证明 Chromium 这类窗口到底有没有把渲染层交出来）。
 
@@ -240,28 +250,45 @@ def _resolve_root(node):
 
 # ---------------------------------------------------------------- 按名字找
 
-def _dfs(root, name, exact=True, budget_ms=1500, cap=4000):
+def _dfs(root, name, exact=True, budget_ms=1500, cap=4000, match=None):
     """深度优先按名字找控件；返回 (hit, 统计)。不依赖 Control(Name=...)，避免 miss 时等 10s。
-    每个节点的 GetChildren 都带硬超时；卡住一次就停（那支子树的 provider 不可用）。"""
+    每个节点的 GetChildren 都带硬超时；卡住一次就停（那支子树的 provider 不可用）。
+
+    2026-12-13（P1 locate-rectcalc-second-l2）：本函数现在是全工程唯一一份「UIA 树按名字 DFS」。
+    目标.py 的 name_dfs 只做形状适配，通过 match= 传入它自己的判据（match_name，剥 Win32 助记键），
+    所以两处对同一棵树、同一批节点给出同一个结论。统计多了 limit ∈ {"budget","cap",None}：
+    「没扫完」到底是预算到点还是节点上限，调用方/Q 报告要能分开说。"""
     t0 = time.perf_counter()
     want = (name or "").strip()
     want_l = want.lower()
     stack = [root]
     seen = named = 0
     blocked = None
+    limit = None
+
+    def stat(hit_truncated):
+        return {"nodes": seen, "named": named, "truncated": bool(hit_truncated),
+                "blocked": blocked, "limit": limit, "budget_ms": budget_ms, "cap": cap,
+                "ms": int((time.perf_counter() - t0) * 1000)}
+
     while stack:
-        if (time.perf_counter() - t0) * 1000 > budget_ms or seen >= cap:
-            return None, {"nodes": seen, "named": named, "truncated": True,
-                          "blocked": blocked, "ms": int((time.perf_counter() - t0) * 1000)}
+        if (time.perf_counter() - t0) * 1000 > budget_ms:
+            limit = "budget"
+            return None, stat(True)
+        if seen >= cap:
+            limit = "cap"
+            return None, stat(True)
         c = stack.pop()
         seen += 1
         nm = _name(c)
         if nm:
             named += 1
-            ok = (nm == want) if exact else (want_l in nm.lower())
+            if match is not None:
+                ok = bool(match(nm, want))
+            else:
+                ok = (nm == want) if exact else (want_l in nm.lower())
             if ok:
-                return c, {"nodes": seen, "named": named, "truncated": False,
-                           "blocked": blocked, "ms": int((time.perf_counter() - t0) * 1000)}
+                return c, stat(False)
         kids, why = _kids(c)
         if why and why.get("blocked_ms"):
             blocked = {"node": nm, "type": _type(c), "cls": _cls(c),
@@ -269,8 +296,7 @@ def _dfs(root, name, exact=True, budget_ms=1500, cap=4000):
             break
         for k in reversed(kids):
             stack.append(k)
-    return None, {"nodes": seen, "named": named, "truncated": bool(stack),
-                  "blocked": blocked, "ms": int((time.perf_counter() - t0) * 1000)}
+    return None, stat(bool(stack))
 
 
 _W32 = [None]
@@ -294,26 +320,17 @@ def _w32():
 
 
 def window_list(visible_only=True):
-    """[(hwnd, title, class)]，Win32 视角。"""
-    from ctypes import wintypes
-    u = _w32()
-    out = []
+    """[(hwnd, title, class)]，Win32 视角。
 
-    @ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
-    def cb(h, _l):
-        if visible_only and not u.IsWindowVisible(h):
-            return True
-        n = u.GetWindowTextLengthW(h)
-        b = ctypes.create_unicode_buffer(n + 1)
-        u.GetWindowTextW(h, b, n + 1)
-        cl = ctypes.create_unicode_buffer(256)
-        u.GetClassNameW(h, cl, 256)
-        if b.value:
-            out.append((int(h), b.value, cl.value))
-        return True
-
-    u.EnumWindows(cb, 0)
-    return out
+    2026-12-13 core-window-enum-clones：枚举收口到 `窗口表.列举`；visible_only
+    是唯一开关，标题非空仍是老口径（class 由窗口表一并给出）。
+    """
+    import 窗口表
+    flt = [{"title": True}]
+    if visible_only:
+        flt.insert(0, {"visible": True})
+    return [(int(w["hwnd"]), w["title"], w["cls"])
+            for w in 窗口表.安全列举(过滤=flt, 排序="z")]
 
 
 def window_by_title(title, visible_only=True):
@@ -342,16 +359,62 @@ def _window_ctrl(window=None, hwnd=None):
     return None
 
 
-def locate(window=None, name=None, hwnd=None, exact=True, max_depth=6, budget_ms=1500):
-    """在窗口 UIA 树里按名字找元素，再推矩形。找不到时给出扫描证据。"""
+def _state_fields(stat, found, usable):
+    """把「这棵树扫到哪、为什么停」抬到顶层（2026-12-13 P1 locate-rectcalc-second-l2）。
+
+    改前这些证据只在 note 中文串和 chain[0].scan 里——调用方只能 ok/found 二值判断，
+    「扫一半放弃」和「确实没有」在机器可读层面长得一模一样。
+    返回的字段全部是加法，不删任何旧字段。"""
+    stat = stat or {}
+    tr = bool(stat.get("truncated"))
+    blk = stat.get("blocked")
+    limit = stat.get("limit")
+    if found:
+        state = "ok" if usable else "incomplete"
+        if not usable:
+            reason = ""                     # 元素找到了、推不出矩形：note/chain 已说明
+        elif blk:
+            reason = "blocked"
+        elif tr and limit == "budget":
+            reason = "budget"
+        elif tr:
+            reason = "truncated"
+        else:
+            reason = ""
+    elif blk:
+        state, reason = "incomplete", "blocked"
+    elif tr and limit == "budget":
+        state, reason = "incomplete", "budget"
+    elif tr:
+        state, reason = "incomplete", "truncated"
+    else:
+        state, reason = "ok", ""            # 整棵树扫完、确实没有
+    return {"state": state, "incomplete_reason": reason,
+            "truncated": tr, "blocked": blk,
+            "nodes_scanned": stat.get("nodes"), "named": stat.get("named"),
+            "complete": (not tr and not blk)}
+
+
+def locate(window=None, name=None, hwnd=None, exact=True, max_depth=6, budget_ms=1500,
+           match=None):
+    """在窗口 UIA 树里按名字找元素，再推矩形。找不到时给出扫描证据。
+
+    三态见模块 docstring：found 回答「有没有拿到元素」，state 回答「这次查询可不可信」。
+    truncated=True 且没找到时 state 必为 incomplete——绝不把「扫一半放弃」当「确实没有」。
+
+    match(nm, want)->bool：命中判据。默认 None = 本模块的 exact/包含；
+    目标.py 传入它的 match_name（剥 Win32 助记键），保证两处对同一节点同一结论。"""
     t0 = time.perf_counter()
     c = _window_ctrl(window, hwnd)
     if c is None:
         return {"rect": None, "how": "none", "depth": None,
                 "ms": int((time.perf_counter() - t0) * 1000),
                 "chain": [{"err": "窗口没找到: %s" % (window or hwnd)}],
-                "usable": False, "note": "窗口没找到", "found": False}
-    hit, stat = _dfs(c, name, exact=exact, budget_ms=budget_ms) if name else (c, {"nodes": 1, "named": 1, "truncated": False, "ms": 0})
+                "usable": False, "note": "窗口没找到", "found": False,
+                "state": "unknown", "incomplete_reason": "",
+                "truncated": False, "blocked": None, "nodes_scanned": 0,
+                "named": 0, "complete": False}
+    hit, stat = _dfs(c, name, exact=exact, budget_ms=budget_ms, match=match) if name else (c, {"nodes": 1, "named": 1, "truncated": False, "blocked": None, "limit": None, "ms": 0})
     if hit is None:
         blk = stat.get("blocked")
         note = "UIA 树里没有「%s」：扫了 %d 个节点，其中 %d 个有名字%s" % (
@@ -360,14 +423,16 @@ def locate(window=None, name=None, hwnd=None, exact=True, max_depth=6, budget_ms
         if blk:
             note += "；在 %s/%s 上 GetChildren 超过 %dms 不返回，该支子树不可读" % (
                 blk.get("type") or "?", blk.get("cls") or "?", blk["waited_ms"])
-        return {"rect": None, "how": "none", "depth": None,
-                "ms": int((time.perf_counter() - t0) * 1000),
-                "chain": [{"scan": stat, "window": _name(c), "window_class": _cls(c)}],
-                "usable": False, "found": False, "note": note}
+        return dict({"rect": None, "how": "none", "depth": None,
+                     "ms": int((time.perf_counter() - t0) * 1000),
+                     "chain": [{"scan": stat, "window": _name(c), "window_class": _cls(c)}],
+                     "usable": False, "found": False, "note": note},
+                    **_state_fields(stat, found=False, usable=False))
     out = rect_of(hit, max_depth=max_depth)
     out["found"] = True
     out["scan"] = stat
     out["ms"] = int((time.perf_counter() - t0) * 1000)
+    out.update(_state_fields(stat, found=True, usable=bool(out.get("usable"))))
     return out
 
 

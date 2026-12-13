@@ -32,6 +32,7 @@ DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, DIR)
 import 区块 as BLK
 import 元素 as ELEM
+import 网页帧 as WF   # 找窗/取帧/CSS↔屏幕：唯一实现在 网页帧.py（2026-12-13 去重）
 
 _user32 = ctypes.windll.user32
 try:
@@ -46,58 +47,56 @@ def grab():
 
 
 # ---------------- 窗口与坐标 ----------------
+# 2026-12-13（locate-read-screen-scene-duplicate）：这五件以前在 读屏/场景 各抄一份，
+# 现在唯一实现搬到 网页帧.py（算术再往下委托 坐标.py）。这里保留同名同签名的薄包装，
+# 别处 `import 读屏; 读屏.frames(...)` 一律不断。
 def find_hwnd_by_client(w, h):
-    """按客户区物理尺寸找窗口（比标题稳）。"""
-    found = []
-
-    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-    def cb(hwnd, lp):
-        if not _user32.IsWindowVisible(hwnd):
-            return True
-        r = wintypes.RECT()
-        _user32.GetClientRect(hwnd, ctypes.byref(r))
-        if abs(r.right - w) <= 2 and abs(r.bottom - h) <= 2:
-            found.append(hwnd)
-        return True
-
-    _user32.EnumWindows(cb, 0)
-    return found[0] if found else None
+    """按客户区物理尺寸找窗口（比标题稳）。→ 网页帧.find_hwnd_by_client"""
+    return WF.find_hwnd_by_client(w, h)
 
 
 def client_origin(hwnd):
-    r = wintypes.RECT()
-    _user32.GetClientRect(hwnd, ctypes.byref(r))
-    pt = wintypes.POINT(0, 0)
-    _user32.ClientToScreen(hwnd, ctypes.byref(pt))
-    return pt.x, pt.y, r.right, r.bottom
+    """客户区 4 元组 (x, y, w, h)，物理像素。→ 网页帧.client_origin"""
+    return WF.client_origin(hwnd)
 
 
-def frames(target):
-    d = json.loads(ELEM.eval_js(target, "JSON.stringify({dpr:devicePixelRatio,vw:innerWidth,vh:innerHeight,x:screenX,y:screenY,ox:outerWidth-innerWidth,oy:outerHeight-innerHeight})"))
-    dpr = float(d["dpr"])
-    vw, vh = int(d["vw"]), int(d["vh"])
-    pw, ph = round(vw * dpr), round(vh * dpr)
-    hwnd = find_hwnd_by_client(pw, ph)
-    if hwnd:
-        ox, oy, cw, ch = client_origin(hwnd)
-    else:
-        ox, oy = None, None
-    return {"dpr": dpr, "vw": vw, "vh": vh, "phys": [pw, ph],
-            "origin": [ox, oy], "hwnd": int(hwnd) if hwnd else None,
-            "check": {"client_size_ok": hwnd is not None}}
+def frames(target, eval_js=None, hwnd=None):
+    """{dpr, vw, vh, phys, origin, hwnd:int|None, scale, check}。→ 网页帧.frames
+
+    eval_js / hwnd 只给自测与桩用（末尾可选，老调用 `读屏.frames(t)` 不变；都为 None 时
+    按单参调用，替身 lambda 也照收）。
+    check 里判绿看 origin_known，别只看 client_size_ok。
+    """
+    kw = {}
+    if eval_js is not None:
+        kw["eval_js"] = eval_js
+    if hwnd is not None:
+        kw["hwnd"] = hwnd
+    return WF.frames(target, **kw)
 
 
 def css_to_screen(rect, fr):
-    ox, oy = fr["origin"]
-    dpr = fr["dpr"]
-    x, y, w, h = rect
-    return [round(ox + x * dpr), round(oy + y * dpr), round(w * dpr), round(h * dpr)]
+    """CSS 矩形 → 屏幕物理矩形。→ 网页帧.css_to_screen"""
+    return WF.css_to_screen(rect, fr)
 
 
 def screen_to_css(x, y, fr):
-    ox, oy = fr["origin"]
-    dpr = fr["dpr"]
-    return [(x - ox) / dpr, (y - oy) / dpr]
+    """屏幕物理点 → CSS 点。→ 网页帧.screen_to_css"""
+    return WF.screen_to_css(x, y, fr)
+
+
+# cmd_calib 的两种口径分开命名：补丁是「视口内物理」，悬停是「屏幕物理」。
+# 2026-12-13（locate-web-scale-scattered）：这两段以前在 cmd_calib 里内联自算，
+# 比例和原点各推一遍，origin 为 None 时悬停直接 TypeError。现在都问 网页帧。
+def calib_patch_rect(rect, fr):
+    """CSS rect → CDP 截图里的物理贴图矩形 (px, py, pw, ph)。→ 网页帧.css_to_viewport_px"""
+    return WF.css_to_viewport_px(rect, fr)
+
+
+def calib_hover_point(rect, fr):
+    """CSS rect → 屏幕物理中心点 (sx, sy)（cmd_calib 悬停用）。→ 网页帧.css_to_screen"""
+    r = WF.css_to_screen(rect, fr)
+    return (r[0] + r[2] // 2, r[1] + r[3] // 2)
 
 
 # ---------------- 鼠标 ----------------
@@ -338,9 +337,7 @@ def cmd_calib(args):
     # 1) 截图补丁偏移：CDP 截图里的元素补丁，在 mss 全屏里找
     offs = []
     for it in cand[::max(1, len(cand) // 8)][:8]:
-        x, y, w, h = it["rect"]
-        px, py = round(x * fr["dpr"]), round(y * fr["dpr"])
-        pw, ph = round(w * fr["dpr"]), round(h * fr["dpr"])
+        px, py, pw, ph = calib_patch_rect(it["rect"], fr)
         cx, cy = px + pw // 2, py + ph // 2
         half_w, half_h = min(pw // 2, 40), min(ph // 2, 20)
         if half_w < 6 or half_h < 6:
@@ -366,8 +363,7 @@ def cmd_calib(args):
     hov = []
     try:
         for it in cand[::max(1, len(cand) // 6)][:6]:
-            x, y, w, h = it["rect"]
-            sx, sy = round(fr["origin"][0] + (x + w / 2) * fr["dpr"]), round(fr["origin"][1] + (y + h / 2) * fr["dpr"])
+            sx, sy = calib_hover_point(it["rect"], fr)
             set_cursor(sx, sy)
             time.sleep(0.05)
             v = BLK.ev(target, "JSON.stringify([...document.querySelectorAll(':hover')].map(e=>e.getAttribute('data-rdp')).filter(Boolean))")

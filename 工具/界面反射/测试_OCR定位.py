@@ -47,13 +47,18 @@ SKIP 并打印基线数字与原因，不算 PASS 也不算 FAIL。
 伪造尾行喂真 回归.run_one()，把这条新语义的两边（1 SKIP+N PASS → PASS、全 SKIP → SKIP）各锁一遍。
 
 用法：
-    python 测试_OCR定位.py                # 全跑
+    python 测试_OCR定位.py                # 全跑（有 EDA 窗口时复用但不发键鼠，见下）
     python 测试_OCR定位.py --no-perf      # 跳过 20 次采样（快速回归）
     python 测试_OCR定位.py --keep-eda     # 跑完不关掉本档自己拉起的 EDA
+    python 测试_OCR定位.py --own-only     # 已经有 EDA 在跑也**另拉一个**实例当靶（要全跑就用它）
     python 测试_OCR定位.py --selftest-skip  # 只跑 SKIP 闸 + 尾行契约，不拉 EDA（便宜自检）
+    python 测试_OCR定位.py --selftest-own   # 归属闸自证：窗口表/子进程全用桩，不启 EDA、不发键鼠
 退出码：全过 0，有失败 1。
-环境纪律：只读系统状态；不点、不打字、不抢前台（`放置→器件` 与双击文档节点的键鼠动作都走脊髓，
-带让位闸与「我要动键鼠了」提示）；EDA 只在没在跑时自己拉起，并在 finally 里**轮询**确认关干净。
+环境纪律：只读系统状态；不抢前台。**键鼠只打自己拉起的那个窗口**（债
+tst-ocr-drives-live-eda-window，2026-12-13 修）：已经有 EDA 在跑又没加 --own-only 时，
+本档不把它当靶——要真发键鼠的那一段（放置→器件 / 双击文档节点 / ESC）整段记 unverified、
+注入 0 次；所有 click/dbl/key 发出去之前都断言目标 hwnd 的 pid ∈ own_pids，不在就一个键都不发。
+EDA 只在没在跑（或 --own-only）时自己拉起，并在 finally 里**轮询**确认关干净——只关 own_pids。
 """
 import hashlib
 import atexit
@@ -219,19 +224,128 @@ def run(args, env_extra=None, timeout=120):
     return p.returncode, (p.stdout or ""), (p.stderr or ""), dt
 
 
+try:
+    from 回执解析 import 解析 as _解析回执
+except ImportError:      # 被当包内模块导入时，脚本目录不在 sys.path
+    import os as _os_hp, sys as _sys_hp
+    _sys_hp.path.insert(0, _os_hp.path.dirname(_os_hp.path.abspath(__file__)))
+    from 回执解析 import 解析 as _解析回执
+
+
 def last_json(txt):
-    for line in reversed((txt or "").strip().splitlines()):
-        line = line.strip()
-        if line.startswith("{") and line.endswith("}"):
-            try:
-                return json.loads(line)
-            except Exception:
-                continue
-    return None
+    """最后一块 JSON 回执 → dict；抓不到 None。
+    2026-12-13（债 core-json-scrape-clones）：抓取收到 回执解析（唯一实现，多行 JSON 也认）。
+    """
+    r = _解析回执(txt, expect="last")
+    return r["data"] if (r["ok"] and isinstance(r["data"], dict)) else None
 
 
 MUTATING = ("click", "key", "type", "scroll", "drag", "hover", "act")
 LEASE = [None]     # 本档显式申请的归属锁 id：动作类调用一律带上，免得被自己上一次调用锁住
+
+
+# ═══════════ 归属闸（2026-12-13，债 tst-ocr-drives-live-eda-window）═══════════
+# 债的形状：本档以前「已经有 EDA 窗口就直接复用」，然后往那扇窗真发键鼠（Shift+F 开器件库、
+# 双击工程树文档节点、点搜索框、ESC 收尾）—— 改的是她**正在编辑的现场**。
+# 三道锁（缺一条这债就复发）：
+#   ① 起跑判据 `eda_target_plan()`：已有实例且没加 --own-only → EDA_MODE="external"，
+#      发键鼠那一段直接 unverified，一个键都不发；
+#   ② 动作层 `assert_own_window()`：目标 hwnd 的进程 pid 必须在 own_pids 里，否则拒发；
+#   ③ 动作只认 `OWN_HWND` 这一个窗口号（pick_window 支持「全数字 = hwnd 精确匹配」），
+#      不认标题 —— 两扇同名窗并排时，标题选窗会飘到她的那扇上去。
+SEND_VERBS = MUTATING + ("dbl",)   # 真会动她键鼠的动词。dbl 单列：它不吃 --lease-id，不进 MUTATING
+PINNED_VERBS = SEND_VERBS + ("lease",)   # 动作 + 归属锁，一律钉到本档 hwnd（标题不参与）
+OWN_HWND = [None]      # 本档自己的 EDA 顶层窗口 hwnd（钉一次；钉不到就是 None）
+EDA_MODE = [None]      # "own" = 本档自己拉起；"external" = 复用别人的窗口（不许发键鼠）
+UNVERIFIED = []        # 未验证条目（不是 PASS，也不是「可以当通过读」的 SKIP）
+INJECT_SENT = [0]      # 真发出去的键鼠条数 —— external 场景尾行必须是 0
+INJECT_BLOCKED = [0]   # 被归属闸拦下的条数（自证用）
+
+
+def enum_windows_local():
+    """进程内列顶层窗口（hwnd/title/cls/pid/rect）。
+
+    单拎成一个函数是为了自证能 monkeypatch：桩里预置「非自己拉起的 EDA 窗口」，
+    整条判据不碰真机也能跑一遍。
+    """
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    import 目标 as _TG
+    return list(_TG.enum_windows() or [])
+
+
+def own_pids():
+    return set(p for p in (OWN_PIDS[0] or []) if isinstance(p, int))
+
+
+def own_eda_windows(part=EDA_WIN):
+    """标题含 part、且 pid ∈ own_pids 的窗口。**不靠标题 z 序猜归属**：她的实例摆在最前也不行。"""
+    _own = own_pids()
+    return [w for w in enum_windows_local()
+            if part in (w.get("title") or "") and int(w.get("pid") or 0) in _own]
+
+
+def adopt_own_window(part=EDA_WIN):
+    """把「本档自己拉起的 EDA 窗口」钉成 OWN_HWND，回 (hwnd, 说明)。"""
+    OWN_HWND[0] = None
+    _own = own_pids()
+    if not _own:
+        return None, "own_pids 为空（本档没拉起过实例）"
+    _cands = own_eda_windows(part)
+    if not _cands:
+        return None, "own_pids=%r 里没有标题含 %r 的窗口" % (sorted(_own), part)
+    _cands.sort(key=lambda w: (len(str(w.get("title") or "")), int(w.get("hwnd") or 0)))
+    _w = _cands[0]
+    _h = int(_w.get("hwnd") or 0)
+    if not _h:
+        return None, "拿到的窗口没有 hwnd：%r" % (_w,)
+    OWN_HWND[0] = _h
+    return _h, "hwnd=%s pid=%s title=%r（pid ∈ own_pids=%r）" % (
+        _h, _w.get("pid"), _w.get("title"), sorted(_own))
+
+
+def assert_own_window(verb):
+    """发键鼠之前的归属断言：目标 hwnd 必须在 own_pids 里。回 (ok, 诊断)。
+
+    不在 → **一个键都不发**，调用方按 unverified 收（不许改成「跳过＝通过」）。
+    """
+    _h = OWN_HWND[0]
+    _own = own_pids()
+    _diag = {"verb": verb, "own_hwnd": _h, "own_pids": sorted(_own)}
+    if not _own:
+        return False, dict(_diag, why="own_pids 为空 → 目标不是本档拉起的实例（复用非自建窗口）")
+    if not _h:
+        return False, dict(_diag, why="OWN_HWND 没钉上 → 不往任何窗口发键鼠")
+    _w = None
+    for _c in enum_windows_local():
+        if int(_c.get("hwnd") or 0) == int(_h):
+            _w = _c
+            break
+    if _w is None:
+        return False, dict(_diag, why="hwnd=%s 已经不在窗口列表里（窗口关了/换了）" % (_h,))
+    _pid = int(_w.get("pid") or 0)
+    _diag.update({"target_pid": _pid, "target_title": _w.get("title")})
+    if _pid not in _own:
+        return False, dict(_diag, why="hwnd=%s 的 pid=%s 不在 own_pids=%r 里（这是别人的窗口）"
+                           % (_h, _pid, sorted(_own)))
+    return True, _diag
+
+
+def _retarget_window(args, hwnd):
+    """把参数里的 --window 换成 hwnd，回 (新参数, 有没有找到 --window)。
+
+    找到就换、找不到不补 —— 没指定窗口的动作用 SEND 动词发出去等于打到前台，闸要拒。
+    """
+    out, i, found = [], 0, False
+    while i < len(args):
+        if args[i] == "--window" and i + 1 < len(args):
+            out += ["--window", str(hwnd)]
+            found = True
+            i += 2
+            continue
+        out.append(args[i])
+        i += 1
+    return out, found
 
 
 def spine(verb_args, env_extra=None, timeout=120):
@@ -241,11 +355,33 @@ def spine(verb_args, env_extra=None, timeout=120):
     「调用方-<客户端端口>」，所以「先 find 再 click」的第二步会被上一步的端口锁住（rc=7
     owner_busy），ESC 因此发不出去、器件库对话框关不掉。这里：所有调用带同一 `--owner`，
     动作类调用带本档 acquire 到的 `--lease-id`。
+
+    2026-12-13（债 tst-ocr-drives-live-eda-window）：**所有键鼠都从这一层出去，所以归属闸装在这里**。
+    动作类（click/dbl/key/type/scroll/drag/hover/act）先过 `assert_own_window()`：目标不是本档
+    own_pids 的窗口就返回 rc=2 / reason=not_own_window，一个键都不发；过了闸就一定带
+    `--window <OWN_HWND>`（hwnd 精确匹配），不让标题在最后一刻把动作飘到她的窗口上。
     """
     args = list(verb_args) + ["--owner", TEST_OWNER]
     _v = str(verb_args[0]) if verb_args else ""
     if LEASE[0] and _v in MUTATING and "--lease-id" not in args:
         args += ["--lease-id", LEASE[0]]
+    if _v in PINNED_VERBS:
+        if _v in SEND_VERBS:
+            _okw, _wdiag = assert_own_window(_v)
+            if not _okw:
+                INJECT_BLOCKED[0] += 1
+                print("    BLOCKED[%s]: %s —— 一个键都不发" % (_v, _wdiag.get("why")))
+                return 2, dict(_wdiag, ok=False, reason="not_own_window"), 0.0
+            args, _have_win = _retarget_window(args, OWN_HWND[0])
+            if not _have_win:
+                INJECT_BLOCKED[0] += 1
+                print("    BLOCKED[%s]: 参数里没有 --window —— 不许往前台/无主窗口发键鼠" % (_v,))
+                return 2, {"ok": False, "reason": "not_own_window", "verb": _v,
+                           "why": "动作没指定窗口（会打到前台）",
+                           "own_pids": sorted(own_pids())}, 0.0
+            INJECT_SENT[0] += 1
+        elif OWN_HWND[0]:
+            args, _have_win = _retarget_window(args, OWN_HWND[0])
     args.append("--json")
     rc, out, err, dt = run([SPINE] + args, env_extra=env_extra, timeout=timeout)
     rec = last_json(out) or last_json(err) or {}
@@ -347,6 +483,29 @@ def skip(msg):
     """记一条 SKIP：既不是 PASS 也不是 FAIL，但要进 note 与尾部 JSON（review-3 M5）。"""
     SKIPS.append(msg)
     print("    SKIP: %s" % msg)
+
+
+def unverified(msg):
+    """记一条 unverified：**不是**通过，也**不是**「可以当通过读」的 SKIP。
+
+    2026-12-13（债 tst-ocr-drives-live-eda-window）：目标窗口不是本档拉起的时候，发键鼠那一段
+    不许硬跑、不许静默、也不许记成 PASS。这条单列进尾行 `unverified`/`unverified_n`，
+    同时以「unverified：」前缀进 SKIPS —— 回归 的 note 里能看见跳过意图，但没人能把
+    「没验证过」读成「已验证」。
+    """
+    m = "unverified：%s" % msg
+    if m in SKIPS:
+        return
+    UNVERIFIED.append(msg)
+    SKIPS.append(m)
+    print("    UNVERIFIED: %s" % msg)
+
+
+def _note_blocked(rec, what):
+    """归属闸拦下了就如实记一条 unverified（不许被读成「动作失败」当 FAIL 记）。"""
+    if isinstance(rec, dict) and rec.get("reason") == "not_own_window":
+        unverified("%s 被归属闸拦下：%s（复用非自建窗口，注入 0 次，本段跳过）"
+                   % (what, rec.get("why")))
 
 
 def is_ocr_tier(v):
@@ -509,12 +668,18 @@ _LAST_LEASE_RELEASE = [None]   # 上一次 release 的回执（写进 note，证
 
 
 def click_at(window, at):
-    """按坐标点一下。坐标必须是同一套 OCR 回执里的 at（不手搓坐标猜位置）。"""
+    """按坐标点一下。坐标必须是同一套 OCR 回执里的 at（不手搓坐标猜位置）。
+
+    2026-12-13：`window` 只是「哪扇窗」的说明；真正发出去时脊髓统那一层已经被
+    `assert_own_window()` 换成 OWN_HWND（hwnd 精确匹配）——不是本档窗口就一个键都不发。
+    """
     try:
         x, y = int(float(at[0])), int(float(at[1]))
     except Exception:
         return 2, {"ok": False, "why": "at 不是坐标：%r" % (at,)}, 0.0
-    return spine(["click", "--x", str(x), "--y", str(y), "--window", window])
+    rc, rec, dt = spine(["click", "--x", str(x), "--y", str(y), "--window", window])
+    _note_blocked(rec, "click(%d,%d)" % (x, y))
+    return rc, rec, dt
 
 
 def _ocr_lines(window):
@@ -689,7 +854,7 @@ def _ensure_search_visible_inner(window, t0, _lid, _lrec):
         click_at(window, _recd["at"])        # 点「器件」→ 器件库对话框（搜索框就在这里）
         _opened = True
     else:
-        _rck, _reck, _ = spine(["key", "--window", window, "--keys", "+f"])   # Shift+F 等价入口
+        _rck, _reck, _ = key_at(window, "+f")   # Shift+F 等价入口（2026-12-13：改走 key_at 归属闸）
         _opened = bool(_reck.get("ok"))
     _recs = {}
     try:
@@ -727,7 +892,19 @@ def _dbl_at(window, at):
     except Exception:
         return 2, {"ok": False, "why": "at 不是坐标：%r" % (at,)}
     _rc, _rec, _dt = spine(["dbl", "--x", str(x), "--y", str(y), "--window", window])
+    _note_blocked(_rec, "dbl(%d,%d)" % (x, y))
     return _rc, _rec
+
+
+def key_at(window, keys):
+    """往窗口发一组键（2026-12-13 新增：以前这里是两处裸 `spine(["key", ...])` 调用）。
+
+    所有权归属判据在 spine() 里，这里只把「被拦下」如实记成 unverified —— 归位之后，
+    本档**所有**键鼠动作（click / dbl / key）都只有这一条出口。
+    """
+    rc, rec, dt = spine(["key", "--window", window, "--keys", keys])
+    _note_blocked(rec, "key %r" % (keys,))
+    return rc, rec, dt
 
 
 # 工程树里「文档节点」的字形与名字（按实测命名：示例工程里是 Schematic1 / Board1 / PCB1）
@@ -809,7 +986,7 @@ def _close_library_dialog(window, hit=None):
         time.sleep(0.3)
     _recC = {}
     for _k in range(3):
-        _rcE, _recE, _ = spine(["key", "--window", window, "--keys", "{ESC}"])
+        _rcE, _recE, _ = key_at(window, "{ESC}")
         diag["esc"].append({"ok": bool(_recE.get("ok")), "code": _recE.get("code"),
                             "state": _recE.get("state"), "why": (_recE.get("why") or "")[:80]})
         time.sleep(0.7)
@@ -1062,11 +1239,207 @@ def selftest_skip():
     return 0 if not fails else 1
 
 
+def selftest_own():
+    """`--selftest-own`：归属闸自证。**不启 EDA、不发键鼠、不碰真机**。
+
+    按债的硬要求把「往窗口发键的那一层」整体替身化：
+      · 桩 A `enum_windows_local` —— 预置窗口表，里面有一扇「非自己拉起的 EDA 窗口」；
+      · 桩 B `run` —— 这正是脊髓统子进程调用点；它把每条 argv 记下来，任何 click/dbl/key
+        真发出去都会被看见并算一次注入（所以「注入 0 次」是**在子进程边界上**数的）；
+      · 桩 C `clear_trace` / `_ocr_lines` —— 自证不写盘、不真跑 OCR。
+    断言三件事：外部窗口 → 注入 0 次 / 结论 unverified；本档窗口 → 动作带 --window <自己的
+    hwnd>（正向对照，证明闸不是「一律拒绝」）；源码里没有绕过这三个出口的裸调用。
+    """
+    fails = []
+
+    def _ok(cond, why):
+        if cond:
+            print("  ok   %s" % why)
+        else:
+            fails.append(why)
+            print("  FAIL %s" % why)
+
+    _HER = {"hwnd": 4242, "title": "示例工程 - 嘉立创EDA专业版", "cls": "Chrome_WidgetWin_1",
+            "pid": 9999, "rect": [0, 0, 1600, 1000]}
+    _MINE = {"hwnd": 5555, "title": "测试实例 - 嘉立创EDA专业版", "cls": "Chrome_WidgetWin_1",
+             "pid": 1234, "rect": [0, 0, 1600, 1000]}
+    _wins = [dict(_HER)]      # 桩里的窗口表
+    sent_argv = []            # 桩 B 记下的「真发出去」的调用（子进程边界上的注入计数）
+
+    def _fake_enum():
+        return [dict(w) for w in _wins]
+
+    def _fake_run(args, env_extra=None, timeout=120):
+        _verb = str(args[1]) if len(args) > 1 else ""
+        if _verb == "list-windows":
+            return 0, json.dumps({"ok": True, "windows": [dict(w) for w in _wins]},
+                                 ensure_ascii=False), "", 0.01
+        if _verb == "lease":
+            return 0, json.dumps({"ok": True, "lease_id": "selftest-lease"},
+                                 ensure_ascii=False), "", 0.01
+        if _verb == "find":
+            _txt = ""
+            for _i, _a in enumerate(args):
+                if _a in ("--text", "--name") and _i + 1 < len(args):
+                    _txt = args[_i + 1]
+                    break
+            if _txt in (SEARCH_SAMPLE, "至少"):
+                # 「搜索」= 器件库搜索框占位文字；「至少」= 同一占位文字里的独有词
+                # （两段都报命中，是为了把「读到字以后会去点搜索框/发 ESC」这条路真的走一趟）
+                return 0, json.dumps({"ok": True, "text": _txt, "at": [700, 300],
+                                      "box": [690, 290, 120, 22], "score": 0.93,
+                                      "layer": "ocr"}, ensure_ascii=False), "", 0.01
+            return 0, json.dumps({"ok": False, "reason": "no_text_match", "text": _txt},
+                                 ensure_ascii=False), "", 0.01
+        sent_argv.append(list(args))
+        return 0, json.dumps({"ok": True, "verb": _verb}, ensure_ascii=False), "", 0.01
+
+    _keep = (globals()["enum_windows_local"], globals()["run"], globals()["clear_trace"],
+             globals()["_ocr_lines"])
+    ext_sent = ext_blocked = -1      # 外部窗口场景的注入/拦截计数（自证的核心读数）
+    globals()["enum_windows_local"] = _fake_enum
+    globals()["run"] = _fake_run
+    globals()["clear_trace"] = lambda: (0, {"ok": True, "cleared": True, "via": "selftest"})
+    globals()["_ocr_lines"] = lambda window: ([], "selftest stub")
+    try:
+        print("归属闸自证（不启 EDA、不发键鼠；窗口表与子进程都是桩）")
+
+        # ---- ① 起跑判据：她的窗口在 → external，不认它当靶 ----
+        _mode, _why = eda_target_plan([_HER], own_only=False, exe_exists=True)
+        _ok(_mode == "external",
+            "已有非自建 EDA 窗口 + 无 --own-only → EDA_MODE=external（实得 %r）" % (_mode,))
+        _ok("--own-only" in _why, "判据说明里点名 --own-only 这条出路（实得 %r）" % (_why,))
+        _ok(eda_target_plan([_HER], own_only=True)[0] == "own",
+            "--own-only：不复用她的窗口，自己拉实例")
+        _ok(eda_target_plan([], own_only=False, exe_exists=False)[0] == "no_eda",
+            "没有窗口 + exe 不在 → no_eda（没靶可测，不假装跑过）")
+
+        # ---- ② 归属闸：外部窗口场景，一个键都不许发 ----
+        OWN_PIDS[0] = None
+        OWN_HWND[0] = None
+        EDA_MODE[0] = "external"
+        del UNVERIFIED[:]
+        del sent_argv[:]
+        _b0, _s0 = INJECT_BLOCKED[0], INJECT_SENT[0]
+        _srec, _sdiag = ensure_search_visible(EDA_WIN)      # 真代码路径：真 spine + 假 run
+        ext_sent = INJECT_SENT[0] - _s0
+        ext_blocked = INJECT_BLOCKED[0] - _b0
+        _ok(ext_sent == 0,
+            "外部窗口场景：注入 0 次（inject_sent %d → %d）" % (_s0, INJECT_SENT[0]))
+        _ok(not sent_argv,
+            "子进程边界上一条 click/dbl/key 都没发出去（实得 %r）" % (sent_argv[:3],))
+        _ok(INJECT_BLOCKED[0] > _b0, "归属闸确实拦下了动作（blocked %d → %d）"
+            % (_b0, INJECT_BLOCKED[0]))
+        _ok(any("复用非自建窗口" in u for u in UNVERIFIED),
+            "结论是 unverified 且写明「复用非自建窗口」（实得 %r）" % (UNVERIFIED[:2],))
+        _ok(any(str(s).startswith("unverified：") for s in SKIPS),
+            "unverified 同步进 SKIPS（回归 note 可见，但不会被读成通过）")
+        _ok(not any(str(s) == "unverified：通过" for s in SKIPS), "没有把 unverified 写成通过的字样")
+
+        # ---- ③ 正向对照：本档窗口在 own_pids 里 → 动作带 --window <自己的 hwnd> ----
+        # 她的窗口故意排在最前面、标题同样含「嘉立创EDA」：pin 不许飘过去。
+        OWN_PIDS[0] = [1234]
+        _wins = [dict(_HER), dict(_MINE)]
+        _h, _hwhy = adopt_own_window()
+        _ok(_h == 5555, "adopt_own_window 只在 own_pids 里挑 → hwnd=5555（实得 %r：%s）" % (_h, _hwhy))
+        EDA_MODE[0] = "own"
+        del sent_argv[:]
+        _s1 = INJECT_SENT[0]
+        _rc, _rec, _dt = click_at(EDA_WIN, (700, 300))
+        _ok(INJECT_SENT[0] == _s1 + 1, "自己窗口场景：注入计数 +1（%d → %d）"
+            % (_s1, INJECT_SENT[0]))
+        _ok(len(sent_argv) == 1, "子进程边界收到 1 条动作（实得 %d）" % (len(sent_argv),))
+        _argv = sent_argv[0] if sent_argv else []
+        _win_val = _argv[_argv.index("--window") + 1] if "--window" in _argv else None
+        _ok(_win_val == "5555",
+            "动作钉的是 hwnd 不是标题：--window %r（她的窗 hwnd=4242、标题同名）" % (_win_val,))
+        _ok((_argv[1] if len(_argv) > 1 else None) == "click",
+            "动词就是 click（实得 %r）" % ((_argv[1] if len(_argv) > 1 else None),))
+
+        # ---- ④ 靶窗消失（hwnd 换掉）：闸拒绝，不许「没窗口就往别处发」 ----
+        OWN_HWND[0] = 7777
+        del sent_argv[:]
+        _s2 = INJECT_SENT[0]
+        _rc2, _rec2, _ = key_at(EDA_WIN, "+f")
+        _ok(INJECT_SENT[0] == _s2, "靶窗消失后发 key：注入 0 次（差 %d）" % (INJECT_SENT[0] - _s2,))
+        _ok(_rec2.get("reason") == "not_own_window",
+            "回执 reason=not_own_window（实得 %r）" % (_rec2.get("reason"),))
+        _ok(not sent_argv, "也没有落到子进程边界（实得 %r）" % (sent_argv[:2],))
+
+        # ---- ⑤ 静态：源码里没有绕过这三个出口的裸 click/key/dbl 调用 ----
+        try:
+            with open(os.path.abspath(__file__), "r", encoding="utf-8") as _f:
+                _src = _f.read()
+        except Exception as _e:
+            _src = ""
+            _ok(False, "读不到自身源码（静态检查跳过）：%s: %s" % (type(_e).__name__, _e))
+        if _src:
+            _lines = _src.splitlines()
+
+            def _func_of(ln_no):
+                for _i in range(ln_no - 1, -1, -1):
+                    if _lines[_i].startswith("def "):
+                        return _lines[_i][4:].split("(")[0]
+                return ""
+
+            _bad = []
+            for _i, _ln in enumerate(_lines):
+                _s = _ln.strip()
+                for _v in ("click", "dbl", "key", "type", "scroll", "drag", "hover", "act"):
+                    if ("spine([\"" + _v + "\"") in _s:
+                        _fn = _func_of(_i)
+                        if _fn not in ("click_at", "_dbl_at", "key_at"):
+                            _bad.append((_i + 1, _fn, _s[:60]))
+            _ok(not _bad, "所有 click/dbl/key 调用都只从 click_at/_dbl_at/key_at 出去（越界即失败）：%r"
+                % (_bad[:4],))
+    finally:
+        (globals()["enum_windows_local"], globals()["run"], globals()["clear_trace"],
+         globals()["_ocr_lines"]) = _keep
+        _g, _l = _clean_tmp_dirs()
+        TMP_CLEAN[0] = {"deleted": _g, "left": _l}
+    print("自证：%s" % ("全过" if not fails else "%d 条失败" % len(fails)))
+    print("外部窗口场景：注入 %d 次 / 结论 unverified（%d 条）/ 被闸拦下 %d 次 / own_pids 判据%s"
+          % (ext_sent, len(UNVERIFIED), ext_blocked,
+             "生效" if not fails else "**没生效**"))
+    print(json.dumps({"pass": not fails, "selftest": "own-window-gate", "fail_n": len(fails),
+                      "fails": fails,
+                      "external_inject_sent": ext_sent,
+                      "external_blocked": ext_blocked,
+                      "unverified": UNVERIFIED,
+                      "unverified_n": len(UNVERIFIED),
+                      "inject_blocked": INJECT_BLOCKED[0],
+                      "cache_dir": TMP_TRACE, "temp_clean": TMP_CLEAN[0]},
+                     ensure_ascii=False))
+    return 0 if not fails else 1
+
+
+def eda_target_plan(preexist, own_only=False, exe_exists=True):
+    """起跑判据（纯函数，自证直接喂假数据调它）：要不要把 EDA 当靶、走哪条路。
+
+    回 (mode, why)：
+      "external" —— 已经有 EDA 窗口且没加 --own-only：不以它为目标。发键鼠的段记 unverified
+                    （债 tst-ocr-drives-live-eda-window 的正面修复：她的现场不动）。
+      "own"      —— 本档自己拉起一个实例，键鼠只打这一个 hwnd（own_pids 判据）。
+      "no_eda"   —— 没有窗口、exe 也不在：没靶可测（外层判 FAIL）。
+    """
+    _ws = list(preexist or [])
+    if _ws and not own_only:
+        return "external", ("已有 %d 个非本档拉起的 EDA 窗口（%r）：不加 --own-only 时不以它为目标，"
+                            "所有发键鼠的段一律 unverified + 注入 0 次；要全跑请加 --own-only"
+                            % (len(_ws), [(w.get("title"), w.get("hwnd"), w.get("pid"))
+                                          for w in _ws[:4]]))
+    if not exe_exists:
+        return "no_eda", "EDA 不存在：%s" % EDA_EXE
+    return "own", "本档自己后台拉起一个实例（不点登录、不置前台），键鼠只打 own_pids 里的 hwnd"
+
+
 def main(argv):
     global PASS, FAIL
     t_start = time.time()
     do_perf = "--no-perf" not in argv
     keep_eda = "--keep-eda" in argv
+    if "--selftest-own" in argv:
+        return selftest_own()
     if "--selftest-skip" in argv:
         return selftest_skip()
     own_eda_pid = None
@@ -1084,46 +1457,75 @@ def main(argv):
         _crc, _crec = clear_trace()
         ok(_crc == 0 and bool(_crec.get("ok")),
            "轨迹 clear 返回码不对（清不干净 perf 会量到缓存假绿）：rc=%r rec=%r" % (_crc, _crec))
-        if not has_window(EDA_WIN):
-            if not os.path.exists(EDA_EXE):
-                ok(False, "EDA 不存在：%s" % EDA_EXE)
+        own_only = "--own-only" in argv
+        _preexist = [w for w in windows() if EDA_WIN in (w.get("title") or "")]
+        EDA_MODE[0], _mode_why = eda_target_plan(_preexist, own_only, os.path.exists(EDA_EXE))
+        note("起跑判据 EDA_MODE=%r：%s" % (EDA_MODE[0], _mode_why))
+        if EDA_MODE[0] == "external":
+            # 债 tst-ocr-drives-live-eda-window：她的窗口一扇都不碰。own_pids / OWN_HWND 都留空，
+            # 动作层因此一个键都发不出去（assert_own_window 直接拒）；只读的 find/OCR 段照跑
+            # —— 它们不按键、不改她正在编辑的现场。
+            note("归属判据：own_pids=%r、OWN_HWND=%r —— 本次不注入任何 click/key/dbl，"
+                 "发键鼠的段记 unverified（复用非自建窗口）"
+                 % (sorted(own_pids()) or None, OWN_HWND[0]))
+        elif EDA_MODE[0] == "no_eda":
+            ok(False, _mode_why)
+        else:
+            if _preexist:
+                note("--own-only：她的 %d 个 EDA 窗口不碰（hwnd/pid=%r），本档另拉一个实例"
+                     % (len(_preexist), [(w.get("hwnd"), w.get("pid")) for w in _preexist][:4]))
             else:
                 note("EDA 没在跑，本档自己后台拉起（不点登录、不置前台）")
-                _launch = [EDA_EXE]
-                _ex = _example_copy()
-                EX_COPY[0] = _ex
-                if _ex:
-                    # 带上示例工程副本：这样「放置」菜单与器件库搜索框在测试进程里自带，
-                    # 不用她先手动开工程；副本在临时目录，一根字节不碰她的工程目录。
-                    note("拉起时带示例工程副本（临时目录，不碰她的工程）：%s" % _ex)
-                    _launch.append(_ex)
-                else:
-                    note("示例工程副本没造出来（源不存在或复制失败），裸拉起——"
-                         "「搜索」路线会退化成 no_document 并留证据")
-                # review-7 M3：**拉起前**先拍「盘上已有的 lceda-pro pid」（她自己的实例），
-                # 拉起后新出现的才是本档的。收尾只清 own_pids——既不漏 Electron 子进程，
-                # 也不误杀她系统里别的 lceda。own_pids 进尾行 eda_left，可核对。
-                _before = set(_pid_of_csv_line(ln) for ln in _eda_procs())
-                _before.discard(None)
-                proc = subprocess.Popen(_launch, cwd=EDA_EXE_DIR, env=child_env(),
-                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                        creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
-                own_eda_pid = proc.pid
-                launched_eda = True
-                OWN_PIDS[0] = [own_eda_pid]
-                for _try in range(15):          # 最多等 1.5s 让 Electron 的子进程都起来
-                    _now = set(_pid_of_csv_line(ln) for ln in _eda_procs())
-                    _now.discard(None)
-                    _new = sorted(_now - _before - set(OWN_PIDS[0]))
-                    if _new:
-                        OWN_PIDS[0].extend(_new)
-                    if len(OWN_PIDS[0]) >= 3:
-                        break
-                    time.sleep(0.1)
-                note("本档 EDA pid 快照 own_pids=%r（父 pid + 拉起后新出现的 lceda-pro；"
-                     "拉起前就在的 pid 已排除：%r）" % (OWN_PIDS[0], sorted(_before)))
+            _launch = [EDA_EXE]
+            _ex = _example_copy()
+            EX_COPY[0] = _ex
+            if _ex:
+                # 带上示例工程副本：这样「放置」菜单与器件库搜索框在测试进程里自带，
+                # 不用她先手动开工程；副本在临时目录，一根字节不碰她的工程目录。
+                note("拉起时带示例工程副本（临时目录，不碰她的工程）：%s" % _ex)
+                _launch.append(_ex)
+            else:
+                note("示例工程副本没造出来（源不存在或复制失败），裸拉起——"
+                     "「搜索」路线会退化成 no_document 并留证据")
+            # review-7 M3：**拉起前**先拍「盘上已有的 lceda-pro pid」（她自己的实例），
+            # 拉起后新出现的才是本档的。收尾只清 own_pids——既不漏 Electron 子进程，
+            # 也不误杀她系统里别的 lceda。own_pids 进尾行 eda_left，可核对。
+            _before = set(_pid_of_csv_line(ln) for ln in _eda_procs())
+            _before.discard(None)
+            proc = subprocess.Popen(_launch, cwd=EDA_EXE_DIR, env=child_env(),
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+            own_eda_pid = proc.pid
+            launched_eda = True
+            OWN_PIDS[0] = [own_eda_pid]
+            for _try in range(15):          # 最多等 1.5s 让 Electron 的子进程都起来
+                _now = set(_pid_of_csv_line(ln) for ln in _eda_procs())
+                _now.discard(None)
+                _new = sorted(_now - _before - set(OWN_PIDS[0]))
+                if _new:
+                    OWN_PIDS[0].extend(_new)
+                if len(OWN_PIDS[0]) >= 3:
+                    break
+                time.sleep(0.1)
+            note("本档 EDA pid 快照 own_pids=%r（父 pid + 拉起后新出现的 lceda-pro；"
+                 "拉起前就在的 pid 已排除：%r）" % (OWN_PIDS[0], sorted(_before)))
         eda_ready = wait_window(EDA_WIN, 60) if not has_window(EDA_WIN) else True
         ok(eda_ready, "等 60s 仍没有嘉立创EDA 窗口")
+        if EDA_MODE[0] == "own":
+            # 钉靶窗：只认 own_pids 里的窗口（她摆在最前、标题一模一样也钉不进来）。
+            # Electron 起来要几秒才进窗口枚举，所以最多等 30s。
+            _h, _hwhy = None, ""
+            for _i in range(60):
+                _h, _hwhy = adopt_own_window()
+                if _h:
+                    break
+                time.sleep(0.5)
+            ok(bool(_h), "本档拉起了实例却钉不到靶窗（后续键鼠会被归属闸全拦下）：%s" % _hwhy)
+            note("靶窗钉定（归属判据 ②③ 生效）：%s；此后所有 click/dbl/key 都带 --window %r"
+                 % (_hwhy, _h))
+        else:
+            note("EDA_MODE=%r：OWN_HWND=%r —— 所有 click/dbl/key 都会被归属闸拦下，注入 0 次"
+                 % (EDA_MODE[0], OWN_HWND[0]))
         dsh_ready = has_window("DeepSeek Harness")
         if not dsh_ready:
             note("DSH 窗口不在，Electron 等价正例改用 EDA 里的第二段字")
@@ -1173,7 +1575,19 @@ def main(argv):
         # 占位文字就是「搜索，至少2个字符」），命中即 PASS；只有 EDA 只开着开始页、没打开文档
         # （菜单栏没有「放置」，而本档不许给她新建/打开工程）时才条件性 SKIP，并留整窗证据。
         case("判据 1 字面样例「搜索」：默认路径真机命中（没有文档就双击打开图页；器件库搜索框里读「搜索」）")
-        _srec, _sdiag = ensure_search_visible(EDA_WIN)
+        if EDA_MODE[0] != "own" or not OWN_HWND[0]:
+            # 债 tst-ocr-drives-live-eda-window 的正面修复：这一段要真发键鼠（放置→器件 /
+            # 双击工程树文档节点 / ESC 收尾），目标却不是本档拉起的实例 → **不跑，一个键都不发**，
+            # 如实记 unverified（既不当 PASS 也不当「可忽略的 SKIP」）。
+            _srec, _sdiag = {}, {"route": "not_own_window",
+                                 "why": "EDA_MODE=%r、OWN_HWND=%r" % (EDA_MODE[0], OWN_HWND[0])}
+            unverified("判据 1 字面样例「搜索」未验证：这一段必须往窗口发键鼠"
+                       "（放置→器件 / 双击文档节点 / ESC / 点搜索框），而目标不是本档拉起的实例"
+                       "（%s；own_pids=%r）——按「复用非自建窗口」跳过，注入 0 次。"
+                       "要验证这一段请加 --own-only（本档另拉一个实例）"
+                       % (_sdiag["why"], sorted(own_pids()) or None))
+        else:
+            _srec, _sdiag = ensure_search_visible(EDA_WIN)
         note("「搜索」到屏路径 route=%r（等 %.1fs；对话框关了=%r；文档这条路=%r）"
              % (_sdiag.get("route"), _sdiag.get("waited"), _sdiag.get("closed"),
                 (_sdiag.get("doc_open") or {}).get("ok")))
@@ -1217,6 +1631,12 @@ def main(argv):
             skip("器件库对话框开了（opened=%r，ESC 关了=%r）但没读到「搜索」：reason=%r；"
                  "整窗 %d 行已落 %s——这是「该有却没有」，需要人看一眼是不是 0.25 的引擎门槛把它滤了"
                  % (_sdiag.get("opened"), _sdiag.get("closed"), _srec.get("reason"), _evn, _evp))
+        elif _sdiag.get("route") == "not_own_window":
+            # 2026-12-13（债 tst-ocr-drives-live-eda-window）：目标不是本档拉起的实例 → 这一段
+            # 一个键都没发，结论已在上面记成 unverified。这里**既不加 PASS 也不加 FAIL**：
+            # 加 PASS 是假绿，加 FAIL 是拿她的现场当我的测试环境。
+            note("「搜索」这一段按 unverified 收（不判 PASS/FAIL）：route=not_own_window；"
+                 "注入计数 inject_sent=%d / blocked=%d" % (INJECT_SENT[0], INJECT_BLOCKED[0]))
         else:
             ok(False, "「搜索」探测异常：route=%r reason=%r（既没命中，也不是可解释的不可得）"
                % (_sdiag.get("route"), _srec.get("reason")))
@@ -1831,6 +2251,12 @@ def main(argv):
             "eda_left": EDA_LEFT[0],
             # review-5 C1：「搜索」这次是怎么到屏上的，写进尾行，报告与回归都能核。
             "search_route": SEARCH_ROUTE[0],
+            # 2026-12-13（债 tst-ocr-drives-live-eda-window）：把「到底往哪扇窗发过键鼠」写进尾行。
+            # eda_mode=external 时 inject_sent 必须是 0；unverified 条目单列，谁都不许读成通过。
+            "eda_mode": EDA_MODE[0], "own_hwnd": OWN_HWND[0],
+            "own_pids": sorted(own_pids()), "inject_sent": INJECT_SENT[0],
+            "inject_blocked": INJECT_BLOCKED[0],
+            "unverified": UNVERIFIED, "unverified_n": len(UNVERIFIED),
             "evidence_dir": (EVID_DIR[0] if (SKIPS and EVID_DIR[0]) else None),
             "load": LOAD or None,
             "real_cache_sha": list(REAL_SHA),

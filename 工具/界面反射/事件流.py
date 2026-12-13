@@ -24,6 +24,9 @@ r"""事件流.py —— 动作事件流（运行\事件流.jsonl）：脊髓所�
   why    回执里的说明（end）
   pid    写这行的进程号（强杀后据此认出是谁写的）
   trace  与 训练\ui-detect\trace.jsonl 里同一条 trace 的 id
+  target_hwnd   这一笔要框住的窗口句柄（start 行；HUD 靠它决定画哪个窗）
+  target_rect   同上，[x, y, w, h] 物理像素（DWM 可见框口径，见下方「目标窗补齐」）
+  target_src    target_hwnd 是怎么来的：null（没补/关掉）/ "arg"（事件或命令行已带）/ "fg"（前台窗）
 
 测试接口（测试_事件流.py 直接用）：
   emit(phase, verb, ...)   ← 也接受 emit('end','x', at=..., gate=...)
@@ -38,6 +41,10 @@ r"""事件流.py —— 动作事件流（运行\事件流.jsonl）：脊髓所�
 变异档（只给测试用，正常运行为空）：
   SPINE_EV_MUT=noflush  去掉每行 flush（写不落盘，一行一落必然红）
   SPINE_EV_MUT=seq1     seq 每次从 1 开始（续号必然红）
+目标窗补齐（2026-12-13，t6 / 成员 hud-emit，团队 spine-hud-finish）：
+  start 行的 target_hwnd 为空时，出口按「事件/命令行已带的线索 → 前台窗」自动补齐，并补 target_rect；
+  为什么在出口补：见下方「_target_for」前的段落。SPINE_EVT_TARGET=0 关闭自动补齐
+  （关掉后 rec 与加这层之前逐字一致，只是不多 target_src 那个键）。
 """
 import hashlib
 import json
@@ -588,6 +595,593 @@ def _put(rec):
                 pass
 
 
+# ── 2026-12-13（t6 / 成员 hud-emit，团队 spine-hud-finish）：start 行自动补齐目标窗 ──
+# 病根（用户 2026-12-13 16:09 原话：「根本就没发生，别的会话在测脊髓时根本没可视化，使用脊髓时
+# 根本没可视化」）：脊髓各动词的 start 行常常不带 target_hwnd，HUD 收到事件却没对象，屏幕上一个
+# 框都不画（hud_frame.log 实证 orphan_end verb='issue' hwnd=None）。生产账本 18,899 行 start 相
+# 统计：click 3245/带窗 1924、verify 294/64、status 541/7、mem 266/0、verbs 393/0、act 196/7、
+# scroll 183/64 —— 一半事件落在「没对象」里。病在各动词各记得各的，所以补齐放在**唯一出口**：
+# 谁传了就不动，谁没传就补 —— 任何用法（含走 HTTP 服务、子进程的）都出框。
+#
+# 口径（复用本机既有实现，不自己发明）：
+#   · rect 以 DWM 可见框为主（DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS=9）——
+#     eye-test\hud_frame.py:700-723 的 visible_rect 用的就是它（常量在 :657），事件 rect 与画框
+#     口径同源才不会偏。
+#   · DWM 拿不到才退 GetWindowRect，并**扣掉不可见缩放边框**：本机记事本实测
+#     GWR=(285,285,783,735) vs DWM=(292,285,776,728) → 逐边差 (7,0,7,7)，即 hint_d=7、
+#     四边 (左,上,右,下)=(7,0,7,7)。这两个数是实测的，不是猜的。
+#     （hud_frame.HINT_TOL = max(2.0, 8*SCALE) 是「两套坐标算不算同一扇窗」的容差，不是扣边框
+#      的量，别混用。最大化 Chromium 窗四周是 11px，扣 7 只对普通窗准 —— 所以 DWM 优先。）
+#   · DPI：本进程是 unaware 档（裸 GetWindowRect 得虚拟化坐标，×1.5：notepad 100/332 vs 真实
+#     150/498），量之前临时抬到 PMv2、量完复位 —— 与 脊髓统._ev_rect_of 同一手法，不永久改档
+#     （永久改会让 感官/动 的裸坐标换了单位）。
+#   · 来源优先级：① 事件/命令行已带的线索（target_hwnd → target 里的 hwnd → gate.target
+#     "hwnd:123" → argv --hwnd → argv --window 精确全标题 FindWindowW）
+#     ② GetForegroundWindow()。写 target_src 说明来源（arg / fg），拿不到就照旧写空。
+#   · rect 只在空着时补（按上面同一口径）；调用方给了就不动，两个理由：
+#       ① 脊髓统的 rect 是 GetWindowRect 口径（左/右/下各多 7px 不可见边框），事件改成 DWM 口径
+#          会让 测试_plan批量.py 的 Fh2（tol=2px，拿回执 window_rect 对事件 rect）变红；
+#       ② 用不着：hud_frame 正常路径是按 hwnd 自己 visible_rect() 重量 DWM 可见框，事件 rect 只在
+#          「窗口摸不到」时兜底（eye-test\hud_frame.py:1821-1860）。所以这边不改别人的数。
+#   · 「没有窗口语义」的动词（status/verbs/windows/mem/lease… 读命令）不补 —— 与
+#     脊髓统._EV_NO_TARGET_VERBS 同口径（那处注释：读状态也框一个窗＝假目标）。
+#   · 便宜：每事件最多一次 GetForegroundWindow + 一次量框；**不 EnumWindows 全扫、不模糊匹配
+#     标题**。补不上一律返回空，绝不抛异常打断动词主流程。
+_HINT_D = 7                       # 本机实测：GWR 与 DWM 可见框每边最多差 7px
+_HINT_SIDES = (7, 0, 7, 7)        # (左, 上, 右, 下)
+_DWMWA_EXTENDED_FRAME_BOUNDS = 9  # 与 hud_frame.py:657 同一个值
+# 与 脊髓统._EV_NO_TARGET_VERBS 同口径（那份是「判据 3 断言这批动词不带目标」的权威，这份跟着它）
+_START_NO_TARGET_VERBS = frozenset({
+    "status", "verbs", "windows", "list-windows", "mem", "lease",
+    "os", "ps", "ledger", "plan", "task", "sense", "lessons", "vitals",
+    "selfcheck", "gate", "models", "record", "arc", "icons", "popups",
+})
+_TGT = {"api": None, "argv": None, "rel": None}
+
+# ── 2026-12-13（t13 / 成员 hud-emit）：真耦合 —— 目标必须是这次动作真正作用的窗口 ──
+# 她的判词（用户 2026-12-13 17:22 原话）：「都要真耦合，要操作可视化」。t6 把「没目标就退前台窗」
+# 当兜底，实盘上就是**假耦合**：框冒出来了，框的却是「当时谁在前面」，不是它动手的地方。这里按
+# 动作语义把来源定死：
+#   · 坐标动词带落点 → WindowFromPoint(x,y) → GetAncestor(GA_ROOT)：src="pt"。**落点优先于
+#     命令行 --hwnd**——它真碰的地方才算目标。drag 看起点，起点拿不到才看终点。
+#   · 元素动词（act/find/elements/settext/see/menu/menupath/choose/verify/focus）→ 元素所属
+#     顶层窗（GA_ROOT）：src="elem"。元素句柄由调用方经 target.hwnd / target_hwnd 给；给不出
+#     就是**没目标**，不拿别的东西冒充。
+#   · 天生发给焦点窗的动词（key/keys/keyseq/type/hotkey/press，以及不带落点的 scroll）→ 前台窗，
+#     src="fg" 且 why="front_by_design"：这是**真目标**，与被禁掉的兜底前台分开记。
+#   · 其余推不出来 → 不写 target_hwnd，写 target_unknown:true，HUD 不画框（宁可不显示，不许假装）。
+#   · 老行为（一律退前台窗）只在 HUD_TARGET_FG_FALLBACK=1 时恢复，**默认关**。
+_COORD_VERBS = frozenset({"click", "rclick", "dbl", "dclick", "hover", "move", "drag", "scroll"})
+_ELEM_VERBS = frozenset({"act", "find", "elements", "settext", "see", "menu", "menupath",
+                         "choose", "verify", "focus"})
+_KEY_VERBS = frozenset({"key", "keys", "keyseq", "type", "hotkey", "press"})
+_GA_ROOT = 2
+_DESKTOP_CLASSES = frozenset({"progman", "workerw"})   # 桌面的根窗：点上去不算「有目标」
+
+
+def _fg_fallback_on():
+    """HUD_TARGET_FG_FALLBACK=1/on/true/yes 才恢复「退前台窗」；默认关（真耦合）。"""
+    try:
+        v = (os.environ.get("HUD_TARGET_FG_FALLBACK") or "").strip().lower()
+    except Exception:
+        return False
+    return v in ("1", "on", "true", "yes")
+
+
+def _tgt_on():
+    """SPINE_EVT_TARGET=0/off/false/no 关闭；没设或空值都算开（默认开）。"""
+    try:
+        v = (os.environ.get("SPINE_EVT_TARGET") or "").strip().lower()
+    except Exception:
+        return True
+    return v not in ("0", "off", "false", "no")
+
+
+def _api():
+    """user32 / dwmapi 句柄：第一次真要量框才建，平时连 ctypes 都不 import。"""
+    if _TGT["api"] is not None:
+        return _TGT["api"]
+    api = {}
+    try:
+        import ctypes
+        import ctypes.wintypes as wt
+        u = ctypes.WinDLL("user32", use_last_error=True)
+        u.GetForegroundWindow.argtypes = []
+        u.GetForegroundWindow.restype = ctypes.c_void_p
+        u.GetWindowRect.argtypes = [ctypes.c_void_p, ctypes.POINTER(wt.RECT)]
+        u.GetWindowRect.restype = ctypes.c_bool
+        u.FindWindowW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
+        u.FindWindowW.restype = ctypes.c_void_p
+        u.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+        u.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+        # 2026-12-13（t13）：真耦合要「这个落点上是谁」——一次 WindowFromPoint + 一次 GA_ROOT。
+        # 仍然不枚举窗口表（EnumWindows 全扫是明令禁止的），只问系统「这一点」。
+        u.WindowFromPoint.argtypes = [wt.POINT]
+        u.WindowFromPoint.restype = ctypes.c_void_p
+        u.GetAncestor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        u.GetAncestor.restype = ctypes.c_void_p
+        u.GetClassNameW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
+        u.GetClassNameW.restype = ctypes.c_int
+        u.GetCursorPos.argtypes = [ctypes.POINTER(wt.POINT)]
+        u.GetCursorPos.restype = ctypes.c_bool
+        u.IsWindow.argtypes = [ctypes.c_void_p]
+        u.IsWindow.restype = ctypes.c_bool
+        d = ctypes.WinDLL("dwmapi")
+        d.DwmGetWindowAttribute.argtypes = [ctypes.c_void_p, ctypes.c_uint,
+                                            ctypes.c_void_p, ctypes.c_uint]
+        d.DwmGetWindowAttribute.restype = ctypes.c_long
+        api = {"ctypes": ctypes, "wt": wt, "u": u, "d": d}
+    except Exception:
+        api = {}
+    _TGT["api"] = api       # 失败也记住（记成空表），不每个事件重试 import
+    return api
+
+
+def _hxnum(v):
+    """123 / "123" / "0x7b" / "hwnd:123" → int；认不出返回 None（bool 不算数）。"""
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, int):
+        return v or None
+    if isinstance(v, str):
+        s = v.strip().lower()
+        if s.startswith("hwnd:"):
+            s = s[5:].strip()
+        if not s:
+            return None
+        try:
+            n = int(s, 16) if s.startswith("0x") else int(s)
+        except Exception:
+            return None
+        return n or None
+    return None
+
+
+def _argv():
+    """本进程命令行里的 --key value（缓一次；argv 不会变）。"""
+    if _TGT["argv"] is None:
+        d = {}
+        try:
+            a = sys.argv
+            for i in range(1, len(a) - 1):
+                if isinstance(a[i], str) and a[i].startswith("--"):
+                    d[a[i]] = a[i + 1]
+        except Exception:
+            pass
+        _TGT["argv"] = d
+    return _TGT["argv"]
+
+
+def _rel_on():
+    """本次命令行带了 `--rel` 吗？—— 决定 --x/--y 是客户区相对还是屏幕绝对。
+
+    2026-12-13（t14 红1）：`--rel` 在 脊髓统.py 的 guard_common 里由
+    `坐标.client_to_screen(句柄, x, y)` 现换算，所以事件里的 (x,y) 对 --rel 而言是
+    **窗口客户区相对**坐标。它是坐标语义的唯一开关，必须逐字识别（含 `--rel=0` 关）。
+    """
+    if _TGT.get("rel") is None:
+        r = False
+        try:
+            for s in sys.argv:
+                if not isinstance(s, str):
+                    continue
+                if s == "--rel":
+                    r = True
+                    break
+                if s.startswith("--rel="):
+                    r = s.split("=", 1)[1].strip().lower() not in ("0", "false", "no", "off", "")
+                    break
+        except Exception:
+            r = False
+        _TGT["rel"] = r
+    return _TGT["rel"]
+
+
+def _clue_hwnd(target, gate):
+    """① 事件/命令行已带的窗口线索。只精确命中：不枚举窗口表、不模糊匹配标题。"""
+    if isinstance(target, dict):
+        for k in ("hwnd", "target_hwnd", "window_hwnd"):
+            h = _hxnum(target.get(k))
+            if h:
+                return h
+    if isinstance(gate, dict):
+        h = _hxnum(gate.get("target"))    # 闸判的就是这扇窗："hwnd:123" / "none"
+        if h:
+            return h
+    av = _argv() or {}
+    h = _hxnum(av.get("--hwnd"))
+    if h:
+        return h
+    t = av.get("--window")
+    if isinstance(t, str) and t.strip():
+        api = _api()
+        u = api.get("u")
+        if u:
+            try:
+                h = int(u.FindWindowW(None, t.strip()) or 0)
+            except Exception:
+                h = 0
+            if h:
+                return h
+    return None
+
+
+def _argv_window_hwnd():
+    """命令行**声明**的目标窗：`--hwnd N` / `--window N|标题`（精确命中）。不看 target/gate。
+
+    与 `_clue_hwnd` 的分工：那个是「任何来源的线索」（含脊髓统回传给事件的 target.hwnd）；
+    坐标动词要判「声明窗 vs 落点窗」是否同一扇，只认**调用方命令行里说的那扇**，
+    否则脊髓统把命中的窗回填进 target.hwnd，就变成自己跟自己比、永远相等。
+    """
+    av = _argv() or {}
+    h = _hxnum(av.get("--hwnd"))
+    if h:
+        return h
+    t = av.get("--window")
+    if t is None:
+        return None
+    s = str(t).strip()
+    if not s:
+        return None
+    h = _hxnum(s)                    # --window 也吃 hwnd（十进制或 0x 前缀）
+    if h:
+        return h
+    api = _api()
+    u = api.get("u")
+    if not u:
+        return None
+    try:
+        return int(u.FindWindowW(None, s) or 0) or None
+    except Exception:
+        return None
+
+
+def _fg_hwnd():
+    """② 前台窗：一次 GetForegroundWindow（不扫列表）。"""
+    api = _api()
+    u = api.get("u")
+    if not u:
+        return None
+    try:
+        return int(u.GetForegroundWindow() or 0) or None
+    except Exception:
+        return None
+
+
+def _pt_of(at):
+    """事件里的落点 → (x, y) 物理像素。at 可能是 dict（logical/physical）、list/tuple 或 {x,y}。
+
+    物理优先：脊髓统 的落点契约里 physical 才是 WindowFromPoint 吃得下的那套（与 _meas 同一口径）。
+    """
+    try:
+        if isinstance(at, dict):
+            p = at.get("physical") or at.get("phys")
+            if isinstance(p, (list, tuple)) and len(p) >= 2:
+                return int(round(float(p[0]))), int(round(float(p[1])))
+            if at.get("x") is not None and at.get("y") is not None:
+                return int(round(float(at["x"]))), int(round(float(at["y"])))
+            p = at.get("logical") or at.get("log")
+            if isinstance(p, (list, tuple)) and len(p) >= 2:
+                return int(round(float(p[0]))), int(round(float(p[1])))
+            return None
+        if isinstance(at, (list, tuple)) and len(at) >= 2:
+            return int(round(float(at[0]))), int(round(float(at[1])))
+    except Exception:
+        return None
+    return None
+
+
+def _cursor():
+    api = _api()
+    u, wt, ct = api.get("u"), api.get("wt"), api.get("ctypes")
+    if not (u and wt and ct):
+        return None
+    try:
+        p = wt.POINT()
+        if not u.GetCursorPos(ct.byref(p)):
+            return None
+        return int(p.x), int(p.y)
+    except Exception:
+        return None
+
+
+def _xy_of(s):
+    """"300,320" / "300 320" / [300,320] → (300, 320)；读不出 None。"""
+    try:
+        if isinstance(s, (list, tuple)) and len(s) >= 2:
+            return int(round(float(s[0]))), int(round(float(s[1])))
+        t = str(s or "").replace("，", ",").strip()
+        if "," in t:
+            a, b = t.split(",", 1)
+        else:
+            p = t.split()
+            if len(p) < 2:
+                return None
+            a, b = p[0], p[1]
+        return int(round(float(a))), int(round(float(b)))
+    except Exception:
+        return None
+
+
+def _argv_pt():
+    """命令行落点：--x/--y（本机惯例，物理像素）；drag 用 --from "x,y"。带 --rel 就加当前光标。"""
+    av = _argv() or {}
+    xs, ys = av.get("--x"), av.get("--y")
+    if xs is None or ys is None:
+        f = _xy_of(av.get("--from")) or _xy_of(av.get("--pos"))
+        if f:
+            return f                     # drag --from "300,320"：起点就是落点
+        return None
+    try:
+        x, y = float(xs), float(ys)
+    except Exception:
+        return None
+    if av.get("--rel") is not None:
+        c = _cursor()
+        if not c:
+            return None
+        x, y = x + c[0], y + c[1]
+    return int(round(x)), int(round(y))
+
+
+def _root(hwnd):
+    """→ 顶层窗（GetAncestor(GA_ROOT)）。拿不到就原值。"""
+    api = _api()
+    u, ct = api.get("u"), api.get("ctypes")
+    if not (u and ct and hwnd):
+        return int(hwnd or 0) or None
+    try:
+        r = int(u.GetAncestor(ct.c_void_p(int(hwnd)), _GA_ROOT) or 0)
+        return r or (int(hwnd) or None)
+    except Exception:
+        return int(hwnd) or None
+
+
+def _class_of(hwnd):
+    api = _api()
+    u, ct = api.get("u"), api.get("ctypes")
+    if not (u and ct and hwnd):
+        return ""
+    try:
+        buf = ct.create_unicode_buffer(256)
+        n = u.GetClassNameW(ct.c_void_p(int(hwnd)), buf, 256)
+        return (buf.value if n else "") or ""
+    except Exception:
+        return ""
+
+
+_GWL_EXSTYLE = -20
+_WS_EX_NOACTIVATE = 0x08000000      # 按设计不接焦点
+_WS_EX_TRANSPARENT = 0x00000020     # 鼠标穿透
+
+
+def _is_input_overlay(hwnd):
+    """这一点上的窗是不是「不吃鼠标的覆盖层」（点下去会穿透到它下面那扇）。
+
+    2026-12-13（t14 红1 第二半）：`WindowFromPoint` 回答的是「这一点上盖着谁」，不是
+    「这一点上的鼠标事件最终归谁」。实测 DSH 的
+    `Microsoft.UI.Content.PopupWindowSiteBridge`（ex=0x8200000，带 WS_EX_NOACTIVATE）
+    在屏幕中部盖着记事本：点命中它，但真点下去焦点落在记事本控件里（同一条 end 行的
+    回读「落点矩形=[1489,681,1649,801]」「同一扇窗=True（28050854→None）」），于是
+    start 行框了一扇没被碰过的窗 —— 红1 的第二半就在这。判据只用两条离屏性质
+    （各一次 GetWindowLongW，不枚举）：WS_EX_NOACTIVATE／WS_EX_TRANSPARENT。
+    """
+    api = _api()
+    u, ct = api.get("u"), api.get("ctypes")
+    if not (u and ct and hwnd):
+        return False
+    try:
+        ex = int(u.GetWindowLongW(ct.c_void_p(int(hwnd)), _GWL_EXSTYLE)) & 0xFFFFFFFF
+    except Exception:
+        return False
+    return bool(ex & (_WS_EX_NOACTIVATE | _WS_EX_TRANSPARENT))
+
+
+def _hwnd_at(pt):
+    """(x, y) → 这一点上真正吃到输入的顶层窗；桌面/壁纸不算目标（返回 None）。
+
+    只做一次 WindowFromPoint + 一次 GA_ROOT（**不 EnumWindows**）。WindowFromPoint 对不感知
+    档的进程按虚拟化坐标解释，所以量之前临时抬 PMv2、量完复位上一档真实值（同 _meas 手法）。
+    """
+    if not pt:
+        return None
+    api = _api()
+    u, wt, ct = api.get("u"), api.get("wt"), api.get("ctypes")
+    if not (u and wt and ct):
+        return None
+    old = None
+    try:
+        try:
+            old = u.SetThreadDpiAwarenessContext(ct.c_void_p(-4))        # PMv2
+        except Exception:
+            old = None
+        try:
+            h = int(u.WindowFromPoint(wt.POINT(int(pt[0]), int(pt[1]))) or 0)
+        except Exception:
+            h = 0
+        if not h:
+            return None
+        h = _root(h) or h
+        if _class_of(h).strip().lower() in _DESKTOP_CLASSES:
+            return None         # 落在桌面上：没有「这扇窗」，不拿桌面冒充目标
+        return int(h) or None
+    except Exception:
+        return None
+    finally:
+        if old is not None:
+            try:
+                u.SetThreadDpiAwarenessContext(ct.c_void_p(old))
+            except Exception:
+                pass
+
+
+def _meas(hwnd):
+    """hwnd → [x, y, w, h]（物理像素，DWM 可见框优先，退 GWR 扣不可见边框）。量不到 None。"""
+    api = _api()
+    u, d, wt = api.get("u"), api.get("d"), api.get("wt")
+    if not (u and d and wt):
+        return None
+    ctypes = api["ctypes"]
+    old = None
+    try:
+        try:
+            old = u.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))   # PMv2
+        except Exception:
+            old = None
+        r = wt.RECT()
+        src = None
+        try:
+            if d.DwmGetWindowAttribute(ctypes.c_void_p(hwnd), _DWMWA_EXTENDED_FRAME_BOUNDS,
+                                      ctypes.byref(r), ctypes.sizeof(r)) == 0:
+                src = "dwm"
+        except Exception:
+            src = None
+        if src is None:
+            if not u.GetWindowRect(ctypes.c_void_p(hwnd), ctypes.byref(r)):
+                return None
+            src = "gwr"
+        l, t, rr, b = int(r.left), int(r.top), int(r.right), int(r.bottom)
+        if src == "gwr":
+            l += _HINT_SIDES[0]
+            t += _HINT_SIDES[1]
+            rr -= _HINT_SIDES[2]
+            b -= _HINT_SIDES[3]
+        if rr - l <= 0 or b - t <= 0:
+            return None
+        return [l, t, rr - l, b - t]
+    except Exception:
+        return None
+    finally:
+        if old is not None:
+            try:
+                u.SetThreadDpiAwarenessContext(ctypes.c_void_p(old))   # 复位，别改别人的档位
+            except Exception:
+                pass
+
+
+def _pt_in_rect(pt, rect):
+    """落点 (x, y) 是否在这扇窗的物理矩形 [x, y, w, h] 里（含边界）。任一侧缺就 False。"""
+    try:
+        if not pt or not rect or len(rect) != 4:
+            return False
+        x, y = int(pt[0]), int(pt[1])
+        l, t, w, h = (int(v) for v in rect)
+        return l <= x <= l + w and t <= y <= t + h
+    except Exception:
+        return False
+
+
+def _target_for(ph, verb, target, gate, target_hwnd, target_rect, at=None):
+    """start 行 → (hwnd, rect, src, why, unknown)。
+
+    2026-12-13（t13）：改成**真耦合**——目标必须是这次动作真正作用的窗口，推不出来就写空
+    （unknown=True），不再无条件退前台窗。关掉（SPINE_EVT_TARGET=0）时不补，返回与 _num/_rect4
+    逐字一致（src/why 都是 None、unknown=False），和改前逐字相同。
+    """
+    hw = _num(target_hwnd)
+    rc = _rect4(target_rect)
+    try:
+        if ph != "start" or not _tgt_on():
+            return hw, rc, None, None, False
+        v = str(verb or "").strip().lower()
+        if v in _START_NO_TARGET_VERBS:
+            # 查询类：没有「它动手的那个窗」，一个都不写（HUD 不画框）
+            return None, None, None, "query_no_target", bool(not hw)
+        src = None
+        why = None
+        # ① 天生发给焦点窗的动词（key/keys/keyseq/type/hotkey/press）：**前台窗就是真目标**——
+        #    键跟着焦点走，不跟着 --window 走；所以调用方给了 hwnd 也要以前台为准，
+        #    否则又是「框了打算去的窗、键其实打在别处」。写清 target_why 与 ⑤ 的兜底区分开。
+        if v in _KEY_VERBS:
+            h = _fg_hwnd()
+            if h:
+                hw, src, why = h, "fg", "front_by_design"
+            elif hw:
+                src, why = "fg", "front_by_design_assumed"
+        # ② 坐标动词：落点是它真碰的地方 —— 优先于任何 --hwnd（那只是「本来打算」）
+        #    2026-12-13（t14 红1，根因）：`--rel` 时 --x/--y 是**客户区相对**坐标，
+        #    guard_common 里才由 client_to_screen(句柄, x, y) 换算成屏幕点。以前不分 rel，
+        #    一律把原始 (x,y) 当屏幕坐标去 WindowFromPoint：等于把 (100,100) 当成屏幕左上角，
+        #    落到谁头上就框谁 —— 实测带 --rel 时框成了前台 DSH（`src pt rect [206,80,2241,1222]`），
+        #    落到桌面就一个 src 都不写。rel 的唯一正确语义是「点的是调用方声明的这扇窗里的点」，
+        #    所以 rel 下点命中一律不做，目标只取声明窗（--window/--hwnd/target/gate.target）；
+        #    声明窗都没有时 guard_common 必然回 rc=2 rel_to_window（红2），这时必须写空 ——
+        #    start 行先于守卫落盘，写个窗进去就是给一个注定被拒的动作画假框。
+        if v in _COORD_VERBS:
+            rel = _rel_on()
+            pt = None if rel else (_pt_of(at) or _argv_pt())
+            if rel:
+                h = hw or _clue_hwnd(target, gate)
+                if h:
+                    hw = _root(h) or h
+                    src, why = "pt_client", "rel_client_in_window"
+                else:
+                    return None, None, None, "rel_needs_window", True
+            if v == "drag" and pt:
+                h = _hwnd_at(pt)
+                if not h:
+                    av = _argv() or {}
+                    try:
+                        p2 = _pt_of({"physical": [int(av.get("--x2", "0")), int(av.get("--y2", "0"))]})
+                    except Exception:
+                        p2 = None
+                    h = _hwnd_at(p2) if p2 else None
+                if h:
+                    hw, src, why = h, "pt_abs", "point_hit_abs"
+            elif pt:
+                h = _hwnd_at(pt)
+                dhint = _root(_argv_window_hwnd()) or None      # 调用方**声明**的窗（--window/--hwnd）
+                if dhint and h and _root(h) != dhint:
+                    # 声明的窗被别的窗盖住了：脊髓统 guard_common 的「坐标不在窗口上」会直接拒、
+                    # 连鼠标都不动（实测 end 行 why=「坐标不在窗口 'note.txt - Notepad' 上
+                    # （落点窗口='DeepSeek Harness'），已拒绝、未移动鼠标」）。注定被拒的动作
+                    # 不许留框 —— 这就是红2 的同一类假框，坐标语义那边有守卫，这里按守卫判。
+                    if _is_input_overlay(h):
+                        # 例外：盖着的是不吃鼠标的覆盖层（WS_EX_NOACTIVATE/TRANSPARENT），
+                        # 点会穿透到声明窗，守卫也放行 —— 按声明窗记。
+                        hw, src, why = dhint, "arg", "window_hint_over_overlay"
+                    else:
+                        return None, None, None, "point_off_declared_window", True
+                elif dhint and h:
+                    hw, src, why = dhint, "arg", "declared_window_on_top"
+                elif dhint and not h:
+                    return None, None, None, "point_hit_none", True   # 落到桌面/无窗：同样注定被拒
+                elif h:
+                    hw, src, why = h, "pt_abs", "point_hit_abs"
+            if not hw and v == "scroll" and not rel:
+                # 没带落点的滚轮：系统把它交给**焦点窗口**——这就是真目标，不是兜底
+                h = _fg_hwnd()
+                if h:
+                    hw, src, why = h, "fg", "wheel_to_focus"
+        # ③ 元素动词：元素所属顶层窗（调用方经 target/target_hwnd 给句柄，归一 GA_ROOT）。
+        #    给了 hwnd 也照走：元素句柄常是子窗，必须换成顶层窗才算「这一笔贴谁」。
+        if not src and v in _ELEM_VERBS:
+            h = _num(target_hwnd) or _clue_hwnd(target, gate)
+            h = _root(h) if h else None
+            if h:
+                hw, src, why = h, "elem", "element_window"
+        # ③ 已带的窗口线索（--hwnd / gate.target / --window 精确命中）
+        if not hw:
+            h = _clue_hwnd(target, gate)
+            if h:
+                hw = _root(h)
+                src, why = "arg", "given_window"
+        # ④ 老兜底（一律退前台窗）：默认关；HUD_TARGET_FG_FALLBACK=1 才恢复
+        if not hw and _fg_fallback_on():
+            h = _fg_hwnd()
+            if h:
+                hw, src, why = h, "fg", "fg_fallback"
+        if not hw:
+            # 拿不到就不写：宁可不显示，也不许假装（HUD 见不到 target_hwnd 就不画框）
+            return None, None, None, why or "no_target", True
+        if not rc or (hw and _num(target_hwnd) and hw != _num(target_hwnd)):
+            rc = _meas(hw)          # 只补空的；换了窗口（key 以前台为准）就按新窗口重量，
+                                    # 否则会出现「hwnd 是这扇、rect 是那扇」的错配
+        return hw, rc, src, why, False
+    except Exception:
+        return hw, rc, None, None, False   # 补不上就照旧写空，绝不打断动词主流程
+
+
 def emit(phase, verb, target=None, at=None, gate=None, state=None, ms=None,
          why="", pid=None, trace=None, target_hwnd=None, target_rect=None):
     """所有动词共用的唯一写入口。返回写下的 seq；写不进返回 None（动作不受影响）。
@@ -598,18 +1192,37 @@ def emit(phase, verb, target=None, at=None, gate=None, state=None, ms=None,
     「这一笔贴谁」。原来这两个字段只藏在 end 行的回执 data.target 里，HUD 只好用「start 空就等
     end 补」的降级路径，于是看见动作的时间从「落下那一刻」推后到「动作做完」。加的是两个纯追加
     字段：老写者不传就是 null，老读者不看就当没这回事（schema 只增不改）。
+
+    2026-12-13（t6 / hud-emit）：「老写者不传就是 null」在实盘上就是「一半事件没对象、屏幕上一个框
+    都没有」。所以在出口兜底：start 行没传窗口就按 _target_for 自动补齐（线索 → 前台窗），并多写
+    一个 target_src 说明来源。传了的原样不动；SPINE_EVT_TARGET=0 关掉后逐字退回改前行为。
+
+    2026-12-13（t13 / hud-emit）：**真耦合**。t6 的「线索 → 前台窗」在实盘上是假耦合（框冒出来了，
+    框的却是当时谁在前面）。现在目标只认「它真正作用的那扇窗」：坐标动词 → WindowFromPoint 落点
+    （src="pt"）；元素动词 → 元素顶层窗（src="elem"）；天生发给焦点窗的 key 类 → src="fg" 且
+    target_why="front_by_design"；推不出来就不写 target_hwnd、写 target_unknown:true，HUD 不画框。
+    老的一律退前台只在 HUD_TARGET_FG_FALLBACK=1 时恢复（默认关）。
     """
     try:
         ph = str(phase or "").strip().lower()
         if ph not in ("start", "end", "error"):
             ph = "end"
+        _hw, _rc, _src, _tw, _unk = _target_for(ph, verb, target, gate, target_hwnd,
+                                                target_rect, at=at)
         rec = {"ts": _now_ts(), "phase": ph, "verb": str(verb or "")[:64],
                "target": target, "at": at, "gate": gate,
                "state": state if ph == "end" else None,
                "ms": _ms(ms), "why": str(why or "")[:300],
                "pid": int(pid if pid is not None else os.getpid()),
                "trace": (str(trace) if trace else None),
-               "target_hwnd": _num(target_hwnd), "target_rect": _rect4(target_rect)}
+               "target_hwnd": _hw, "target_rect": _rc}
+        if _src:
+            rec["target_src"] = _src     # 关掉补齐时连这个键都不多，rec 与改前逐字一致
+        if _tw:
+            rec["target_why"] = _tw      # 为什么是这扇窗（pt/elem/fg 的二级说明）
+        if _unk:
+            # 查询类/推不出目标：HUD 读到这个键就知道「这一笔没有可框的窗」，不许猜
+            rec["target_unknown"] = True
         return _put(rec)
     except Exception:
         return None

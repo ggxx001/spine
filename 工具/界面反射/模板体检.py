@@ -23,28 +23,16 @@ ELEM = os.path.join(HERE, "学习到的元素.json")
 
 
 def windows_now():
-    out = []
-    u = ctypes.windll.user32
-    u.EnumWindows.argtypes = [ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM), wintypes.LPARAM]
-    u.GetWindowTextLengthW.argtypes = [wintypes.HWND]
-    u.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
-    u.IsWindowVisible.argtypes = [wintypes.HWND]
-    u.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    """可见、有标题的顶层窗口 [{"hwnd","title","rect":[l,t,r,b]}]。
 
-    def cb(hwnd, _lp):
-        if u.IsWindowVisible(hwnd):
-            n = u.GetWindowTextLengthW(hwnd)
-            if n > 0:
-                buf = ctypes.create_unicode_buffer(n + 1)
-                u.GetWindowTextW(hwnd, buf, n + 1)
-                r = wintypes.RECT()
-                u.GetWindowRect(hwnd, ctypes.byref(r))
-                out.append({"hwnd": int(hwnd), "title": buf.value,
-                            "rect": [r.left, r.top, r.right, r.bottom]})
-        return True
-
-    u.EnumWindows(u.EnumWindows.argtypes[0](cb), 0)
-    return out
+    2026-12-13 core-window-enum-clones：枚举收口到 `窗口表.列举(过滤="有标题")`；
+    原来在这里给 u 设的那一坨 argtypes 一并删掉——进程级原型不该由体检脚本决定。
+    """
+    import 窗口表
+    return [{"hwnd": int(w["hwnd"]), "title": w["title"],
+             "rect": [int(w["rect_ltrb"][0]), int(w["rect_ltrb"][1]),
+                      int(w["rect_ltrb"][2]), int(w["rect_ltrb"][3])]}
+            for w in 窗口表.安全列举(过滤="有标题", 排序="z")]
 
 
 def inside(pt, rect, pad=2):

@@ -50,6 +50,11 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 BASE = os.path.dirname(HERE)                     # D:\嘎嘎大鱼
 
+# 2026-12-13（act-four-lock-and-pid-impls）：文件锁与判活的唯一实现（叶子模块）。
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)                     # 被 spec 加载时同目录未必在 sys.path 上
+import 锁 as _文件锁
+
 # 测试把它整体替换成临时目录；函数内部一律走 _root()，不在导入期固化。
 ROOT = os.path.join(HERE, "任务")
 
@@ -155,39 +160,13 @@ def _lock_pid(path):
 
 
 def _pid_alive(pid):
-    """进程还活着吗（Windows 走 OpenProcess/GetExitCodeProcess，别的平台 os.kill(pid,0)）。
+    """进程还活着吗。实现已收口到 `锁.pid_alive`（2026-12-13，act-four-lock-and-pid-impls）。
 
     为什么必须判活：`taskkill /F` 打掉的驱动进程会留下锁文件；只按「锁龄 >120s」定性的话，
     被强杀后 120 秒内的续跑全被判 busy——判定 2/4 要的「杀掉、重启、接着跑」就断了。
-    这里 pid 已死就立刻认定残锁、清掉，pid 还活着才让调用方等或撤。
+    这里保留薄壳只因为别处按名字调它；口径（问不出来＝不在）与原实现一致。
     """
-    try:
-        pid = int(pid)
-    except (TypeError, ValueError):
-        return False
-    if pid <= 0:
-        return False
-    if os.name != "nt":
-        try:
-            os.kill(pid, 0)
-            return True
-        except OSError:
-            return False
-    try:
-        import ctypes
-        k = ctypes.windll.kernel32
-        h = k.OpenProcess(0x1000, False, pid)      # PROCESS_QUERY_LIMITED_INFORMATION
-        if not h:
-            return False
-        try:
-            code = ctypes.c_ulong(0)
-            if not k.GetExitCodeProcess(h, ctypes.byref(code)):
-                return False
-            return code.value == 259               # STILL_ACTIVE
-        finally:
-            k.CloseHandle(h)
-    except Exception:
-        return False
+    return _文件锁.pid_alive(pid, on_error=False)
 
 
 class _Lock(object):
@@ -210,50 +189,33 @@ class _Lock(object):
         self.stale_why = ""
 
     def __enter__(self):
-        try:
-            os.makedirs(os.path.dirname(self.path), exist_ok=True)
-        except OSError:
-            pass
-        for attempt in (0, 1):
-            try:
-                fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
-            except FileExistsError:
-                owner = _lock_info(self.path)
-                age = _lock_age(self.path)
-                opid = _lock_pid(self.path)
-                why = ""
-                if attempt == 0:
-                    if opid and not _pid_alive(opid):
-                        why = "持有者 pid=%d 已不在，清残锁" % opid
-                    elif age is not None and age > LOCK_STALE_S:
-                        why = "锁龄 %.0fs > %.0fs，按陈旧强取" % (age, LOCK_STALE_S)
-                if why:
-                    try:
-                        os.remove(self.path)
-                    except OSError:
-                        pass
-                    self.stale_taken = True
-                    self.stale_why = why
-                    continue
-                raise 簿错("busy",
-                          "任务 %s 正被别的进程驱动：锁 %s（%s，龄 %.0fs）；等它结束，"
-                          "或确认那个进程死了再删锁"
-                          % (self.tid, self.path, owner or "内容读不出",
-                             age if age is not None else -1.0), rc=4)
-            else:
-                try:
-                    os.write(fd, ("pid=%d ts=%s\n" % (os.getpid(), _now())).encode("utf-8"))
-                finally:
-                    os.close(fd)
-                self.held = True
-                return self
-        raise 簿错("busy", "抢不到锁：%s" % self.path, rc=4)
+        # 口径原样：死 pid 立刻清（120s 内也能续跑）、活 pid 只有锁龄 >120s 才清、
+        # 判陈旧最多判 1 次、EACCES 不许咽（raise 出去）。实现走 `锁.acquire`。
+        h = _文件锁.acquire(
+            self.path, attempts=2, stale_s=LOCK_STALE_S, stale_live_pid_s=LOCK_STALE_S,
+            stale_max_probes=1, assume_stale_without_age=False,
+            check_pid=True, self_pid_stale=False, poll_s=0.0,
+            retry_on_busy=False, eacces="raise", mode=0o644,
+            content="pid=%d ts=%s\n" % (os.getpid(), _now()))
+        if not h:
+            owner = _lock_info(self.path)
+            age = _lock_age(self.path)
+            raise 簿错("busy",
+                       "任务 %s 正被别的进程驱动：锁 %s（%s，龄 %.0fs）；等它结束，"
+                       "或确认那个进程死了再删锁"
+                       % (self.tid, self.path, owner or "内容读不出",
+                          age if age is not None else -1.0), rc=4)
+        self._token = h.token
+        self.held = True
+        self.stale_taken = bool(h.stale_taken)
+        self.stale_why = h.stale_why or ""
+        return self
 
     def __exit__(self, *exc):
         if self.held:
             try:
-                os.remove(self.path)
-            except OSError:
+                _文件锁.release(self.path, getattr(self, "_token", ""), retries=3)
+            except Exception:
                 pass
             self.held = False
         return False

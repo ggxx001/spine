@@ -279,18 +279,25 @@ def case_cdp():
         r1 = T.web_click(WIN, "stub", dry=False)
         r2 = T.web_type(WIN, "hello")
         r3 = T.web_key(WIN, "ENTER")
-        r4 = T.web_click_selector(WIN, "#btn")
+        r4 = T.web_click_selector(WIN, "#btn", dry=False)
         for tag, r in (("web_click", r1), ("web_type", r2), ("web_key", r3), ("web_click_selector", r4)):
             fact("B idle=0.5s %s state=refused" % tag, r.get("state") == "refused", r)
             fact("B idle=0.5s %s gate_target=yield" % tag, r.get("gate_target") == "yield", r)
         fact("B idle=0.5s CDP 一个事件都没发（桩计数=0）", len(FakeCDP.sent) == 0, FakeCDP.sent)
+        # 2026-12-13（fix-webgate）：dry=True 的老语义是「只算不点」——它本来就该在闸之前返回，
+        # 不查闸也不发事件。这条反向断言守住它，免得上面那条 dry=False 被误读成「dry 也得被拒」。
+        r4d = T.web_click_selector(WIN, "#btn")
+        fact("B idle=0.5s dry=True 仍返回 would_click（不查闸）",
+             r4d.get("dry") is True and r4d.get("would_click") is True
+             and r4d.get("state") != "refused", r4d)
+        fact("B idle=0.5s dry=True 也没发事件", len(FakeCDP.sent) == 0, FakeCDP.sent)
 
         set_idle(30)
         FakeCDP.sent = []
         r1 = T.web_click(WIN, "stub", dry=False)
         r2 = T.web_type(WIN, "hello")
         r3 = T.web_key(WIN, "ENTER")
-        r4 = T.web_click_selector(WIN, "#btn")
+        r4 = T.web_click_selector(WIN, "#btn", dry=False)
         fact("B idle=30s web_click ok", r1.get("ok") is True, r1)
         fact("B idle=30s web_type ok", r2.get("ok") is True, r2)
         fact("B idle=30s web_key ok", r3.get("ok") is True, r3)

@@ -52,6 +52,11 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+# 2026-12-13（locate-token-policy-divergent P1）：凭据文件名/读法/认头/比较统一在 凭据.py。
+import 凭据 as _凭据
+# 2026-12-13（locate-vision-three-outlets P1）：回执形状/超时/失败分类统一在 视觉契约.py。
+import 视觉契约 as VC
+
 # ==== DPI 感知：截图坐标与屏幕物理像素同一坐标系 ====
 try:
     import ctypes as _ct
@@ -86,6 +91,10 @@ IDLE_EXIT = float(os.environ.get("SPINE_VISION_IDLE_EXIT") or 600)
 # 却让 OCR 线程和 CUDA 上下文抢同一台机器的 CPU 与显存带宽。要 GPU 就用 --dev cuda / SPINE_VISION_DEV=cuda。
 DEV = (os.environ.get("SPINE_VISION_DEV") or "cpu").strip().lower()
 TOKEN_FILE = os.environ.get("SPINE_VISION_TOKEN_FILE") or os.path.join(_HERE, "spine-token.txt")
+# 2026-12-13（locate-token-policy-divergent P1）：TOKEN_FILE 只在「显式指定」时才算唯一真源
+# （环境变量 SPINE_VISION_TOKEN_FILE 或 --token-file）；否则交给 凭据.py 按候选顺序找
+# （spine-token.txt → 服务token.txt），不再只认 spine-token.txt 一个文件名。
+_TOKEN_OVERRIDE = bool((os.environ.get("SPINE_VISION_TOKEN_FILE") or "").strip())
 LOG_FILE = os.environ.get("SPINE_VISION_LOG") or os.path.join(_HERE, "视觉进程.log")
 
 _C_START = time.time()
@@ -216,7 +225,8 @@ _SPEC = {
     "growth_stable_s": dict(default=300.0, lo=0.0, hi=3600.0, file="growth_stable_s"),
     "growth_freeze_max_s": dict(default=900.0, lo=60.0, hi=86400.0, file="growth_freeze_max_s"),
     "base_fallback_s": dict(default=12.0, lo=0.0, hi=3600.0, file="base_fallback_s"),
-    "ready_wait_s": dict(default=30.0, lo=0.0, hi=300.0, file="ready_wait_s"),
+    "ready_wait_s": dict(default=float(VC.TIMEOUT_S["worker_ready"]), lo=0.0, hi=300.0,
+                         file="ready_wait_s"),
     "drain_wait_s": dict(default=10.0, lo=0.0, hi=300.0, file="drain_wait_s"),
 }
 
@@ -420,29 +430,43 @@ def restart_plan(history, now, max_n=RESTART_MAX, window_s=RESTART_WINDOW_S, ste
             "wait_s": float(steps[min(n, len(steps) - 1)])}
 
 
-def decide_action(*, dev, action_cfg, now, last_action_at, cooldown_s=OVER_COOLDOWN_S, restart=None):
-    """超限时做什么：返回 (action, reason)，action ∈ {"none","alert","downgrade","restart"}。
+def decide_action(*, dev, action_cfg, now, last_action_at, cooldown_s=OVER_COOLDOWN_S, restart=None,
+                  reason_prefix="over_budget", cooldown_reason="cooldown", restart_reason=None):
+    """超限/增长时做什么：返回 (action, reason)，action ∈ {"none","alert","downgrade","restart"}。
 
     - downgrade（默认）：cuda 档真降成 cpu；已是 cpu 档无可降 → 只告警。
     - restart：受 restart_plan 的上限/退避约束，预算用完就只告警。
     - alert：只告警。
     - 同一超限态里两次动作间隔 ≥ cooldown_s，冷却中返回 "none"（不重复动手）。
+
+    **2026-12-13 去重（sense-action-pick-dupe）**：这是「超限预算」与「增长回收」共用的唯一
+    分支表。growth_step 尾段不再自己写一遍 downgrade/restart/alert 与冷却判定，改为带下面三个
+    **可选**参数调用本函数——默认值就是改造前超限预算那一套（reason_prefix="over_budget"、
+    cooldown_reason="cooldown"、restart_reason=None），既有调用方与文案一个字都不动。
+
+    - reason_prefix：非 restart 三种结局的前缀，超限预算用 "over_budget"，增长回收用 "growth_reclaim"。
+    - cooldown_reason：冷却中返回的 reason，超限预算 "cooldown"，增长回收 "growth_cooldown"。
+    - restart_reason：restart 放行时的整段 reason；给了就用它（增长回收的文案带涨幅，
+      由调用点按自己的 pct 拼），不给就按默认 "…:restart(nth=…,wait=…s)"。
     """
     if last_action_at and (float(now) - float(last_action_at)) < float(cooldown_s):
-        return "none", "cooldown"
+        return "none", cooldown_reason
+    prefix = str(reason_prefix or "over_budget")
     cfg = str(action_cfg or "downgrade").strip().lower()
     if cfg not in ACTION_CFGS:
         cfg = "downgrade"
     if cfg == "downgrade":
         if str(dev or "").lower() == "cuda":
-            return "downgrade", "over_budget:cuda->cpu"
-        return "alert", "over_budget:already_cpu"
+            return "downgrade", prefix + ":cuda->cpu"
+        return "alert", prefix + ":already_cpu"
     if cfg == "restart":
         rp = restart or {"allow": True, "wait_s": 0.0, "nth": 1, "in_window": 0}
         if not rp.get("allow"):
-            return "alert", "over_budget:restart_capped(in_window=%s)" % (rp.get("in_window"),)
-        return "restart", "over_budget:restart(nth=%s,wait=%ss)" % (rp.get("nth"), int(rp.get("wait_s") or 0))
-    return "alert", "over_budget:alert_only"
+            return "alert", prefix + ":restart_capped(in_window=%s)" % (rp.get("in_window"),)
+        if restart_reason:
+            return "restart", str(restart_reason)
+        return "restart", prefix + ":restart(nth=%s,wait=%ss)" % (rp.get("nth"), int(rp.get("wait_s") or 0))
+    return "alert", prefix + ":alert_only"
 
 
 def budget_step(st, *, ws_bytes, private_bytes, now, dev, apply_action=None):
@@ -654,15 +678,21 @@ def growth_step(st, *, used_bytes, now, dev, ready, loading, inflight, apply_act
     cfg = str(st.get("growth_action") or _d("growth_action")).strip().lower()
     if cfg not in ACTION_CFGS:
         cfg = "restart"
-    if cfg == "downgrade":
-        if str(dev or "").lower() == "cuda":
-            action, reason = "downgrade", "growth_reclaim:cuda->cpu"
-        else:
-            action, reason = "alert", "growth_reclaim:already_cpu"
-    elif cfg == "restart":
-        action, reason = "restart", "growth_reclaim:+%.1f%%>=%.0f%%" % (pct, float(st.get("growth_pct") or GROWTH_PCT))
-    else:
-        action, reason = "alert", "growth_reclaim:alert_only"
+    # ==== 2026-12-13 去重（sense-action-pick-dupe / P1）====
+    # 这里原来有一份与 decide_action 逐字同构的分支表（downgrade→cuda 才降档否则告警、
+    # restart→重启、其余告警），改一处漏一处：预算超限与增长回收在 cpu 档上会做出不同动作。
+    # 现在共用同一张表：档位/冷却/restart 放行判法都只剩 decide_action 一份。
+    # 三个可选参数把「增长回收」的文案与原行为钉住（返回形状、字段名、日志文案一字未改）：
+    #   非 restart 前缀 growth_reclaim（原 "growth_reclaim:cuda->cpu"/":already_cpu"/":alert_only"），
+    #   冷却 reason growth_cooldown（原样），restart reason 仍由本函数按 pct 拼。
+    # last 已在上面按「本代 + 历史文件」取过最大值，冷却在上面先判过一次；这里再传一遍是让
+    # 冷却判定也走同一个函数（同一条件、同一结果，不会重复动手）。
+    action, reason = decide_action(
+        dev=dev, action_cfg=cfg, now=now, last_action_at=last,
+        cooldown_s=float(st.get("growth_cooldown_s") or GROWTH_COOLDOWN_S),
+        reason_prefix="growth_reclaim", cooldown_reason="growth_cooldown",
+        restart_reason="growth_reclaim:+%.1f%%>=%.0f%%"
+                       % (pct, float(st.get("growth_pct") or GROWTH_PCT)))
     st["growth_last_action"] = action
     st["growth_last_at"] = float(now)
     st["growth_last_reason"] = reason
@@ -741,14 +771,15 @@ def drain_body(st, *, now, dev=None, warmup_ms=None, pid=None):
     pct = float(st.get("pct") or 0.0)
     thr = float(st.get("threshold") or GROWTH_PCT)
     ra = drain_retry_after(st, now=now, warmup_ms=warmup_ms)
+    msg = ("增长回收中：内存涨幅 %.1f%%（阈值 %.0f%%），预计 %ds 后恢复" % (pct, thr, ra))
     return {"ok": False, "matches": [], "ready": True, "ms": 0, "waited_ms": 0,
             "via": "worker", "worker_pid": int(pid) if pid else os.getpid(), "dev": dev,
             "draining": True, "drain_action": str(st.get("action") or ""),
             "drain_since": round(float(st.get("since") or 0.0), 3),
             "growth_pct_now": round(pct, 2), "drain_trigger_pct": round(pct, 2),
             "drain_threshold_pct": thr, "retry_after_s": ra,
-            "err": "增长回收中：内存涨幅 %.1f%%（阈值 %.0f%%），预计 %ds 后恢复"
-                   % (pct, thr, ra)}
+            # 2026-12-13：失败回执补 why/cls（上层按 cls 决定重试，不用解析中文）
+            "why": msg, "cls": "unreachable", "err": msg}
 
 
 def growth_reset_lifetime(st):
@@ -1117,33 +1148,24 @@ def log(msg):
 
 
 # ==== token ====
-_TOK = {"t": -1e9, "v": "", "p": ""}
-
-
 def token():
-    p = TOKEN_FILE
-    now = time.time()
-    if now - _TOK["t"] < 2.0 and _TOK["p"] == p:
-        return _TOK["v"]
-    try:
-        with open(p, "r", encoding="utf-8") as f:
-            v = f.read().strip()
-    except Exception:
-        v = ""
-    _TOK.update({"t": now, "v": v, "p": p})
-    return v
+    """当前服务凭据（读不到返回 ""）。读法/缓存都在 凭据.py（2 秒缓存 + mtime/size 失效）。
+
+    显式指定了 --token-file / SPINE_VISION_TOKEN_FILE 时只认那一份（旧行为不变）；
+    否则按 凭据.TOKEN_CANDIDATES 顺序找。同一份文件不再被三个模块各读一遍。
+    """
+    paths = (TOKEN_FILE,) if _TOKEN_OVERRIDE else None
+    tok, _err = _凭据.read_token(paths)
+    return tok
 
 
 def _tok_ok(headers):
+    """两种头都认（X-Spine-Token / Authorization: Bearer），常数时间比较——全部走 凭据.check。"""
     want = token()
     if not want:            # token 文件不存在：不假装通过，全部 401（核心会报 vision:unavailable）
         return False
-    got = (headers.get("X-Spine-Token") or "").strip()
-    if not got:
-        a = (headers.get("Authorization") or "").strip()
-        if a.lower().startswith("bearer "):
-            got = a[7:].strip()
-    return bool(got) and got == want
+    ok, _err = _凭据.check(headers, want=want)
+    return bool(ok)
 
 
 # ==== 模型 ====
@@ -1563,11 +1585,13 @@ class H(BaseHTTPRequestHandler):
             _rw = float(wait_budget)
             log("等待就绪超时：等了 %.1fs（ready_wait_s=%.1fs），回 503（%s）"
                 % (waited_ms / 1000.0, _rw, why[:120]))
+            _msg = ("模型未就绪：已等待 %.1fs（ready_wait_s=%.1fs）仍未就绪；原因：%s"
+                    % (waited_ms / 1000.0, _rw, why[:160]))
             self._send({"ok": False, "matches": [], "ready": False,
                         "ms": int((time.time() - t0) * 1000), "waited_ms": waited_ms,
                         "via": "worker", "worker_pid": os.getpid(), "dev": _STATE.get("dev") or DEV,
-                        "err": "模型未就绪：已等待 %.1fs（ready_wait_s=%.1fs）仍未就绪；原因：%s"
-                               % (waited_ms / 1000.0, _rw, why[:160])}, 503)
+                        # 2026-12-13：三出口统一 —— 失败必有 why/cls（这里不是超时：是模型起不来）
+                        "why": _msg, "cls": "unreachable", "err": _msg}, 503)
             return
         _STATE["inflight"] = int(_STATE.get("inflight") or 0) + 1
         try:
@@ -1616,27 +1640,32 @@ def _wait_ready(body=None):
 
 
 def _vision_locate(body):
-    """请求体沿用核心 /vision 的字段，返回 视觉定位.locate 的原始结构（不改字段）。"""
+    """请求体沿用核心 /vision 的字段，返回 视觉定位.locate 的结构（不删字段）+ 契约字段。
+    2026-12-13：补 image（现成 png）、预算默认值收口到 视觉契约、失败必有 why/cls。"""
     V = _STATE.get("model")
     if V is None:
         try:
             import 视觉定位 as V  # noqa: F811  进程内模块已在 sys.modules 里
             _STATE["model"] = V
         except Exception as e:
-            return {"ok": False, "matches": [], "ms": 0, "err": "视觉模块不可用：%r" % (e,)}
+            return VC.fail("unreachable", "视觉模块不可用：%r" % (e,), ms=0, via="worker",
+                           matches=[])
     if not _STATE.get("ready"):
-        return {"ok": False, "matches": [], "ms": 0, "_http": 503,
-                "err": "worker 模型未就绪（等待后仍未 ready）：" + str(_STATE.get("why") or "")[:160]}
+        return VC.fail("unreachable", "worker 模型未就绪（等待后仍未 ready）：" + str(_STATE.get("why") or "")[:160],
+                       ms=0, via="worker", matches=[], _http=503)
     text = str(body.get("text") or body.get("want") or "").strip()
     if not text:
-        return {"ok": False, "matches": [], "ms": 0, "err": "需要 text"}
+        return VC.fail("bad_shape", "需要 text", ms=0, via="worker", matches=[])
     wt = body.get("window_title") or None
+    image = body.get("image") or None
     r = V.locate(text, window_title=wt, box=body.get("box") or None,
                  topk=int(body.get("topk") or 5), use_yolo=bool(body.get("use_yolo", True)),
-                 budget_ms=int(body.get("budget_ms") or 2500))
+                 budget_ms=(int(body.get("budget_ms") or 0) or None), image=image)
     # 「到底截了哪块」由 worker 自己算（核心不需要 import 视觉模块，也就不会把模型装回核心）
     bx, bw = None, "no_window_title"
-    if wt or body.get("box"):
+    if image:
+        bx, bw = None, "image"
+    elif wt or body.get("box"):
         try:
             bx, bw = V._box_of(wt, body.get("box") or None)
         except Exception:
@@ -1644,7 +1673,8 @@ def _vision_locate(body):
     out = dict(r or {})
     out["box"] = bx
     out["box_why"] = bw
-    return out
+    # 成功带上 boxes（从 matches 派生），失败补齐 why/cls；原有字段一个不删
+    return VC.normalize(out, via="worker", ms=out.get("ms"))
 
 
 def _idle_watch(srv, idle_exit):
@@ -1685,7 +1715,7 @@ def _probe_existing(port):
 
 
 def main():
-    global PORT, IDLE_EXIT, DEV, TOKEN_FILE
+    global PORT, IDLE_EXIT, DEV, TOKEN_FILE, _TOKEN_OVERRIDE
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=PORT)
     ap.add_argument("--idle-exit", type=float, default=IDLE_EXIT)
@@ -1707,6 +1737,8 @@ def main():
     if a.growth_journal:
         _JOURNAL["path"] = os.path.abspath(a.growth_journal)
     PORT, IDLE_EXIT, TOKEN_FILE = int(a.port), float(a.idle_exit), a.token_file
+    # --token-file 显式给了（且与默认不同）就只认它，否则仍按 凭据.TOKEN_CANDIDATES 找。
+    _TOKEN_OVERRIDE = bool(a.token_file) and os.path.abspath(a.token_file) != os.path.join(_HERE, "spine-token.txt")
     DEV = (a.dev or "cpu").strip().lower()
     if DEV not in ("cuda", "cpu"):
         log("--dev=%r 非法，回落 cpu" % (a.dev,))
