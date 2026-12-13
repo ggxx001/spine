@@ -1293,6 +1293,46 @@ def point_identity(x, y):
 # 开关：SPINE_WEB=0 关；SPINE_CDP_PORTS 覆盖端口（默认 9223,9222,9333,9300,9230,9229）。
 # 2026-11-27：DSH 的调试端口是 9223（9222 留给 Edge 自动化），原来默认表里没有 9223，
 # 结果 see/resolve 在 DSH 窗口上永远查不到 page，还白等一次 9222 的超时。
+# ============================================================ 环境开关：唯一读取口
+# 2026-12-14 债 locate-config-scatter：以前 15 处 env 全在函数体里各自 os.environ.get，
+# 想调一个开关得先 grep 出它在哪一层。现在**只准**走 _env()，函数体里不再直连 os.environ。
+#
+# 清单（名字 / 默认 / 语义 / 谁读）：
+#   SPINE_WEB=1                 web 定位总闸（web_up）
+#   SPINE_CDP_PORTS=9223,9222.. 调试端口，走 cdp小件.parse（web_ports）
+#   SPINE_LOCATE_READONLY=0     只读档：定位一律不落盘（locate_readonly）
+#   SPINE_L0=                   L0 覆盖开关的原始串（_l0_on 的旧口径，保留）
+#   SPINE_L0_CACHE=1            L0 缓存层总闸（_l0_on）
+#   SPINE_TEXT_CLASSES=         文本类名白名单（text_classes）
+#   SPINE_TEXT_EVIDENCE=1       文本证据表（关掉退回「只有补扫」的老路）
+#   SPINE_TEXT_WEAK=1           文本弱匹配兜底
+#   REFLEX_PORT=8811            反射服务端口（_SVC_PORT）
+#   SPINE_DIR=                  工程根覆盖（base_dir）
+#   SPINE_VISION_MODE=          vision 档位（auto/off/...）
+#   SPINE_FIND_DEADLINE_S=0     查找总预算秒（>0 才生效）
+#   SPINE_TARGET_PY_UIA=1       目标 py 的 UIA 遍历总闸
+#   SPINE_RESOLVER=0            resolver 版本（0=v0 / 1=新）
+#   SPINE_LEARNED_PATH / SPINE_LEARNED  元素库路径（手眼 一侧读）
+ENVS = {
+    "SPINE_WEB": "1", "SPINE_CDP_PORTS": "", "SPINE_LOCATE_READONLY": "0",
+    "SPINE_L0": "", "SPINE_L0_CACHE": "1", "SPINE_TEXT_CLASSES": "",
+    "SPINE_TEXT_EVIDENCE": "1", "SPINE_TEXT_WEAK": "1", "REFLEX_PORT": "8811",
+    "SPINE_DIR": "", "SPINE_VISION_MODE": "", "SPINE_FIND_DEADLINE_S": "0",
+    "SPINE_TARGET_PY_UIA": "1", "SPINE_RESOLVER": "0",
+}
+
+
+def _env(name, default=None):
+    """**每次现读**的 env 读取口（不在 import 时锁值：同进程改 env 要能立刻生效）。
+
+    name 不在 ENVS 里也给读（拼错时返回 default，不抛）——但新加开关请同时补进 ENVS 清单。
+    """
+    v = os.environ.get(name)
+    if v is None:
+        return ENVS.get(name, default) if default is None else default
+    return v
+
+
 WEB_DEFAULT_PORTS = cdp小件.DEFAULT_ENV   # 2026-12-14：与 区块.CDP_PORTS 同一张表（cdp小件）
 BROWSER_EXES = ("msedge.exe", "chrome.exe", "chromium.exe", "brave.exe")
 # 2026-11-26：Electron 应用也能开 --remote-debugging-port，CDP 一样能读 AX 树/投递点击。
@@ -1314,7 +1354,7 @@ _k32.CloseHandle.argtypes = [wt.HANDLE]
 
 
 def web_enabled():
-    return os.environ.get("SPINE_WEB", "1") != "0"
+    return _env("SPINE_WEB") != "0"
 
 
 def _cdp_mod():
@@ -1329,7 +1369,7 @@ def _cdp_mod():
 
 
 def _web_ports():
-    raw = os.environ.get("SPINE_CDP_PORTS") or WEB_DEFAULT_PORTS
+    raw = _env("SPINE_CDP_PORTS") or WEB_DEFAULT_PORTS
     out = []
     for p in str(raw).split(","):
         p = p.strip()
@@ -1968,7 +2008,7 @@ def locate_readonly():
     """此刻定位层是否只读（dry 上下文，或 SPINE_LOCATE_READONLY=1 强制全只读）。"""
     if _LOCATE_DRY[0]:
         return True
-    return os.environ.get("SPINE_LOCATE_READONLY", "").strip().lower() in ("1", "true", "yes", "on")
+    return _env("SPINE_LOCATE_READONLY").strip().lower() in ("1", "true", "yes", "on")
 
 
 RECLICK_TOL_PX = 2.0   # 点完复核的像素容差：tag 相同 + 四边最大偏差 <= 2px 才算「还是同一个」
@@ -2653,10 +2693,10 @@ def _l0_store():
 def _l0_enabled():
     # 2026-12-13：SPINE_L0=off 是「彻底关掉 L0」的调试开关（不读缓存、不写缓存、不校验）；
     # 老口径 SPINE_L0_CACHE=0 继续认，避免既有脚本/文档失效。
-    v = str(os.environ.get("SPINE_L0", "") or "").strip().lower()
+    v = str(_env("SPINE_L0") or "").strip().lower()
     if v in ("off", "0", "false", "no", "disable", "disabled"):
         return False
-    return os.environ.get("SPINE_L0_CACHE", "1") != "0"
+    return _env("SPINE_L0_CACHE") != "0"
 
 
 def _l0_norm_window(w):
@@ -3379,7 +3419,7 @@ TEXT_CLASS_PREFIXES = ("HwndWrapper", "WindowsForms10")
 def _text_class_ok(cls):
     """窗口类是否值得做文本层探测（白名单 + 前缀 + env 覆盖）。"""
     cls = cls or ""
-    env = (os.environ.get("SPINE_TEXT_CLASSES") or "").strip()
+    env = (_env("SPINE_TEXT_CLASSES") or "").strip()
     if env:
         if env.upper() in ("ALL", "*"):
             return True
@@ -3486,7 +3526,7 @@ def _text_probe(win, needle, timeout_ms=TEXT_TIMEOUT_MS, cap=TEXT_CAP_NODES, ign
         return out
 
     t = time.perf_counter()
-    _ev_on = bool(collect_nodes) and os.environ.get("SPINE_TEXT_EVIDENCE", "1") != "0"
+    _ev_on = bool(collect_nodes) and _env("SPINE_TEXT_EVIDENCE") != "0"
     if _ev_on:
         out["nodes"] = []
     q, seen, root, tp, walk_stop = [ctrl], 0, None, None, None
@@ -3863,7 +3903,7 @@ def _text_anchor(win, needle, tr, evidence=None):
     返回 (anchor|None, diag, err)。"""
     t0 = time.perf_counter()
     diag = {"strength": None}
-    _off = os.environ.get("SPINE_TEXT_EVIDENCE", "1") == "0"      # 熔断：退回「只有补扫」的老路
+    _off = _env("SPINE_TEXT_EVIDENCE") == "0"      # 熔断：退回「只有补扫」的老路
     pool = [] if _off else [n for n in (evidence or []) if isinstance(n, dict) and n.get("n")]
     diag["evidence"] = len(pool)
     err = None
@@ -3947,7 +3987,7 @@ def _anchor_pick(cands, exact, tr, needle, diag):
             diag.update(strength="strong", how="glyph_near_%dpx(%.0f)" % (TEXT_NEAR_PX, dd), glyph=g)
             return c, None
     if (not trusted) and len(exact) == 1 and (tr.get("text_matches") or 0) > 0 \
-            and os.environ.get("SPINE_TEXT_WEAK", "1") != "0":
+            and _env("SPINE_TEXT_WEAK") != "0":
         diag.update(strength="weak", how="name_exact+doc_text(字形不可信)",
                     glyph=g, range_text=tr.get("range_text"))
         return exact[0], None
@@ -4027,7 +4067,7 @@ _CHROMIUM_CLASSES = ("Chrome_WidgetWin_0", "Chrome_WidgetWin_1", "Chrome_WidgetW
                      "Chrome_RenderWidgetHostHWND")
 _VISION_KEEP = "_spine_vision_locate_v1"
 _RECT_KEEP = "_spine_rect_calc_v1"
-_SVC_PORT = int(os.environ.get("REFLEX_PORT", "8811"))
+_SVC_PORT = int(_env("REFLEX_PORT"))
 _VREADY = {"at": 0.0, "ok": False, "why": ""}
 _VETO = {"at": 0.0, "why": ""}       # 运行期否决：某一帧慢得离谱就十分钟内别再问视觉服务
 
@@ -4088,7 +4128,7 @@ def _mod_by_path(key, fname):
 
 
 def _spine_dir():
-    return os.environ.get("SPINE_DIR") or HERE
+    return _env("SPINE_DIR") or HERE
 
 
 def _svc_token():
@@ -4352,7 +4392,7 @@ def _vision_mode_setting():
     回滚写在环境变量里只活到下一次自愈重启；所以这里也要读文件，否则核心按 inproc 跑、
     这个闸门却以为在 worker 档。返回 (mode, 来源)。
     """
-    env = (os.environ.get("SPINE_VISION_MODE") or "").strip().lower()
+    env = (_env("SPINE_VISION_MODE") or "").strip().lower()
     if env:
         return env, "env"
     try:
@@ -4507,7 +4547,7 @@ def resolve(opt):
         _dl_ms = 0
     if not _dl_ms:
         try:
-            _dl_ms = int(float(os.environ.get("SPINE_FIND_DEADLINE_S", "0") or 0) * 1000)
+            _dl_ms = int(float(_env("SPINE_FIND_DEADLINE_S") or 0) * 1000)
         except Exception:
             _dl_ms = 0
 
@@ -5076,7 +5116,7 @@ def resolve(opt):
         ax_blocked = ((diag.get("ax") or {}).get("verdict") == "blocked")
         # Chromium 类窗口 helper 都打不开渲染层树，python 客户端在 Low IL 下对 GetChildren 单次就会阻塞
         # 60s（实测），所以这种情况下不问第二引擎——问了也 0 命中，只白等一分钟。
-        if not nodes and name and not ax_blocked and os.environ.get("SPINE_TARGET_PY_UIA", "1") != "0":
+        if not nodes and name and not ax_blocked and _env("SPINE_TARGET_PY_UIA") != "0":
             net_scanned = diag.get("nodes_scanned")
             # 预算真生效：第二引擎只花 L1 预算里剩下的那部分（helper 已花掉的要扣）。
             # 2026-12-01（svc-engineer 实测 → 队长转给 t2）：冷启动头两条时，被杀的 helper 留下的
@@ -5483,7 +5523,7 @@ def main(argv):
     cmd = opt.get("cmd") or "resolve"
     # 解析器 v0（2026-11-26）：默认关闭，只有 SPINE_RESOLVER=1 时 resolve 才走新链路；
     # resolve0 是独立入口（不受开关影响，专给 dry 采样用）。v0 起不来时旧链照跑，不阻断。
-    if cmd == "resolve0" or (cmd == "resolve" and str(os.environ.get("SPINE_RESOLVER", "0")).strip().lower()
+    if cmd == "resolve0" or (cmd == "resolve" and str(_env("SPINE_RESOLVER")).strip().lower()
                              in ("1", "on", "true", "yes")):
         try:
             import 解析器v0
