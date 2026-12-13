@@ -2283,22 +2283,70 @@ def _allow_now_reason():
                 v = a.split("=", 1)[1]
     return (v or "").strip()
 
-def _log_gate_line(text):
-    """让位闸/覆盖类事件统一落 反射日志.txt；写不了也不影响主流程。"""
+_GATE_LINE_LAST = {}
+
+
+def _log_gate_line(text, key=None):
+    """让位闸/覆盖类事件统一落 反射日志.txt；写不了也不影响主流程。
+
+    2026-12-13（fix-2 m6）：带 key 的事件 60 秒内同一状态只落一行。
+    `status()` 每次都走 ensure_fastread → _fastread_token_header，凭据缺失时以前每轮刷一条，
+    反射日志.txt 被同一行灌满（每次 status 都刷 = 没人会看）。key=None（覆盖记录这类
+    一次性事件）不去重，行为与以前一致。
+    """
+    if key:
+        _now = time.time()
+        _last = _GATE_LINE_LAST.get(key)
+        if _last is not None and _now - _last < 60:
+            return
+        _GATE_LINE_LAST[key] = _now
     try:
         with open(os.path.join(HERE, "反射日志.txt"), "a", encoding="utf-8") as _lf:
             _lf.write(time.strftime("%m-%d %H:%M:%S") + "  " + text + "\n")
     except Exception:
         pass
 
+# 快读 8826 写路由的凭据文件（与 8811 反射服务同一份；.gitignore 忽略，换机/新克隆需手工放置）
+FASTREAD_TOKEN_FILE = os.path.join(HERE, "服务token.txt")
+
+
+def _fastread_token_header():
+    """读 快读 写路由的 X-Spine-Token，返回 (headers, state)。
+
+    2026-12-13（fix-1 m3）：以前文件缺失/为空只静默带空头，调用方只看到 401，分不清「本机没有
+    凭据文件」和「客户端没带头」。这里落一行 反射日志.txt 并把归因回给调用方；协议形状不变
+    （快读侧仍回 err=no_token，只是 why/token_state 指向文件缺失）。
+    """
+    try:
+        with open(FASTREAD_TOKEN_FILE, encoding="utf-8") as _tf:
+            tok = _tf.read().strip()
+        state = "ok" if tok else "empty"
+    except FileNotFoundError:
+        tok, state = "", "no_file"
+    except Exception:
+        tok, state = "", "read_error"
+    if state == "ok":
+        return {"X-Spine-Token": tok}, state
+    _log_gate_line(
+        "快读 8826 写路由凭据不可用（服务token.txt %s）→ POST /click、/circle 一律 401；"
+        "需要把 8811 反射服务生成的 工具\\界面反射\\服务token.txt 放到本机（该文件不入库）"
+        % {"no_file": "不存在", "empty": "是空文件", "read_error": "读取失败"}[state],
+        key="fastread_token:" + state)
+    return {}, state
+
+
 def ensure_fastread(timeout=0.35):
     """8826 快读服务：探活，不在就后台拉起来（2026-12-01，她要求「你自己修」）。
     只做探活 + detached 启动，不阻塞主流程、不改任何配置。"""
     import urllib.request, subprocess
     url = "http://127.0.0.1:8826/ping"
+    # 2026-12-13（节点 dcab0a7f）：快读的写路由要 X-Spine-Token，探活与调用统一带上这个头
+    # （/ping 是读路由、不校验；带着只是让调用方口径一致，拉起参数一个没动）。
+    _hdr, _tk = _fastread_token_header()
     try:
-        j = json.loads(urllib.request.urlopen(url, timeout=timeout).read().decode())
-        return {"up": True, "uptime_s": j.get("uptime_s"), "reads": j.get("reads")}
+        j = json.loads(urllib.request.urlopen(urllib.request.Request(url, headers=_hdr),
+                                              timeout=timeout).read().decode())
+        return {"up": True, "uptime_s": j.get("uptime_s"), "reads": j.get("reads"), "token": _tk}
     except Exception:
         pass
     try:
@@ -2310,15 +2358,16 @@ def ensure_fastread(timeout=0.35):
         subprocess.Popen([pyw, script], cwd=HERE, creationflags=DETACHED,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except Exception as e:
-        return {"up": False, "spawn_error": str(e)[:80]}
+        return {"up": False, "spawn_error": str(e)[:80], "token": _tk}
     for _ in range(12):
         time.sleep(0.25)
         try:
-            j = json.loads(urllib.request.urlopen(url, timeout=0.3).read().decode())
-            return {"up": True, "started": True, "uptime_s": j.get("uptime_s")}
+            j = json.loads(urllib.request.urlopen(urllib.request.Request(url, headers=_hdr),
+                                                  timeout=0.3).read().decode())
+            return {"up": True, "started": True, "uptime_s": j.get("uptime_s"), "token": _tk}
         except Exception:
             continue
-    return {"up": False, "started": True, "why": "3 秒内没起来"}
+    return {"up": False, "started": True, "why": "3 秒内没起来", "token": _tk}
 
 
 def status():

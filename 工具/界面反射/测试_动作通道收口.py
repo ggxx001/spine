@@ -83,13 +83,20 @@ _TOKENS_B = tuple(t.encode("utf-8").lower() for t in ALL_TOKENS)
 # spec 第 1-4 条的通道面：这些文件里的「动手点」必须收口（BLOCKING）
 CHANNEL_FILES = ("反射服务.py", "目标.py", "脊髓统.py", "识屏.py", "动作_本地.py",
                  # 2026-12-11 fix-4（review-2 C1）：适配器直调 M._send_mouse，是真点击路径。
-                 "纸牌.py")
+                 "纸牌.py",
+                 # 2026-12-13（节点 dcab0a7f）：快读.py 原先不在这张表里，收口只靠 GATED_LIST 单独
+                 # 对账；挂进来之后，这文件里**将来**新长出来的未收口动手点也按 BLOCKING 判红，
+                 # 而不是等谁记得去 GATED_LIST 里加一行。
+                 "快读.py")
 
 # 但「必须自己带闸」的函数只有 spec 点名的四条通道本体——它们的判据要能自己回 state=refused。
 # 其余 spawn 动作.ps1 的点由被调方 动作.ps1 第 18 行 Assert-Gate 兜住（spec 事实 2：全仓没有
 # 绕过 dot-source 的点），所以拿 ps1 顶账成立，不算旁路。
 CHANNEL_SELF_GATE = ("_input_job", "web_click", "web_click_selector", "web_type", "web_key",
-                     "focus", "focus_window", "capture_window")
+                     "focus", "focus_window", "capture_window",
+                     # 2026-12-13（节点 dcab0a7f）：CDP 真派发点，判据必须能自己回 refused=gate，
+                     # 不许拿「下游有人兜」顶账（它不是 spawn 型，但同一口径）。
+                     "click_css")
 
 # spec 第 9 条：已知旁路。只 WARN，不判红。
 # 行号是「入口」提示，不是「动手点」——真正的动手点常在它下游几层（/run 的 spawn 在 _run_job 里），
@@ -99,7 +106,6 @@ KNOWN_BYPASS = [
     ("画面快环.py", "快环自己做动作", 220, "自带输入循环，不经 动作.ps1"),
     ("动.py", "CLI 直动", 194, "命令行直接发输入"),
     ("快速点并验.py", "直动", 64, "点完即验，跳过脊髓"),
-    ("快读.py", "直动", 52, "读屏前的点击"),
     ("点网页.py", "直动", 83, "网页点击入口 A"),
     ("点网页.py", "直动", 94, "网页点击入口 B"),
     ("探测路由.py", "直动", 62, "探测时顺手点"),
@@ -110,6 +116,23 @@ KNOWN_FLAG_BYPASS = [
     ("脊髓统.py", "--allow-now", 3107, "显式跳过让位闸的旗标"),
     ("脊髓统.py", "SPINE_IDLE_MIN", 3104, "可被环境变量改小的让位阈值"),
 ]
+
+# 2026-12-13（节点 dcab0a7f）：快读.py 的写路由收口了（X-Spine-Token + 闸门.check()，闸就在
+# click_css 的派发点之前）。原来 KNOWN_BYPASS 里那条 ("快读.py", "直动", 52, …) 因此消掉，
+# 换成这张「必须已有闸」的表：动手点还得在（行号漂了/实现搬了要更新），且必须 own_gate，
+# 否则判红——不是 WARN。想让它变回旁路，得先把这一行删掉（等于承认收口回退了）。
+GATED_LIST = [
+    ("快读.py", "直动", 152, "CDP Input.dispatchMouseEvent（click_css），闸在派发点之前"),
+]
+
+# 2026-12-13（fix-1 m6）：基线旧账。动作_本地.py 的 CLI 入口闸不合格是**本节点开工前就有**的
+# 既存事实（基线 1462f8f 上 28 条，逐字相同），不在本节点范围（spec 第 1-4 条只收口 快读 写路由）。
+# 它不放行——有 blocking 就是 FAIL；这里只把「旧账」和「这次新增」分开印，让回归能判「有没有新增绕过」。
+BASELINE_BLOCKING = {
+    "count": 28,
+    "files": ("动作_本地.py",),
+    "note": "旧账：动作_本地.py 的 CLI 本地动作层入口闸不合格（run_cli 里没有闸门调用）",
+}
 # 已知死副本（2026-12-11 fix-4 第 3 步，m00592）：源码树里存在、但**没有任何东西加载它**的旧拷贝。
 # 不按「历史副本」泛泛计数，而是逐条登记 + 附证据，谁把它接活了就得先把这条删掉。
 # 值 = (结论, 证据)。路径用正斜杠，相对仓根。
@@ -260,6 +283,59 @@ def _func_facts(f):
     # 反向守卫只有在「前面没有真守卫」时才算漏（正本里 `if not gok: return` 之后又写一个
     # `if gok: do()` 是正常写法，不该判红）。
     inverted = [ln for ln in inverted_all if not any(g < ln for g in guarded_lines)]
+    # 2026-12-13（fix-2 m2）：极性。`rc, why = 闸门.check()` 的第 1 个名字是返回码；
+    # 「由返回码导出的布尔」= `gate_ok = (rc <op> <常量>)`。守卫判的就是这个布尔，
+    # 于是「布尔为真是不是放行」可以从比较方向反查——方向反了，形状再像也是守反。
+    gcode = set()
+    for n in ast.walk(f):
+        if not isinstance(n, (ast.Assign, ast.AnnAssign)) or n.value is None:
+            continue
+        if not _is_gate_call(n.value):
+            continue
+        tg = n.targets if isinstance(n, ast.Assign) else [n.target]
+        for t in tg:
+            if isinstance(t, (ast.Tuple, ast.List)) and t.elts and isinstance(t.elts[0], ast.Name):
+                gcode.add(t.elts[0].id)
+    derived = []
+    if gcode:
+        for n in ast.walk(f):
+            if not isinstance(n, (ast.Assign, ast.AnnAssign)) or n.value is None:
+                continue
+            v = n.value
+            if not isinstance(v, ast.Compare) or len(v.ops) != 1:
+                continue
+            left, op, right = v.left, v.ops[0], v.comparators[0]
+            if not (isinstance(left, ast.Name) and left.id in gcode
+                    and isinstance(right, ast.Constant)):
+                continue
+            tg = n.targets if isinstance(n, ast.Assign) else [n.target]
+            names = [x.id for x in tg if isinstance(x, ast.Name)]
+            if not names:
+                continue
+            try:
+                expr = ast.unparse(v)
+            except Exception:
+                expr = ""
+            derived.append({"line": n.lineno, "names": names, "code": left.id,
+                            "op": type(op).__name__, "const": right.value, "expr": expr})
+    polar_bad, polar_checked = [], []
+    if derived:
+        for n, v in verdicts:
+            if v != "neg" or not _terminates(n.body) or not _not_rewritten(n):
+                continue
+            nm = _neg_operand_name(n.test)
+            if not nm:
+                continue
+            for d in derived:
+                if nm not in d["names"]:
+                    continue
+                p = _polar_verdict(d)
+                if p == "inverted":
+                    polar_bad.append({"line": n.lineno, "name": nm, "derived": d,
+                                      "verdict": p,
+                                      "gate": GATE_CODES.get("src") or "闸门码未读到"})
+                elif p == "ok":
+                    polar_checked.append(n.lineno)
     guarded = bool(guarded_lines)
     gbranches = []
     for n in ifs:
@@ -272,7 +348,8 @@ def _func_facts(f):
             test_txt = ""
         gbranches.append({"if_line": n.lineno, "gate_line": min(inner), "test": test_txt})
     return (ids, cals, sorted(set(calls)), sorted(set(bad)), call_lines, gbranches,
-            guarded, has_raise, gcallees, guarded_lines, inverted)
+            guarded, has_raise, gcallees, guarded_lines, inverted,
+            polar_bad, polar_checked, derived)
 
 
 def _has_gate(names):
@@ -395,6 +472,109 @@ def _gate_verdict(test, gvars):
             return "neg" if v is False else "pos"
         if isinstance(op, (ast.IsNot, ast.NotEq)):
             return "neg" if v is True else "pos"
+    return None
+
+
+# ── 闸返回码语义：放行码 / 拒绝码从 闸门.py 现读（不写死）──────────────────────
+# 2026-12-13（fix-2 m2）：结构判据原来的极性盲点——`gate_ok = (rc == 0)` 与 `(rc != 0)`
+# 的 AST 形状一模一样（都是「闸变量比一个常量」），形状查不出方向。只有把「闸门.check()
+# 的放行值是 0」这条事实**显式核对**进来，才能分出「真⇔放行」和「真⇔拒绝」。
+GATE_CODES = {"allow": set(), "deny": set(), "src": "", "file": ""}
+
+
+def _load_gate_codes(root):
+    """读 <root>/工具/界面反射/闸门.py 里 check() 的 return，分出放行码与拒绝码。
+
+    口径：`return (码, "")`（不带理由）＝放行；`return (码, "有理由")`＝拒绝；
+    只回一个码的先记着，一个放行码都没认出来时取最小码兜底。返回 True＝读到了。
+    读不到就把 GATE_CODES["allow"] 留空——极性判定一律 'unknown'（不判红，也不假绿）。
+    """
+    GATE_CODES.update({"allow": set(), "deny": set(), "src": "", "file": ""})
+    cands = [os.path.join(root, "工具", "界面反射", "闸门.py"),
+             os.path.join(root, "闸门.py")]
+    p = next((c for c in cands if os.path.exists(c)), None)
+    if not p:
+        return False
+    try:
+        with open(p, encoding="utf-8", errors="replace") as fh:
+            tree = ast.parse(fh.read())
+    except (SyntaxError, OSError):
+        return False
+    fn = next((n for n in ast.walk(tree)
+               if isinstance(n, ast.FunctionDef) and n.name == "check"), None)
+    if fn is None:
+        return False
+    allow, deny, bare = set(), set(), []
+    allow_at = 0
+    for n in ast.walk(fn):
+        if not isinstance(n, ast.Return) or n.value is None:
+            continue
+        v = n.value
+        code, tail = None, None
+        if isinstance(v, ast.Tuple) and len(v.elts) >= 2:
+            a, b = v.elts[0], v.elts[1]
+            if isinstance(a, ast.Constant) and isinstance(a.value, int) and not isinstance(a.value, bool):
+                code = a.value
+            if isinstance(b, ast.Constant) and isinstance(b.value, str):
+                tail = b.value
+        elif isinstance(v, ast.Constant) and isinstance(v.value, int) and not isinstance(v.value, bool):
+            code = v.value
+        if code is None:
+            continue
+        if tail is None:
+            bare.append(code)
+        elif tail == "":
+            allow.add(code)
+            allow_at = allow_at or n.lineno
+        else:
+            deny.add(code)
+    if not allow and bare:
+        allow.add(min(bare))
+    if not allow:
+        return False
+    GATE_CODES.update({
+        "allow": allow, "deny": deny,
+        "src": "放行 %s / 拒绝 %s（%s check()%s）" % (
+            sorted(allow), sorted(deny) or "未标", os.path.basename(p),
+            " @%d" % allow_at if allow_at else ""),
+        "file": p})
+    return True
+
+
+def _polar_verdict(d):
+    """「由闸返回码导出的布尔」是不是「真 ⇔ 放行」。
+
+    'ok'       = 真就是放行（`rc == 放行码` / `rc != 拒绝码`）
+    'inverted' = 反了（`rc != 放行码` / `rc == 拒绝码`）——守卫因此守反，拒绝时照样派发
+    'unknown'  = 认不准（闸门码没读出来 / 常量两头都不沾）→ 不进判据，别拿猜的判红
+    """
+    allow, deny = GATE_CODES["allow"], GATE_CODES["deny"]
+    if not allow:
+        return "unknown"
+    op, c = d["op"], d["const"]
+    if op in ("Eq", "Is"):
+        if c in allow:
+            return "ok"
+        if c in deny:
+            return "inverted"
+        return "unknown"
+    if op in ("NotEq", "IsNot"):
+        if c in allow:
+            return "inverted"
+        if c in deny and len(deny) == 1:
+            return "ok"
+        return "unknown"
+    return "unknown"
+
+
+def _neg_operand_name(test):
+    """`if not gok:` / `if gok is False:` 里被判的那个名字（不是闸布尔就 None）。"""
+    if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+        test = test.operand
+    if isinstance(test, ast.Name):
+        return test.id
+    if isinstance(test, ast.Compare) and len(test.ops) == 1 and isinstance(test.left, ast.Name):
+        return test.left.id
     return None
 
 
@@ -559,7 +739,7 @@ def scan_bytes(data, rel):
     meta = {}
     for f in funcs:
         (ids, cals, gcall, gbad, clines, gbr, guarded, has_raise,
-         gcallees, guard_lines, inverted) = _func_facts(f)
+         gcallees, guard_lines, inverted, polar_bad, polar_checked, derived) = _func_facts(f)
         meta[f.name] = {
             "name": f.name, "line": f.lineno, "end": getattr(f, "end_lineno", f.lineno),
             "callees": cals, "gate": _has_gate(ids),
@@ -567,6 +747,8 @@ def scan_bytes(data, rel):
             "call_lines": clines, "gate_branch_tests": gbr,
             "gate_guarded": guarded, "raises": has_raise, "gate_callees": sorted(gcallees),
             "gate_guarded_lines": guard_lines, "gate_inverted": inverted,
+            "gate_polar_bad": polar_bad, "gate_polar_ok": polar_checked,
+            "gate_polar_derived": derived,
         }
     # 「调用即抛」型闸门：闸门调用自己负责 raise（如 闸门.require / _assert_gate），
     # 因此函数里看不到 if。认它的条件很窄，按名字 + 被调函数体里确有 raise 才认。
@@ -623,12 +805,19 @@ def scan_bytes(data, rel):
         own_order = own_ident and bool(glines) and min(glines) < line
         # fix-6（m1）：极性反转（`if _gok: return` 后面接着发）＝ 没守。只认「闸为假才终止」那一侧。
         inv = [x for x in (m.get("gate_inverted") or []) if x < line]
-        own_guard = bool(m.get("gate_guarded")) and not inv
+        # 2026-12-13（fix-2 m2）：极性反转（`gate_ok = (rc != 0)`）——分支照样终止、形状照样像守卫，
+        # 但「布尔为真」是拒绝，于是守成了「闸说停就发」。不计入 own_guard。
+        pinv = [p for p in (m.get("gate_polar_bad") or []) if p["line"] < line]
+        own_guard = bool(m.get("gate_guarded")) and not inv and not pinv
         own = own_ident and own_order and own_guard and not bad
         note = ""
         if own_ident and inv:
             note = ("闸在第 %s 行是反向分支（闸为真才终止），拒绝时照样往下发（极性反转）"
                     % ",".join(str(x) for x in inv))
+        elif own_ident and pinv:
+            _p = pinv[0]
+            note = ("守卫在第 %d 行判的是 `%s`——%s，为真即拒绝；与「真 ⇔ 放行」相反（极性反转），"
+                    "闸说要停的时候照样往下发" % (_p["line"], _p["derived"]["expr"], _p["gate"]))
         elif own_ident and not own_guard:
             note = ("闸门调用在第 %s 行，但没有任何分支引用它的返回值并终止（守卫被删/被架空）"
                     % (",".join(str(x) for x in glines) or "?"))
@@ -949,10 +1138,60 @@ def _reach_lines(metas, fname, depth=2, seen=None):
     return out
 
 
+def _gated_structure(metas, entry_line, hits):
+    """GATED_LIST 的结构级佐证（2026-12-13 fix-1 m4）：不只看「附近有闸门调用」，要看闸的结论真的管到派发点。
+
+    文本扫描抓不到「把守卫写成 `if False:` 但派发调用还在」这种架空（关键字一个没少）。
+    这里改成 AST 断言三段顺序，全部落在**入口所在函数**里：
+      ① 闸门调用行 ② 基于闸结论的条件（负向 `if not ok:` 优先，正向 `if ok: pass/return` 次之）
+      ③ 该分支体直接终止（return / raise / continue / break，不穿透 try）
+    且 ②③ 必须排在**派发点之前**。返回 (ok, note)。
+    """
+    m = _span_of(metas, entry_line)
+    if m is None:
+        return False, "GATED_LIST 的行号不在任何函数体里"
+    inside = sorted(h for h in hits if m["line"] <= h <= m["end"])
+    sinks = inside or sorted(hits)
+    if not sinks:
+        return False, "没有派发点可对账"
+    first = sinks[0]
+    calls = [x for x in (m.get("gate_lines") or []) if x < first]
+    if not calls:
+        return False, ("闸门调用不在派发点之前（派发点 @ %d 行，函数 %s 里它前面没有闸门调用）"
+                       % (first, m["name"]))
+    guards = [x for x in (m.get("gate_guarded_lines") or []) if calls[0] < x < first]
+    inv = [x for x in (m.get("gate_inverted") or []) if calls[0] < x < first]
+    bad = [x for x in (m.get("bad_branches") or []) if calls[0] < x < first]
+    # 2026-12-13（fix-2 m2）：形状对不代表方向对。守卫判的布尔必须「真 ⇔ 放行」——
+    # 判据拿闸门.check() 的放行码（从 闸门.py 现读）对账，`(rc != 0)` 这种极性反转在这里判红。
+    pinv = [p for p in (m.get("gate_polar_bad") or []) if calls[0] < p["line"] < first]
+    if pinv:
+        _p = pinv[0]
+        return False, ("守卫极性反转（第 %d 行判 `%s`——%s，为真即拒绝）：闸说要停的时候照样派发"
+                       % (_p["line"], (_p["derived"] or {}).get("expr", "?"),
+                          _p.get("gate") or "闸门码未读到"))
+    if guards:
+        _pok = [x for x in (m.get("gate_polar_ok") or []) if calls[0] < x < first]
+        _d = (m.get("gate_polar_derived") or [{}])[0]
+        _tail = ("；极性核对：`%s` 为真即放行（%s）"
+                 % (_d.get("expr", "?"), GATE_CODES.get("src") or "闸门码未读到")) if _pok else ""
+        return True, "闸调用 @ %d → 守卫 @ %s → 派发点 @ %d（函数 %s）%s" % (
+            calls[0], ",".join(str(x) for x in guards), first, m["name"], _tail)
+    if inv:
+        return False, ("守卫极性反了（%s 行把「闸结论为真」当拒绝分支）——闸说要停的时候照样派发"
+                       % ",".join(str(x) for x in inv))
+    if bad:
+        return False, ("闸判了但分支不终止（%d 行）：闸为假时派发点仍会执行" % bad[0])
+    return False, ("闸调用 @ %d 行，但派发点 @ %d 行之前没有一句「闸结论为假 → 提前返回/抛错/不派发」："
+                   "守卫可能被删，或被换成 if False: 这类不引用闸结论的条件" % (calls[0], first))
+
+
 def check_blocking(root):
     """BLOCKING 判据。可被外部直接 import 调用并断言。"""
     root = os.path.abspath(root)
     canon_dir = os.path.abspath(_canon_dir(root))
+    # 2026-12-13（fix-2 m2）：先读闸门.check() 的放行码——极性判定靠这条事实，不靠写死的 0。
+    _load_gate_codes(root)
     st_bad = _selftest_canon()
     ps1_ok, ps1_note = _ps1_gate_status(root)
     lm_ok, lm_note, lm_done = False, "没读到正本 动作_本地.py", False
@@ -966,11 +1205,13 @@ def check_blocking(root):
     cached_hits = 0
     cache = {}
     canon_hits = {}       # 正本文件名 -> {行: [符号]}；正本文件名 -> metas
+    canon_gated = {}      # 正本文件名 -> {行: 该行动手点是否 own_gate}（GATED_LIST 对账用）
     canon_meta = {}
     # 这几个文件必须 parse（判据要读它们的函数结构），其余先粗筛（m4）。
     force_parse = set(CHANNEL_FILES)
     force_parse |= {f for f, _w, _l, _y in KNOWN_BYPASS}
     force_parse |= {f for f, _w, _l, _y in KNOWN_FLAG_BYPASS}
+    force_parse |= {f for f, _w, _l, _y in GATED_LIST}
 
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
@@ -1040,6 +1281,8 @@ def check_blocking(root):
                     gated = True
                 if canon:
                     canon_hits.setdefault(fn, {}).setdefault(s["line"], []).append(s["symbol"])
+                    canon_gated.setdefault(fn, {})[s["line"]] = bool(
+                        canon_gated.get(fn, {}).get(s["line"], False) or gated)
                 if not gated and canon and (fn in CHANNEL_FILES or s["kind"] == "spawn"):
                     _note = s.get("own_gate_note")
                     if not _note and fn == LOCAL_MOTOR:
@@ -1075,6 +1318,42 @@ def check_blocking(root):
         if f in canon_meta:
             known.append({"file": f, "line": line, "what": what, "why": why, "sink_lines": []})
 
+    # GATED_LIST 对账（2026-12-13, 节点 dcab0a7f）：登记为「已收口」的点，动手点必须在、
+    # 且必须 own_gate。找不到动手点 = 行号漂了或实现搬了；找到但没闸 = 收口回退。两种都判红。
+    gated_ok = []
+    for f, what, line, why in GATED_LIST:
+        metas = canon_meta.get(f)
+        if metas is None:
+            blocking.append({"file": f, "line": line, "kind": "gated_no_file", "symbol": "-",
+                             "func": "<module>", "own_gate": False,
+                             "own_gate_note": "GATED_LIST 点名的正本文件不存在，应删这一条",
+                             "ancestor_gate": False, "gate_lines": [], "bad_branches": []})
+            continue
+        f0 = _span_of(metas, line)
+        reach = _reach_lines(metas, f0["name"]) if f0 else {line}
+        hits = sorted(ln for ln in canon_hits.get(f, {}) if ln in reach)
+        ungated = [ln for ln in hits if not canon_gated.get(f, {}).get(ln)]
+        ok_struct, why_struct = _gated_structure(metas, line, hits)
+        if not hits:
+            blocking.append({"file": f, "line": line, "kind": "gated_gone", "symbol": "-",
+                             "func": (f0 or {}).get("name", "<module>"), "own_gate": False,
+                             "own_gate_note": "登记为已收口，但这个入口及其下游已找不到动手点："
+                                              "行号漂了或实现搬了，请更新 GATED_LIST",
+                             "ancestor_gate": False, "gate_lines": [], "bad_branches": []})
+        elif not ok_struct or ungated:
+            # 两种都判红：①结构佐证不足（闸被架空 / 极性反了：m4 + fix-2 m2）——这条更有信息量，优先报；
+            # ②通用扫描认为派发点没闸（own_gate=False）
+            blocking.append({"file": f, "line": (ungated or hits)[0],
+                             "kind": "gated_structure" if not ok_struct else "gated_lost", "symbol": "-",
+                             "func": (f0 or {}).get("name", "<module>"), "own_gate": False,
+                             "own_gate_note": (("登记为已收口，但结构佐证不足：" + why_struct)
+                                               if not ok_struct else
+                                               "登记为已收口，但这个动手点所在函数里没有闸（收口回退了）"),
+                             "ancestor_gate": False, "gate_lines": [], "bad_branches": []})
+        else:
+            gated_ok.append({"file": f, "line": line, "what": what, "why": why,
+                             "sink_lines": hits[:6], "structure": why_struct})
+
     # 未收口项的归类（m00417 第 2 条）：先把「正本 vs 历史副本」分开（上面 agg 只收正本），
     # 再按动手点种类分——正本里真发输入的会直接列清单，这决定下一节点还差多少。
     detail, by_kind = {}, {}
@@ -1087,9 +1366,26 @@ def check_blocking(root):
         detail[f] = {"count": len(items), "kinds": kinds, "symbols": syms,
                      "lines": [ln for ln, _s, _k in items[:12]]}
 
+    # fix-1 m6：把 blocking 拆成「基线旧账」和「本次新增」两摞。ok 语义不动：
+    # 旧账照样让 ok=False，这里只是让读数能回答「这次有没有新增绕过」。
+    _base_files = tuple(BASELINE_BLOCKING["files"])
+    baseline_blocking = [b for b in blocking
+                         if os.path.basename(b.get("file") or "") in _base_files]
+    new_blocking = [b for b in blocking
+                    if os.path.basename(b.get("file") or "") not in _base_files]
+    baseline_blocking_count, new_blocking_count = len(baseline_blocking), len(new_blocking)
+
     return {"ok": not blocking and not st_bad, "blocking": blocking,
             "selftest_canon_bad": st_bad,
+            "baseline_blocking_count": baseline_blocking_count,
+            "baseline_blocking": baseline_blocking,
+            "baseline_expect": BASELINE_BLOCKING["count"],
+            "new_blocking_count": new_blocking_count,
+            "new_blocking": new_blocking,
             "known_bypass": known, "known_bypass_count": len(known),
+            "gated_ok": gated_ok,
+            "gated_count": len(gated_ok),
+            "fastread_ungated_count": len(agg.get("快读.py", [])),
             "stale_entries": stale,
             "other_ungated": {k: {"count": len(v), "lines": v[:12]} for k, v in sorted(agg.items())},
             "other_ungated_detail": detail,
@@ -1103,6 +1399,9 @@ def check_blocking(root):
             "cached_hits": cached_hits,
             "gate_files": {"动作.ps1": ps1_note, "动作.ps1_ok": ps1_ok,
                            LOCAL_MOTOR: lm_note, LOCAL_MOTOR + "_ok": lm_ok},
+            "gate_codes": {"allow": sorted(GATE_CODES["allow"]),
+                           "deny": sorted(GATE_CODES["deny"]),
+                           "src": GATE_CODES.get("src") or ""},
             "canon_dir": canon_dir}
 
 
@@ -1352,9 +1651,13 @@ def main(argv=None):
     ap.add_argument("--verbose", action="store_true", help="把「其它未收口的动手点」也逐条打出来")
     ap.add_argument("--selftest-matrix", action="store_true",
                     help="跑「闸被架空」六形态变异矩阵（每个已收口点各造一遍，任一格判绿即 exit 1）")
+    ap.add_argument("--selftest-gated", action="store_true",
+                    help="GATED_LIST 结构佐证的反向变异自证：守卫改 if False: 必须变红，还原必须变绿")
     a = ap.parse_args(argv)
     here = os.path.dirname(os.path.abspath(__file__))
     root = a.root or os.path.dirname(os.path.dirname(here))
+    if a.selftest_gated:
+        return run_gated_cli(root)
     if a.selftest_matrix:
         return run_matrix_cli(root)
     r = check_blocking(root)
@@ -1371,13 +1674,34 @@ def main(argv=None):
     print("-- BLOCKING 旁路（spec 1-4 通道面）：%d" % len(r["blocking"]))
     for s in r["blocking"]:
         print("   [BLOCKING] %s:%s  %s/%s  func=%s  %s"
-              % (s["file"], s["line"], s["kind"], s["symbol"], s["func"], s["note"]))
+              % (s["file"], s["line"], s["kind"], s["symbol"], s["func"],
+                 s.get("note") or s.get("own_gate_note") or ""))
+    # fix-1 m6：旧账 vs 新增分开印——回归看的是 new_blocking_count，不是总数。
+    print("-- 基线旧账（BASELINE_BLOCKING=%d，来源 %s）：实际 %d 条；本次新增/非旧账：%d 条"
+          % (r["baseline_expect"], "、".join(BASELINE_BLOCKING["files"]),
+             r["baseline_blocking_count"], r["new_blocking_count"]))
+    if r["baseline_blocking_count"] != r["baseline_expect"]:
+        print("   [WARN] 旧账条目数变了（期望 %d 实际 %d）：同文件里旧账被修 or 新增了通道，"
+              "两边都得人工确认后再改 BASELINE_BLOCKING"
+              % (r["baseline_expect"], r["baseline_blocking_count"]))
+    for s in r["new_blocking"]:
+        print("   [NEW] %s:%s  %s/%s  func=%s  %s"
+              % (s["file"], s["line"], s["kind"], s["symbol"], s["func"],
+                 s.get("note") or s.get("own_gate_note") or ""))
     print("-- WARN 已知旁路（spec 第 9 条，不判红）：%d" % r["known_bypass_count"])
     for s in r["known_bypass"]:
         _at = ("（动手点 @ %s）" % ",".join(str(x) for x in s["sink_lines"])) if s.get("sink_lines") else ""
         print("   [WARN] %s:%s  %s%s —— %s" % (s["file"], s["line"], s["what"], _at, s["why"]))
     for s in r["stale_entries"]:
         print("   [WARN] 清单过期 %s:%s  %s —— %s" % (s["file"], s["line"], s["what"], s["note"]))
+    print("-- 已收口（GATED_LIST：动手点必须在、必须带闸，违者判红）：%d" % r.get("gated_count", 0))
+    for s in r.get("gated_ok", []):
+        print("   [GATED] %s:%s  %s（动手点 @ %s）—— %s"
+              % (s["file"], s["line"], s["what"],
+                 ",".join(str(x) for x in s["sink_lines"]), s["why"]))
+        if s.get("structure"):
+            print("          结构佐证：%s" % s["structure"])
+    print("-- 快读.py 未收口动手点（spec 第 4 条，应为 0）：%d" % r.get("fastread_ungated_count", 0))
     print("-- WARN 正本里其它未收口的动手点：%d 处 / %d 个文件（不在 1-4 条通道面）"
           % (r["other_ungated_count"], len(r["other_ungated"])))
     if r.get("other_ungated_by_kind"):
@@ -1419,6 +1743,177 @@ def run_matrix_cli(root):
     print("== 结论：%s（%.2fs）" % ("PASS（每一格都变红）" if m["ok"] else "FAIL（有格判绿）",
                                  m["seconds"]))
     return 0 if m["ok"] else 1
+
+
+def selftest_gated_structure(root):
+    """GATED_LIST 结构佐证的反向变异自证（2026-12-13 fix-1 m4）：改坏 → 红；还原 → 绿。
+
+    在临时沙箱里只放 GATED_LIST 点名的文件，对每个已收口点跑三形态：
+      ① 原样：该点是 GATED（进 gated_ok），且它不出现在 blocking 里
+      ② 把守卫条件换成 `if False:`（闸门调用与派发点都留着）：必须判红，
+         且归因是 gated_* / 该文件的 blocking（不是「没察觉」）
+      ③ 还原（重新拷回原文件）：回到 ①
+    判绿即 ok=False（自证失败）。
+    """
+    import shutil
+    import tempfile
+    tmp = tempfile.mkdtemp(prefix="tchk_gated_")
+    canon = os.path.join(tmp, "工具", "界面反射")
+    os.makedirs(canon)
+    # ⑤ 极性判定要把闸门.check() 的放行码读进来（fix-2 m2）：沙箱里也放一份 闸门.py，
+    #    否则沙箱内 _load_gate_codes 读不到、极性一律 unknown，⑤ 就永远造不出来。
+    _gate_src = os.path.join(root, "工具", "界面反射", "闸门.py")
+    if os.path.exists(_gate_src):
+        shutil.copy2(_gate_src, os.path.join(canon, "闸门.py"))
+    cells = []
+    try:
+        for f, what, line, _why in GATED_LIST:
+            src = os.path.join(root, "工具", "界面反射", f)
+            if not os.path.exists(src):
+                cells.append({"file": f, "line": line, "state": "缺口", "expect": "绿",
+                              "sample": "正本不存在，无法自证"})
+                continue
+            dst = os.path.join(canon, f)
+            shutil.copy2(src, dst)
+            base = check_blocking(tmp)
+            hit = [g for g in base.get("gated_ok", []) if g["file"] == f and g["line"] == line]
+            base_bad = [b for b in base["blocking"] if b["file"] == f]
+            cells.append({"file": f, "line": line, "expect": "绿",
+                          "state": "绿" if hit and not base_bad else "缺口",
+                          "sample": "① 原样 gated=%d blocking=%d struct=%s"
+                                    % (len(hit), len(base_bad),
+                                       (hit[0].get("structure") if hit else "无")[:60])})
+            # ② 守卫条件换成常量假：闸调用还在、派发点还在，只有「闸结论 → 不派发」这条链断了。
+            #    只改守卫那一行的条件文本，分支体（return/raise）原样留着——这样变异只动「判据」不动「结构」。
+            with open(dst, encoding="utf-8") as fh:
+                lines = fh.readlines()
+            _h, metas = scan_file(dst, f)
+            m = _span_of(metas, line)
+            guards = [x for x in (m.get("gate_guarded_lines") or []) if x] if m else []
+            if not guards:
+                cells.append({"file": f, "line": line, "state": "缺口", "expect": "红",
+                              "sample": "找不到守卫 if 行，无法造 ② 形态"})
+                shutil.copy2(src, dst)
+                continue
+            gl = guards[0]
+            gline = lines[gl - 1]
+            if not gline.rstrip().endswith(":"):
+                cells.append({"file": f, "line": line, "state": "缺口", "expect": "红",
+                              "sample": "守卫条件跨行（第 %d 行不以 : 结尾），本自证不造这一形态" % gl})
+                shutil.copy2(src, dst)
+                continue
+            ind = gline[:len(gline) - len(gline.lstrip())]
+            lines[gl - 1] = "%sif False:\n" % ind
+            with open(dst, "w", encoding="utf-8") as fh:
+                fh.writelines(lines)
+            mut = check_blocking(tmp)
+            mut_bad = [b for b in mut["blocking"] if b["file"] == f]
+            mut_gated = [g for g in mut.get("gated_ok", []) if g["file"] == f and g["line"] == line]
+            cells.append({"file": f, "line": line, "expect": "红",
+                          "state": "红" if (mut_bad or not mut_gated) else "缺口",
+                          "sample": "② 守卫改 if False: blocking=%d gated=%d %s"
+                                    % (len(mut_bad), len(mut_gated),
+                                       (mut_bad[0].get("kind") + "：" +
+                                        (mut_bad[0].get("own_gate_note") or ""))[:80]
+                                       if mut_bad else "无 blocking")})
+            # ③ 还原
+            shutil.copy2(src, dst)
+            back = check_blocking(tmp)
+            back_hit = [g for g in back.get("gated_ok", []) if g["file"] == f and g["line"] == line]
+            back_bad = [b for b in back["blocking"] if b["file"] == f]
+            cells.append({"file": f, "line": line, "expect": "绿",
+                          "state": "绿" if back_hit and not back_bad else "缺口",
+                          "sample": "③ 还原 gated=%d blocking=%d" % (len(back_hit), len(back_bad))})
+            # ④ 守卫整块搬到派发点之后：闸调用在、守卫也在、own_gate 照样说「有闸」，
+            #    但闸的结论排不到派发点前面——这个缺口只有 GATED_LIST 的结构佐证能抓（m4 的核心）。
+            _h2, metas2 = scan_file(dst, f)
+            m2 = _span_of(metas2, line)
+            g2 = [x for x in (m2.get("gate_guarded_lines") or []) if x] if m2 else []
+            sink2 = sorted({h["line"] for h in (_h2 or []) if m2 and m2["line"] <= h["line"] <= m2["end"]})
+            if not g2 or not sink2:
+                cells.append({"file": f, "line": line, "state": "缺口", "expect": "红",
+                              "sample": "找不到守卫块或派发点，无法造 ④ 形态"})
+            else:
+                with open(dst, encoding="utf-8") as fh:
+                    L = fh.readlines()
+                gl2 = g2[0]
+                ind2 = L[gl2 - 1][:len(L[gl2 - 1]) - len(L[gl2 - 1].lstrip())]
+                ge = gl2
+                while ge < len(L):
+                    nxt = L[ge]
+                    if nxt.strip() and (len(nxt) - len(nxt.lstrip())) <= len(ind2):
+                        break
+                    ge += 1
+                block = L[gl2 - 1:ge]
+                rest = L[:gl2 - 1] + L[ge:]
+                last_sink = max(sink2)
+                # 删除守卫块后，派发点的新行号（1-based）
+                new_pos = last_sink - len(block)
+                moved = rest[:new_pos] + block + rest[new_pos:]
+                with open(dst, "w", encoding="utf-8") as fh:
+                    fh.writelines(moved)
+                mut2 = check_blocking(tmp)
+                bad2 = [b for b in mut2["blocking"] if b["file"] == f]
+                cells.append({"file": f, "line": line, "expect": "红",
+                              "state": "红" if bad2 else "缺口",
+                              "sample": "④ 守卫搬到派发点之后 blocking=%d %s"
+                                        % (len(bad2),
+                                           (bad2[0].get("kind") + "：" +
+                                            (bad2[0].get("own_gate_note") or ""))[:90]
+                                           if bad2 else "无 blocking（结构佐证没抓住）")})
+                shutil.copy2(src, dst)
+            # ⑤ 极性反转（fix-2 m2）：把 `gate_ok = (rc == 0)` 改成 `(rc != 0)`——AST 形状一字不差，
+            #    只有「闸的放行值是 0」这条事实能把它分开。结构级必须自己变红，不许只靠单测兜。
+            _h3, metas3 = scan_file(dst, f)
+            m3 = _span_of(metas3, line)
+            d3 = [d for d in (m3.get("gate_polar_derived") or []) if d] if m3 else []
+            ok3 = [x for x in (m3.get("gate_polar_ok") or []) if x] if m3 else []
+            if not d3 or not ok3:
+                cells.append({"file": f, "line": line, "state": "缺口", "expect": "红",
+                              "sample": "找不到「闸返回码 → 守卫布尔」的比较，无法造 ⑤ 极性形态"})
+            else:
+                with open(dst, encoding="utf-8") as fh:
+                    L3 = fh.readlines()
+                dl = d3[0]["line"]
+                raw3 = L3[dl - 1] if 0 < dl <= len(L3) else ""
+                if "==" not in raw3:
+                    cells.append({"file": f, "line": line, "state": "缺口", "expect": "红",
+                                  "sample": "第 %d 行没有 == 可翻（%s）" % (dl, raw3.strip()[:40])})
+                else:
+                    L3[dl - 1] = raw3.replace("==", "!=", 1)
+                    with open(dst, "w", encoding="utf-8") as fh:
+                        fh.writelines(L3)
+                    mut3 = check_blocking(tmp)
+                    bad3 = [b for b in mut3["blocking"] if b["file"] == f]
+                    g3 = [g for g in (mut3.get("gated_ok") or [])
+                          if g.get("file") == f and g.get("line") == line]
+                    _n3 = ""
+                    for b in bad3:
+                        if "极性" in (b.get("own_gate_note") or ""):
+                            _n3 = b.get("own_gate_note") or ""
+                            break
+                    cells.append({"file": f, "line": line, "expect": "红",
+                                  "state": "红" if (bad3 and not g3) else "缺口",
+                                  "sample": "⑤ 极性 %s→!= blocking=%d gated=%d %s"
+                                            % (d3[0]["expr"], len(bad3), len(g3),
+                                               (_n3 or (bad3[0].get("own_gate_note") or "")
+                                                if bad3 else "无 blocking")[:80])})
+                    shutil.copy2(src, dst)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    bad = [c for c in cells if c["state"] != c.get("expect")]
+    return {"ok": not bad and bool(cells), "cells": cells, "bad": bad}
+
+
+def run_gated_cli(root):
+    """--selftest-gated：GATED_LIST 结构佐证的反向变异自证（改坏→红，还原→绿）。"""
+    r = selftest_gated_structure(root)
+    print("== GATED_LIST 结构佐证自证（%s）" % root)
+    for c in r["cells"]:
+        print("   [%-4s] %s:%s  %s" % (c["state"], c["file"], c["line"], c["sample"]))
+    print("== 结论：%s（%d 格）"
+          % ("PASS（改坏变红、还原变绿）" if r["ok"] else "FAIL（有格没按预期变色）", len(r["cells"])))
+    return 0 if r["ok"] else 1
 
 
 if __name__ == "__main__":
