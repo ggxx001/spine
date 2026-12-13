@@ -251,6 +251,9 @@ def at_of(point, scale=None):
     return {"logical": [int(round(x / s)), int(round(y / s))], "physical": phys}
 
 
+from 事件读 import read_new, ts_ms       # noqa: E402  （实现见 事件读.py，零依赖叶子）
+
+
 def _tail_last_seq(f, size):
     """从文件末尾反读，找最后一条能解析且带 int seq 的行。不假设「最后一行一定是好的」。
 

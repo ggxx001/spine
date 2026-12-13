@@ -478,6 +478,9 @@ class HUD(object):
     def poll(self):
         if not self.srcs:
             return
+        if _EV is not None:
+            self._poll_via_reader()
+            return
         best, best_m = "", -1.0
         for p in self.srcs:
             try:
@@ -520,6 +523,44 @@ class HUD(object):
                 continue
             if not isinstance(obj, dict):
                 continue
+            try:
+                self.feed(obj)
+            except Exception as e:
+                log("feed_error %r" % (e,))
+
+    def _poll_via_reader(self):
+        """读那半边交给 事件读.read_new（切整行 + json + 跳坏行），这里只管选源与喂 UI。
+
+        2026-12-14（债 observability-hud-reimplements-event-schema）：原来 open/seek/切行/解析
+        全在本文件里另写一遍，事件字段一改 HUD 就静默不画且没人报警。选源（哪个文件正在被写）
+        与截断后的 UI 复位仍归这里——那是 HUD 自己的状态机。
+        """
+        best, best_m = "", -1.0
+        for p in self.srcs:
+            try:
+                m = os.path.getmtime(p)
+            except OSError:
+                continue
+            if m > best_m:
+                best, best_m = p, m
+        if not best:
+            return
+        if best != self.src:
+            self.src = best
+            self.off, self.buf = 0, b""
+            log("source %s" % best)
+        objs, new_off, why = _EV.read_new(self.src, self.off)
+        if why == "shrank":
+            self.off, self.buf = 0, b""
+            log("poll shrank %s" % os.path.basename(self.src))
+            return
+        if why in ("nosize", "noopen"):
+            return
+        if not objs and new_off == self.off:
+            return
+        self.off = new_off
+        log("poll read %d objs off=%d" % (len(objs), self.off))
+        for obj in objs:
             try:
                 self.feed(obj)
             except Exception as e:
