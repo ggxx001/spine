@@ -56,16 +56,21 @@ if _HERE not in sys.path:
 import 凭据 as _凭据
 # 2026-12-13（locate-vision-three-outlets P1）：回执形状/超时/失败分类统一在 视觉契约.py。
 import 视觉契约 as VC
+# 2026-12-13（sense-worker-private-io P1）：DPI 只问 坐标.py，单文件读写只问 落盘.py。
+# 本文件不再有第二套 DPI 入口，也不再自己 open 任何落盘点。
+import 坐标 as _坐标
+import 落盘 as _落盘
 
 # ==== DPI 感知：截图坐标与屏幕物理像素同一坐标系 ====
+# 2026-12-13（sense-worker-private-io P1）：旧实现在这里自己调 shcore 的 DPI 接口（参数 2）
+# ——那是同一台机器上的第二套 DPI 入口，核心与 worker 各设一次、各读回一套档位。
+# 现在统一问 坐标.ensure_aware("pmv2")（幂等：重复调用只回报，返回**读回来**的 effective）。
+# 失败不阻断启动：记下 requested/applied/effective/error，main() 里落一行日志。
 try:
-    import ctypes as _ct
-    try:
-        _ct.windll.shcore.SetProcessDpiAwareness(2)
-    except Exception:
-        _ct.windll.user32.SetProcessDPIAware()
-except Exception:
-    pass
+    _DPI = _坐标.ensure_aware("pmv2")
+except Exception as _dpi_err:
+    _DPI = {"requested": "pmv2", "applied": False, "effective": "unknown",
+            "fallback": None, "error": "坐标.ensure_aware 不可用：%r" % (_dpi_err,)}
 
 import ctypes
 import ctypes.wintypes as wt
@@ -799,49 +804,54 @@ def growth_hist_prune(hist, now, window_s=GROWTH_WINDOW_S):
 
 def growth_hist_load(path=None):
     """读增长动作历史（跨进程）。重启会换新进程，冷却/次数上限必须跟着文件走，否则新进程
-    立刻又能「首个 +10%」再重启一次，变成重启风暴（2026-12-06 复测实测 70s 一轮）。"""
+    立刻又能「首个 +10%」再重启一次，变成重启风暴（2026-12-06 复测实测 70s 一轮）。
+
+    2026-12-13（sense-worker-private-io P1）：读法经 落盘.read_json（编码/BOM/失败原因在那里），
+    这里只留「dict 取 actions、非 list 当空」这一层业务口径。
+    """
     p = path or _JOURNAL.get("path") or os.path.join(_HERE, GROWTH_STATE_FILE)
+    j, _why = _落盘.read_json(p, None)
+    if isinstance(j, dict):
+        j = j.get("actions") or []
+    if not isinstance(j, list):
+        return []
     try:
-        with open(p, "r", encoding="utf-8-sig") as f:
-            j = json.load(f)
-        if isinstance(j, dict):
-            j = j.get("actions") or []
-        if not isinstance(j, list):
-            return []
         return [float(x) for x in j if isinstance(x, (int, float))]
     except Exception:
         return []
 
 
 def growth_hist_save(hist, path=None):
+    """原子写增长动作历史（tmp → os.replace）；失败返回 False，原文件保持上一次的完整内容。
+
+    2026-12-13（sense-worker-private-io P1）：tmp+replace 只在 落盘.write_json_atomic 里写一次，
+    本函数只负责「留哪些行、写什么字段」。
+    """
     p = path or _JOURNAL.get("path") or os.path.join(_HERE, GROWTH_STATE_FILE)
     try:
-        tmp = p + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"actions": [round(float(t), 3) for t in list(hist)[-50:]],
-                       "saved_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")},
-                      f, ensure_ascii=False)
-        os.replace(tmp, p)
-        return True
+        payload = {"actions": [round(float(t), 3) for t in list(hist)[-50:]],
+                   "saved_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
     except Exception as e:
         log("写增长状态文件失败（忽略）：%r" % (e,))
         return False
+    ok, why = _落盘.write_json_atomic(p, payload)
+    if not ok:
+        log("写增长状态文件失败（忽略）：%s" % (why,))
+    return bool(ok)
 
 
 def tier_cfg():
     """读 视觉档位.json 的预算相关键（读不到就给空值，不影响 worker 起来）。"""
     # 键清单必须与 _SPEC 的 file= 一一对应：旧版手写白名单漏了 drain_wait_s / growth_stable_s /
     # growth_freeze_max_s / base_fallback_s，档位文件里写了也读不到（drain_wait_s 就是死键）。
+    # 2026-12-13（sense-worker-private-io P1）：**白名单仍在原处**（保留「拼错的键读不到」这条拦截），
+    # 只把「怎么读这个文件」交给 落盘.read_json（utf-8-sig 与失败原因都在那一处）。
     out = {"rss_budget_mb": None, "over_budget_action": "", "over_budget_cooldown_s": None,
            "ready_wait_s": None, "drain_wait_s": None, "growth_action": "", "growth_pct": None,
            "growth_cooldown_s": None, "growth_max": None, "growth_window_s": None,
            "growth_min_age_s": None, "growth_warmup_s": None, "growth_stable_s": None,
            "growth_freeze_max_s": None, "base_fallback_s": None}
-    try:
-        with open(TIER_FILE, "r", encoding="utf-8-sig") as f:
-            j = json.load(f)
-    except Exception:
-        return out
+    j, _why = _落盘.read_json(TIER_FILE, None)
     if isinstance(j, dict):
         for k in out:
             if k in j:
@@ -1140,11 +1150,9 @@ def log(msg):
         sys.stderr.flush()
     except Exception:
         pass
-    try:
-        with open(LOG_FILE, "a", encoding="utf-8") as f:
-            f.write(line + "\n")
-    except Exception:
-        pass
+    # 2026-12-13（sense-worker-private-io P1）：追加写经 落盘.append_line（O_APPEND，不重写原文件；
+    # 写一半崩掉最多丢这一行，前面的行照旧可读）。本文件不再自己 open 日志。
+    _落盘.append_line(LOG_FILE, line)
 
 
 # ==== token ====
@@ -1789,6 +1797,11 @@ def main():
     if _gact == "off":
         log("增长回收处于 off：只记录/暴露涨幅，不做 restart/降档/告警（纯漂移诊断跑用）")
     log("CPU 亲和性：%s" % _AFFINITY["why"])
+    # 2026-12-13（sense-worker-private-io P1）：DPI 档位只有 坐标.ensure_aware 一个来源，
+    # 这里把「请求的 / 设上的 / 读回来的」一起打出来——设不上时要能看见真实档位（effective）。
+    log("DPI 感知：requested=%s applied=%s effective=%s fallback=%s%s"
+        % (_DPI.get("requested"), _DPI.get("applied"), _DPI.get("effective"),
+           _DPI.get("fallback"), (" 错误=%s" % _DPI["error"]) if _DPI.get("error") else ""))
     # 2026-12-05 C3 排查用：把会影响 BLAS/ORT 线程数的环境变量记一行（worker 被核心拉起时才有价值）
     log("env 摘要 %s" % json.dumps({k: os.environ.get(k) for k in (
         "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS",

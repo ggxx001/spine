@@ -15,6 +15,11 @@ r"""落盘.py —— jsonl 追加写与 seq 续接的唯一实现。
 - 坏行（带 seq_bad / mut 标记）不参与取 max —— 那是变异档自己写下的样本，不是真动作
 
 不要在这里做业务判断：调用方拿到的 seq 是它自己那一行的号，含义归调用方。
+
+2026-12-13（sense-worker-private-io P1）：**单文件**持久化也收在这里——
+`read_json`（读档位/增长状态）、`write_json_atomic`（tmp → os.replace，写一半崩掉不动原文件）、
+`append_line`（日志追加）。视觉进程.py 原来自己 open() 读档位、open(tmp,"w")+os.replace 写增长状态、
+open(a) 追加日志，三处都是「同一个动作的第二种写法」。既有函数与 jsonl 语义一行未动（只做加法）。
 """
 import json
 import os
@@ -319,3 +324,70 @@ def append_jsonl(path, rec, fsync=False, rotate_bytes=None, seq=None,
     finally:
         if lock:
             unlock_file()
+
+
+# ---------------------------------------------------------------- 单文件（JSON / 文本）
+# 2026-12-13（sense-worker-private-io P1）：三个入口，只做加法。调用方只声明路径，
+# 编码/BOM/原子性/失败原因都在这里；既有函数签名与行为保持不变。
+
+def read_json(path, default=None):
+    """读一个 JSON 文件，返回 (value, err)。
+
+    err 为 None 表示读到了；否则是失败原因（不存在/解析失败都算），value 退回 default。
+    编码与旧调用方一致（utf-8-sig：带 BOM 的档位文件也认）。
+    """
+    try:
+        with open(path, "r", encoding="utf-8-sig") as f:
+            return json.load(f), None
+    except FileNotFoundError:
+        return default, "文件不存在：%s" % (path,)
+    except Exception as e:
+        return default, "%s: %s" % (type(e).__name__, e)
+
+
+def write_json_atomic(path, obj, fsync=False, ensure_ascii=False, indent=None):
+    """原子写 JSON：同目录 `<path>.tmp.<pid>` → flush(+fsync) → os.replace(path)。
+
+    返回 (ok, err)。**失败时删掉半成品、不碰原文件**——「写一半崩掉」之后盘上仍是
+    上一次那份完整 JSON，读回来依旧合法。tmp 名带 pid：两个写者不会互删对方的半成品。
+    """
+    tmp = "%s.tmp.%d" % (path, os.getpid())
+    try:
+        d = os.path.dirname(os.path.abspath(path))
+        if d:
+            os.makedirs(d, exist_ok=True)
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(obj, f, ensure_ascii=ensure_ascii, indent=indent)
+            f.flush()
+            if fsync:
+                try:
+                    os.fsync(f.fileno())
+                except Exception:
+                    pass
+        os.replace(tmp, path)
+        return True, None
+    except Exception as e:
+        try:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+        except Exception:
+            pass
+        return False, "%s: %s" % (type(e).__name__, e)
+
+
+def append_line(path, line, fsync=False):
+    """追加一行文本（自动补 `\\n`），返回是否写上；O_APPEND，从不重写原文件。
+
+    写一半崩掉时最多憋掉当次这一行，前面的行照旧可读——这就是日志要的语义。
+    """
+    try:
+        data = (str(line) + "\n").encode("utf-8")
+    except Exception:
+        return False
+    try:
+        d = os.path.dirname(os.path.abspath(path))
+        if d:
+            os.makedirs(d, exist_ok=True)
+    except Exception:
+        pass
+    return _write_bytes(path, data, fsync=fsync)

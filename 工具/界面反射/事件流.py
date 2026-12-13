@@ -65,6 +65,19 @@ _BUF = {"data": b""}
 _BUF_MAX = 65536
 _LOCK = {"f": None, "depth": 0}
 
+# 2026-12-13（issue events-emit-not-thread-safe / P1）：进程内**线程**写锁。
+# 它只管一件事：同一个进程里多个线程同时 emit 时，不许两个人一起进写入段。
+# 为什么原来会坏：`_LOCK`（可重入文件锁）、`_CACHE`（续号缓存）、`_BUF`（待落盘字节）都是
+# 模块级共享对象，而 `_LOCK["depth"]` 数的是**全进程**的进出层数 —— A 线程进 _put 把 depth
+# 置 1，B 线程看到 depth>0 就当成「自己嵌套」直接放行：既不进 msvcrt 锁、也不排队。于是
+# 两个线程同时做「反读最大 seq + 追加写」→ 撞号；同时往 `_BUF` 里 += 同一段 bytes → 撕裂、
+# 重行（改前实测：20 线程×5 trace 应 200 行，实际 281 行、96 个重复 seq、5 行 JSON 撕裂，
+# 同一 trace 出现 6 个 seq 全等的 start）。
+# 用 RLock 不用 Lock：嵌套 emit（emit 的调用链里再 emit）必须还能进得去。
+# **这层只管本进程**；跨进程的互斥仍然是 落盘.py 那套 msvcrt 文件锁（_lock_file/_unlock_file），
+# 这里不重做、也不替代它。
+_WRITE_LOCK = threading.RLock()
+
 
 def _lock_file(path):
     """单文件可重入的文件锁（同一进程内嵌套 emit 不自杀）。拿不到锁也继续（宁可不锁，不卡死）。"""
@@ -518,9 +531,14 @@ def _tls_out():
 
 
 def _put(rec):
-    """唯一写入口：加锁 → 续 seq → 追加一行 → flush(+fsync) → 解锁。返回写下的 seq 或 None。
+    """唯一写入口：线程锁 → 文件锁 → 续 seq → 追加一行 → flush(+fsync) → 解锁。返回写下的 seq 或 None。
 
     任何异常都在这里被吃掉：事件流坏了不许连累动作（调用方拿到 None 继续走自己的路）。
+
+    2026-12-13（evsthread / P1）：最外层加 `_WRITE_LOCK`（进程内线程锁）。拿到它之后才去
+    `_lock_file`，临界区一直到把 seq、行、缓存都落定、文件锁放掉为止 —— **读最大 seq 和写盘
+    必须在同一段里**，只锁写不锁读照样撞号（改前就是这样撞的）。放锁顺序：先 _unlock_file()
+    （跨进程）再 _WRITE_LOCK.release()（进程内），管道投递在两者之后。
     """
     path = EV_PATH()
     try:
@@ -533,7 +551,17 @@ def _put(rec):
     # 失败路径保持 None，finally 里就不投（管道里不许有文件里没有的行）。
     _done = None
     lockf = path + ".lock"
-    _lock_file(lockf)
+    _WRITE_LOCK.acquire()
+    try:
+        _lock_file(lockf)
+    except BaseException:
+        # 拿文件锁这一步真抛也得把线程锁还回去（_lock_file 现在全路径吞异常，但别赌以后）。
+        try:
+            _unlock_file()
+        except Exception:
+            pass
+        _WRITE_LOCK.release()
+        raise
     try:
         # 2026-12-13（fix-4 / review-4 m1）：`_tls_in()` 从 `try:` 之前挪到这里——`_lock_file` 在 try 外，
         # 它一旦真抛（现在全路径吞异常不代表以后不抛），旧位置会只加不减，本线程此后永久不投递且无声。
@@ -580,6 +608,10 @@ def _put(rec):
         return None
     finally:
         _unlock_file()
+        # 2026-12-13（evsthread / P1）：文件锁放掉之后才放线程锁 —— 临界区到此结束（seq 已写进
+        # 文件、_CACHE 已更新）。管道投递排在它后面：投递最多被按 10ms（_PIPE_WRITE_TIMEOUT_MS），
+        # 不该让整个进程的 emit 陪着等。
+        _WRITE_LOCK.release()
         _outer = (_tls_out() == 0)
 
         # 2026-12-13（节点 373c5928）：投递落在**文件锁已放掉之后**（同一 finally 里，
