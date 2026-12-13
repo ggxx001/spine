@@ -260,17 +260,21 @@ def gate(baseline=None, port=None, cap_s=2.0, interval=0.2):
     cur = _mod_set(d)
     base = (baseline or {}).get("files") or {}
     # 未登记 ≠ 收缩（12-13 修）：/version 的模块集合取决于进程加载路径，不是磁盘清单。
-    # 主进程登记了、影子没登记的模块，只要磁盘文件还在、字节与基线一致，就只记 unregistered；
-    # 只有「磁盘上也不见了或字节变了」才是真收缩，才拒换版。判据原意保留：不许把被删/被改的
-    # 模块从校验范围里偷偷摘掉——所以这里必须核磁盘 sha，不能只看文件存在。
+    # 主进程登记了、影子没登记的模块，只要磁盘上这个文件**还在、非空**，就只记 unregistered。
+    #
+    # 12-13 22:3x 再修（core-watchdog-rollback-eats-worktree 的根因）：原判据要求「字节与基线一致」
+    # 才算未登记，可换版**本来就是要改字节**——于是每次换上改过代码的版本都被判 shrink，
+    # 判换版失败，看门回滚把整个快照写回主树，工作副本一起被抹掉（22:22 / 22:24 / 22:28 连撞三次，
+    # 每次都点名 事件流.py）。字节不一致不能当收缩依据：它是换版的正常形态。
+    # 判据原意保留的另一半：不许把被删的模块偷偷摘掉——文件不存在、或 0 字节（被截断）才是真收缩。
     shrink, unregistered = [], []
     for k in [k for k in base if k not in cur]:
         p = k if os.path.isabs(k) else os.path.join(ROOT, k)
         try:
-            same = bool(os.path.isfile(p)) and MF.sha256_of(p, no_cache=True) == base[k]
+            present = bool(os.path.isfile(p)) and os.path.getsize(p) > 0
         except Exception:
-            same = False
-        (unregistered if same else shrink).append(k)
+            present = False
+        (unregistered if present else shrink).append(k)
     shrink = sorted(shrink)
     unregistered = sorted(unregistered)
     extra = sorted([k for k in cur if k not in base])
