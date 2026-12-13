@@ -5,6 +5,7 @@
 #   python 手眼.py click <模板> [--dry]      # 定位后点中心；--dry 只报坐标
 #   python 手眼.py click <模板> --judge=region [--min-blob 800] [--judge-ratio 0.0015] [--judge-settle-ms 120]
 #                                           # 判据档：region = 点击处窗口客户区 + 面积阈值 + 单帧（默认仍是 hash，行为不变）
+import 打扰规则 as _打扰
 import sys, os, json, time, subprocess, urllib.request
 import os as _os, sys as _sys
 _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
@@ -864,12 +865,8 @@ def _epoch():
 
 
 def _ep_verdict(e0, e1):
-    """(环境有没有变, 说明)。e0=点前，e1=点后；任一是 None 说明读不到，不硬判"""
-    if e0 is None or e1 is None:
-        return False, "epoch 读不到（服务没起或是旧版），这一跳不判环境变化"
-    if e1 != e0:
-        return True, "环境已变，重定位（epoch %d→%d：点前点后之间有人/别的活动过手）" % (e0, e1)
-    return False, "epoch 没变（%d），这段时间没别人动手" % e0
+    """(环境有没有变, 说明)。实现与文案都在 打扰规则.ep_verdict（2026-12-14 搬出）。"""
+    return _打扰.ep_verdict(e0, e1)
 
 
 def click_checked(x, y):
@@ -1145,53 +1142,20 @@ def _fg_title():
 
 # 2026-11-22（#48d0ac）：短名 tag 与窗口标题的别名表——DSH 是「DeepSeek Harness」的简称，
 # 不认这层会把同一个界面误判成"跨界面"。
-TAG_ALIAS = {
-    "dsh": ["deepseek harness", "deepseek"],
-    "b站": ["bilibili", "哔哩哔哩"],
-    "剪映": ["capcut", "剪映专业版"],
-}
+# 2026-12-14（act-handeye-god-module）：这两张表与三个纯函数已搬进 打扰规则.py，
+# 这里留同名转发让调用点一行不改。新代码请直接 import 打扰规则。
+TAG_ALIAS = _打扰.TAG_ALIAS
+STALE_DAYS = _打扰.STALE_DAYS
 
 
 def _tag_matches(tag, title):
-    """元素所属界面 tag 与当前前台标题是否对得上（互相包含 / 别名 / 去 auto_ 前缀后包含）"""
-    if not tag:
-        return True
-    t = str(tag).lower().strip()
-    w = (title or "").lower()
-    if not w:
-        return False
-    if t in w or w in t:
-        return True
-    for alias in TAG_ALIAS.get(t, []):
-        if alias in w:
-            return True
-    core = t[5:] if t.startswith("auto_") else t
-    core = core.split("(")[0].strip()
-    if not core:
-        return False
-    if core in w or w in core:
-        return True
-    for alias in TAG_ALIAS.get(core, []):
-        if alias in w:
-            return True
-    return False
-
-
-STALE_DAYS = 30
+    """实现与文案都在 打扰规则.tag_matches。"""
+    return _打扰.tag_matches(tag, title)
 
 
 def _item_age_days(e, now=None):
-    """距「最后使用」多少天（last_used 优先，缺则 learned_at）。返回 None 表示无法判断。"""
-    import datetime as _dt
-    s = (e or {}).get("last_used") or (e or {}).get("learned_at") or ""
-    try:
-        t = _dt.datetime.fromisoformat(str(s).replace("Z", "+00:00"))
-        if t.tzinfo is None:
-            t = t.replace(tzinfo=_dt.timezone.utc)
-        n = now if now is not None else _dt.datetime.now(t.tzinfo)
-        return (n - t).days
-    except Exception:
-        return None
+    """实现与文案都在 打扰规则.item_age_days。"""
+    return _打扰.item_age_days(e, now)
 
 
 def find_by_name_ranked(nm):
