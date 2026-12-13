@@ -37,6 +37,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 import 名字匹配 as _名字   # 名字判据唯一实现（债 locate-name-match-scatter）
+import 几何 as _几何           # 矩形几何唯一实现（area/iou/contains/inside/center/has_point/center_dist）
 PY = sys.executable
 HELPER = os.path.join(HERE, "uia_helper.exe")
 LEARNED = os.path.join(HERE, "学习到的元素.json")
@@ -3802,22 +3803,22 @@ def _name_controls(win, needle, deadline_ms=220, cap=TEXT_CAP_NODES + 200):
     return out, diag, None
 
 
+# 矩形几何的唯一实现在 几何.py（债 locate-geometry-private-helpers，2026-12-14）。
+# 这四个名字保留成薄转发：本文件 4 处调用点不用改，但语义不再各写一遍。
 def _box_area(b):
-    return max(0, b[2]) * max(0, b[3])
+    return _几何.area(b)
 
 
 def _box_has_point(b, x, y, pad=0):
-    return (b[0] - pad) <= x <= (b[0] + b[2] + pad) and (b[1] - pad) <= y <= (b[1] + b[3] + pad)
+    return _几何.has_point(b, x, y, pad)
 
 
 def _box_center(b):
-    return (b[0] + b[2] / 2.0, b[1] + b[3] / 2.0)
+    return _几何.center(b)
 
 
 def _center_dist(a, b):
-    ax, ay = _box_center(a)
-    bx, by = _box_center(b)
-    return ((ax - bx) ** 2 + (ay - by) ** 2) ** 0.5
+    return _几何.center_dist(a, b)
 
 
 def _substr_rows(rows, needle, win):
