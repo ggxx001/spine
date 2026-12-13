@@ -16,6 +16,7 @@ v0.1 相对 v0 的改动（依据 交接\\脊髓-融合设计-Kimi意见-2026112
 
 rc：0 可点；1 拒点；2 用法；3 STOP。
 """
+import 文字相似 as _文字相似
 import difflib
 import subprocess
 import json
@@ -96,22 +97,17 @@ def _names_of(g, limit=3):
 
 
 def _norm_name(a):
-    """名字规范化（只做空白/大小写/省略号）：用于判「精确同名」。"""
-    s = " ".join((a or "").split()).strip().lower()
-    return s.rstrip("….")
+    """名字规范化唯一实现在 文字相似.norm（2026-12-14 locate-ocr-engine-singletons）。"""
+    return _文字相似.norm(a)
 
 
 def _name_sim(a, b):
-    """名字相似度（只用于否决，不用于加票）。"""
-    a = (a or "").strip().lower()
-    b = (b or "").strip().lower()
-    if not a or not b:
-        return 1.0                      # 一方无名 → 不否决
-    if a == b:
-        return 1.0
-    if a in b or b in a:
-        return 0.9
-    return round(difflib.SequenceMatcher(None, a, b).ratio(), 3)
+    """名字相似度唯一实现在 文字相似.score（只用于否决，不用于加票）。
+
+    2026-12-14：原来两边都空给 1.0（「一方无名不否决」）——这条语义留在调用方，
+    本函数只回答「这两串有多像」，任一侧空 → 0.0。
+    """
+    return _文字相似.score(a, b)
 
 
 def veto_names(q, cands):

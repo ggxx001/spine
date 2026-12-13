@@ -15,6 +15,7 @@
 #
 # 依赖：rapidocr_onnxruntime（本地模型，不联网、不花钱）；winsdk（Windows OCR，可选但优先）。
 
+import 文字相似 as _文字相似
 import argparse
 import json
 import os
@@ -406,7 +407,9 @@ def find_text(box, want, exact=False, min_score=0.45, hwnd=None, engine=None,
     hits = []
     for it in items:
         nline, _ = _norm_with_index(it["text"])
-        ok = (nline == nwant) if exact else (nwant in nline)
+        # 2026-12-14（locate-ocr-engine-singletons）：非精确档的统一命中判据在 文字相似.hit；
+        # exact 档仍按去空白后的严格相等（那是「找一个字不差的名字」，不能放宽）。
+        ok = (nline == nwant) if exact else _文字相似.hit(nline, nwant)
         if not ok:
             continue
         it2 = dict(it)
