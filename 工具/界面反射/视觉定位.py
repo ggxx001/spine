@@ -124,11 +124,15 @@ def _box_of(window_title, box):
     if box:
         x, y, w, h = [int(v) for v in box]
         return [x, y, x + w, y + h], None
+    # 2026-12-13（locate-vision-layer-imports-upper P1）：认窗下沉到 窗口.py（L1 叶子）。
+    # 原来这里 `import 目标`——视觉定位 是 视觉进程.py 常驻 worker 的模型层，import 目标
+    # 等于 worker 启动后把 4479 行、带 UIA/helper 的 目标.py 拖进来，还形成
+    # 目标→视觉定位→目标 的环。文案保持原样（"目标.py 不可用"），只换实现来源。
     try:
-        import 目标
+        import 窗口
     except Exception as e:
         return None, "取窗口失败（目标.py 不可用）：%s" % e
-    win, why = 目标.pick_window(window_title or "")
+    win, why = 窗口.pick_window(window_title or "")
     if not win:
         return None, why
     if win.get("minimized"):

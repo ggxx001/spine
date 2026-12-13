@@ -37,7 +37,7 @@ _WIN_ENGINE_ERR = ""
 # 低置信门槛：低于它不丢，只标 low_confidence（--by ocr 显式调用时才这么用）。
 # 与 视觉定位.py 的 _MIN_SIM = 0.5 同口径。
 # 2026-12-12（review-3 C1）：这个数只是逐条「标而不丢」的标注线，**不判点不点**；
-# 「有没有把握」的唯一实现是 脊髓统._low_conf(_LOW_CONF_SCORE = 0.90)，见 _low_conf_fn()。
+# 「有没有把握」的唯一实现是 把握._low_conf（把握线 = 0.90，数字只在 把握.py），见 _low_conf_fn()。
 # 名字也不再叫 LOW_CONF_SCORE——留着那个名字，静态守护（_测试_把握单一源_20261212）
 # 就分不清「第二条把握线」和「引擎侧标注线」，谁都能再并一套阈值进来说它只是标注。
 KEEP_LOW_LINE = 0.5
@@ -46,14 +46,16 @@ _LOWF = None
 
 
 def _low_conf_fn():
-    """判把握的唯一实现（`脊髓统._low_conf`）的进程内缓存引用。
+    """判把握的唯一实现（`把握._low_conf`）的进程内缓存引用。
 
     2026-12-12（review-3 C1）：识屏 逐条标注 low_confidence 也要走同一处，不再自己比数字。
+    2026-12-13（locate-vision-layer-imports-upper P1）：实现搬到 把握.py（叶子），
+    这里不再 `from 脊髓统 import`——那会把 784KB 的 CLI 整个拖进 OCR 进程（L3 → L1 反向）。
     取不到就返回 None——调用方 fail-closed（标成没把握），不许退回到本地再写一套阈值。"""
     global _LOWF
     if _LOWF is None:
         try:
-            from 脊髓统 import _low_conf as _f
+            from 把握 import _low_conf as _f
             _LOWF = _f
         except Exception:
             return None
@@ -419,8 +421,10 @@ def find_text(box, want, exact=False, min_score=0.45, hwnd=None, engine=None,
 
 
 def _win_box(title):
-    import 目标 as T
-    w, why = T.pick_window(title or "")
+    # 2026-12-13（locate-vision-layer-imports-upper P1）：认窗下沉到 窗口.py（L1 叶子），
+    # 不再 import 目标.py（L2）——识屏 只是要看窗口矩形，不该把 UIA/helper 整条链拉起来。
+    import 窗口 as W
+    w, why = W.pick_window(title or "")
     if not w:
         return None, why
     l, t, ww, hh = w["rect"]          # pick_window 给的是 [左,上,宽,高]，这里统一成 [左,上,右,下]
@@ -452,8 +456,8 @@ def main():
             return 1
         if not a.hwnd:                     # 按窗口截（被遮挡/出屏也读得到），别退回整屏
             try:
-                import 目标 as _T
-                _w2, _ = _T.pick_window(a.window)
+                import 窗口 as _W
+                _w2, _ = _W.pick_window(a.window)
                 a.hwnd = int((_w2 or {}).get("hwnd") or 0)
             except Exception:
                 a.hwnd = 0

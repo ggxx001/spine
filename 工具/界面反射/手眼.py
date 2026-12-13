@@ -257,9 +257,24 @@ def capture(path=None):
     return p
 
 def ahash(path):
-    out = subprocess.run([PY, os.path.join(HERE, "脊髓.py"), "hash", path], capture_output=True, creationflags=0x08000000, text=True, encoding="utf-8", errors="replace")
-    try: return json.loads(out.stdout).get("hash")
-    except Exception: return None
+    """判变化的 aHash（64 位 "0/1" 串），读不到图返回 None。
+
+    2026-12-13（locate-vision-layer-imports-upper P1）：原来 subprocess 调
+    `脊髓.py hash`（L4 注入层 → L1 CLI，静态 import 图里看不见），既慢又多一条反向边。
+    现在就地算，算法与 脊髓.ahash 逐字一致：灰度 → 8x8 INTER_AREA → 与自身均值比 →
+    行主序拼 0/1。输出格式与原来 `json["hash"]` 完全相同（同一张图给同一串）。
+    """
+    try:
+        import cv2
+        buf = np.fromfile(path, dtype=np.uint8)
+        img = cv2.imdecode(buf, cv2.IMREAD_GRAYSCALE)
+        if img is None:
+            return None
+        small = cv2.resize(img, (8, 8), interpolation=cv2.INTER_AREA)
+        bits = small > small.mean()
+        return "".join("1" if x else "0" for x in bits.flatten())
+    except Exception:
+        return None
 
 def _finish(r, t0, **extra):
     """模板通道回执收口：不删 score/box/thresh/mode/tpl_std 等旧字段，只补 ok 之外的 ms/via/boxes
@@ -944,9 +959,26 @@ def click_checked(x, y):
     return False, msg + "（careful：点后画面没变 hamming=%d，判失败）" % d
 
 
+_ACCEPT_LOG = os.path.join(BASE, "通感", "验收.jsonl")
+
+
 def accept(step, ok, evidence):
-    try: subprocess.run([PY, os.path.join(BASE, "工具", "验收.py"), "step", "手眼", step, "ok" if ok else "fail", evidence], capture_output=True, creationflags=0x08000000, text=True, encoding="utf-8", errors="replace", timeout=20)
-    except Exception: pass
+    """上报一条验收步骤（task=手眼）。
+
+    2026-12-13（locate-vision-layer-imports-upper P1）：原来 subprocess 调
+    `工具\\验收.py step`（L4 → L1 测试脚本）。现在按 验收.py 的同一落盘口径就地追加
+    一行到 `通感\\验收.jsonl`——字段与 验收.py:87 逐项相同（at / ts / task / step / ok /
+    evidence），消费方（验收.py report / recent）读的是同一个文件，不需要改。
+    """
+    try:
+        import datetime as _dt
+        os.makedirs(os.path.dirname(_ACCEPT_LOG), exist_ok=True)
+        rec = {"at": _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "ts": time.time(),
+               "task": "手眼", "step": step, "ok": bool(ok), "evidence": evidence}
+        with open(_ACCEPT_LOG, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
 
 def watch(seconds=6.0, interval=0.4, thresh=6):
     """连续变化观测：按 interval 采样，用 aHash 汉明距离判变化；返回事件列表。"""

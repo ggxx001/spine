@@ -290,95 +290,19 @@ def _json(d, rc=0):
 
 
 # ==== 窗口 ====
-def _pid_of(hwnd):
-    pid = wt.DWORD()
-    u32.GetWindowThreadProcessId(int(hwnd), ctypes.byref(pid))
-    return int(pid.value)
+# 2026-12-13（locate-vision-layer-imports-upper P1）：_pid_of / enum_windows / pick_window
+# 的实现整体下沉到 窗口.py（L1 叶子）。识屏.py / 视觉定位.py 不再为了取一个 rect 反向
+# import 本模块（本模块带 UIA/helper，4479 行）。这里保留同名入口，返回形状与文案不变。
+# pick_window 把本模块当前的 enum_windows 传下去，让 `目标.enum_windows = 假表`
+# 这类旧测试桩继续生效。
+from 窗口 import _pid_of, enum_windows  # noqa: E402
+import 窗口 as _窗口  # noqa: E402
 
 
-def enum_windows():
-    """可见、带标题的顶层窗口（EnumWindows 顺序 = 自顶向下 z 序）。
+def pick_window(spec, _enum=None):
+    """空=前台；全数字=hwnd；否则标题片段（精确优先，再包含，取 z 序最上；实现见 窗口.py）"""
+    return _窗口.pick_window(spec, _enum=enum_windows if _enum is None else _enum)
 
-    2026-12-13 core-window-enum-clones：枚举收口到 `窗口表.列举`，本函数只剩
-    「选哪个预设 + 摆成什么字段」。预设 `有标题` = 可见 + 标题非空，与本函数
-    历史口径逐字一致（不过滤 cloaked / 工具窗 / 尺寸 / 自身 pid）。
-    `windows` 动词与 `find --window` 认窗都吃这张表，别在这里加私有判据。
-    """
-    import 窗口表
-    out = []
-    for w in 窗口表.列举(过滤="有标题", 排序="z"):
-        out.append({"hwnd": int(w["hwnd"]), "title": w["title"], "cls": w["cls"],
-                    "pid": _pid_of(w["hwnd"]),
-                    "rect": list(w["rect"]),
-                    "minimized": bool(w["iconic"]), "maximized": bool(w["maximized"])})
-    return out
-
-
-def pick_window(spec):
-    """空=前台；全数字=hwnd；否则标题片段（精确优先，再包含，取 z 序最上）"""
-    if not spec:
-        h = u32.GetForegroundWindow()
-        for w in enum_windows():
-            if w["hwnd"] == int(h):
-                return dict(w, window_from="fg"), None
-        return None, "取不到前台窗口"
-    spec = str(spec).strip()
-    # 「桌面」不能走标题模糊匹配：桌面图标的宿主窗口叫 Program Manager，
-    # 而模糊匹配会先撞上「dsh-pet 桌宠（桌面模式）」（2026-11-26 实测）。
-    _ALIAS = {"桌面": "Program Manager", "desktop": "Program Manager", "程序管理器": "Program Manager"}
-    if spec.lower() in (k.lower() for k in _ALIAS):
-        spec = _ALIAS[[k for k in _ALIAS if k.lower() == spec.lower()][0]]
-    if spec.isdigit():
-        for w in enum_windows():
-            if w["hwnd"] == int(spec):
-                return dict(w, window_from="hwnd"), None
-        return None, "hwnd=%s 不在可见窗口列表里" % spec
-    wins = enum_windows()
-    # 2026-11-29.61：屏幕外窗口优先排除。实测 `--window DSH` 会先撞上一个 rect=(1683,-393)
-    # 的离屏窗口（标题也含 DSH），于是模板命中被判「跨窗口假阳性」、CDP 也对不上 page。
-    # 判据：与虚拟屏幕有交集才算候选；全部离屏时才退回原列表（不改变原来的 z 序取舍）。
-    def _on_screen(w):
-        try:
-            l, t, ww, hh = [int(v) for v in w["rect"]]
-            vx, vy = u32.GetSystemMetrics(76), u32.GetSystemMetrics(77)
-            vw, vh = u32.GetSystemMetrics(78), u32.GetSystemMetrics(79)
-            return (min(l + ww, vx + vw) - max(l, vx) > 0) and (min(t + hh, vy + vh) - max(t, vy) > 0)
-        except Exception:
-            return True
-    # 标题匹配不够用：Windows 11 记事本在本机叫「无标题 - 记事本」，写成 --window Notepad 会一个都找不到
-    # （验收与交接文档里的例子全是英文名）。所以标题不中时再按「进程名 / 窗口类名」认一次。
-    def _by_proc_or_class(w):
-        try:
-            exe = (w.get("exe") or "").lower()
-            if exe and exe == spec.lower().replace(".exe", "") + ".exe":
-                return True
-            if (w.get("cls") or "").lower() == spec.lower():
-                return True
-            return spec.lower() in (w.get("exe") or "").lower()
-        except Exception:
-            return False
-    _all = ([w for w in wins if w["title"] == spec]
-            or [w for w in wins if spec.lower() in w["title"].lower()]
-            or [w for w in wins if _by_proc_or_class(w)])
-
-    def _vis_area(w):
-        try:
-            l, t, ww, hh = [int(v) for v in w["rect"]]
-            vx, vy = u32.GetSystemMetrics(76), u32.GetSystemMetrics(77)
-            vw, vh = u32.GetSystemMetrics(78), u32.GetSystemMetrics(79)
-            return max(0, min(l + ww, vx + vw) - max(l, vx)) * max(0, min(t + hh, vy + vh) - max(t, vy))
-        except Exception:
-            return 0
-    # 2026-11-29.61：屏幕外/大半在屏外的窗口会抢先命中。实测 `--window DSH` 先撞上
-    # dsh-pet 桌宠（rect=1683,-393,1386x1232，屏幕内只露出一角），于是模板命中被判
-    # 「跨窗口假阳性」、CDP 也对不上 page。判据：按「露在屏幕内的面积」从大到小取，
-    # 面积相同才保留原来的 z 序（稳定排序）。
-    hit = [w for w in _all if _vis_area(w) > 0] or _all
-    hit.sort(key=lambda w: -_vis_area(w))
-    if not hit:
-        return None, "没有标题包含「%s」的可见窗口；当前可见：%s" % (
-            spec, "、".join((w["title"][:24] or w["cls"]) for w in wins[:8]))
-    return dict(hit[0], window_from="title"), None
 
 
 # ==== 能力注册表（2026-11-25 卡 task_mww5xtxwizjrnw）====

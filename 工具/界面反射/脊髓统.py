@@ -31,6 +31,7 @@ import 锁回执 as _锁
 # 以前本目录 17 处各写一份（find/rfind、逆序整行、raw_decode 三派），失败时分别抛/给 None/
 # 给 {}/给原文，同一个坏回执在不同动词里一个报错一个静默当空。回执解析.py 只 import 标准库。
 import 回执解析 as _回执
+import 把握  # 2026-12-13（locate-vision-layer-imports-upper P1）：判把握的唯一实现（叶子）
 
 
 def _锁坐(verb=None):
@@ -6779,7 +6780,7 @@ def _点击ok(d, rc, pixel_changed=False, ident_changed=False, focus_only=False,
 
 
 # 2026-11-28.16：OCR 认字的把握线。低于它就不点（不会的不硬闯）；纯函数便于脱离真机断言。
-_LOW_CONF_SCORE = 0.90
+_LOW_CONF_SCORE = 把握.把握线   # 唯一数字在 把握.py（0.90）；这里只是别名，旧引用不变
 
 
 def _type_state_verdict(d, tb, ta):
@@ -7180,67 +7181,22 @@ def _验收关卡(动词, d, **上下文):
 
 
 def _low_conf(d, min_score=None):
-    """只有「OCR 层认出来的」才谈把握；名字层/模板层/网页 DOM 命中不看 score。
-    两个条件任一成立就算没把握：① 认字分数低于线；② 同一串字认到不止一处（不知道点哪个）。
+    """判把握的唯一实现：2026-12-13（locate-vision-layer-imports-upper P1）已下沉到 把握.py。
 
-    2026-12-12（review-1 C1）：轨迹缓存（source=="trace"）也算「认字来的」，但它没有这次
-    识别的分数——回执里的 score 是当初记下的那个，没有就是 None。None ＝ 把握未知，
-    必须判没把握（返回 True），不许当成高置信通过，否则「低分命中先进缓存、下次按缓存
-    坐标无声点下去」，0.90 的点击闸就被绕开了。
-
-    2026-12-12（review-2 C1，从根上封）：判把握所需的信息固化成语义——凡走轨迹缓存回来的
-    回执，必须与「直接 OCR 回来」在判把握这件事上给出**同一结论**。做法三条：
-      ① 「多命中＝没把握」这条判据**优先于** source=="trace" 的早退（以前它只在 ocr 分支里
-         生效，于是同一份歧义走一趟缓存就从「拦」变成「点」）；
-      ② 缓存回执缺字段（没 score / 没 n_hits）＝把握未知 → 没把握，不许默认放行；
-      ③ 分数判据对两条路径同一套（trace 用当初存下的分数，ocr 用这次的分数）。
-    名字层/模板层/网页 DOM（source 不是 ocr/trace）依旧不看 score。"""
-    if not isinstance(d, dict):
-        return False
-    _src = str(d.get("source") or "")
-    if _src not in ("ocr", "trace"):
-        return False
-    _line = _LOW_CONF_SCORE if min_score is None else float(min_score)
-    # ① 多命中＝没把握：先于 source 分支，缓存回执也要拦
-    _n = d.get("n_hits")
-    if _n is None:
-        if _src == "trace":
-            return True                      # 老缓存没记命中数：未知 → 不点，交人
-    else:
-        try:
-            if int(_n) > 1:
-                return True
-        except Exception:
-            return True                      # 命中数不是整数：未知 → 不点
-    # ② 分数（两条路径同一套；缺分数＝未知）
-    _sc = d.get("score")
-    if _sc is None:
-        return True
-    try:
-        return float(_sc) < _line
-    except Exception:
-        return True
+    保留本函数名，是为了本文件里的老调用点（3400/3470 一带）和静态守护
+    `_测试_把握单一源_20261212.py`（它按本文件里的 `def _low_conf` 找白名单行段）继续成立；
+    判据、阈值、fail-closed 语义全部在 把握.py，这里只是一行转调。
+    """
+    return 把握._low_conf(d, min_score=min_score)
 
 
 def _low_conf_why(score, n_hits):
     """「为什么没把握」的措辞：多命中 / 处数未知 / 分数未知 / 低于把握线。
 
-    2026-12-12（review-3 M1/M2）：回执里印的是**真闸** _LOW_CONF_SCORE（0.90 那条），
-    不再是 OCR 引擎侧 0.5 那条——以前单命中低分会印成「0.700 < 0.50」，读回执的人
-    拿它跟 0.90 的点击闸对不上账。这里只拼文案，判决仍是 _low_conf；改措辞不改判决。"""
-    if isinstance(n_hits, (int, float)) and not isinstance(n_hits, bool) and n_hits > 1:
-        return ("没把握：同一串字在窗口里认到 %d 处（最佳 %.3f），不知道该点哪一处；"
-                "先 --dry 看一眼，或换更长的字" % (int(n_hits), float(score or 0.0)))
-    if n_hits is None:
-        return ("没把握：轨迹缓存里没记「同一串字认到几处」（把握未知），"
-                "先 --dry 看一眼，或换更长的字重认一遍")
-    if score is None:
-        return "没把握：这次没有认字分数（把握未知），先 --dry 看一眼"
-    try:
-        return ("低置信命中：认字最佳得分 %.3f < %.2f（把握线），位置可能不准，先 --dry 看一眼"
-                % (float(score), _LOW_CONF_SCORE))
-    except Exception:
-        return "低置信命中：认字得分低于把握线，位置可能不准，先 --dry 看一眼"
+    2026-12-13（locate-vision-layer-imports-upper P1）：文案实现下沉到 把握._low_conf_why，
+    这里保留名字与签名（本文件 3456/3494 等调用点不变），只做转调。
+    """
+    return 把握._low_conf_why(score, n_hits)
 
 
 def cmd_rclick(cx, cy, want_win, rel=False, allow_covering=False, dry=False):
