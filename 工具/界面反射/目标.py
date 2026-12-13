@@ -1949,6 +1949,30 @@ def _web_gate_refused(action, why, gate_kind, **扩展):
         return _d
 
 
+RECLICK_TOL_PX = 2.0   # 点完复核的像素容差：tag 相同 + 四边最大偏差 <= 2px 才算「还是同一个」
+
+def _same_after_click(el, hit_after):
+    """点完再问「这个点上现在是谁」，把结论整理成 (hit_after, hit_same)。
+
+    2026-12-14（债 locate-post-click-recheck-dupe）：这段原来在 `web_click_selector`
+    与 `web_click` 各写一遍——连 2.0 像素容差、tag 大写比较、`rect_delta` 四舍五入都是
+    各写各的，任一处调容差就会让两条点击路径的「可核对程度」不同。现在容差与判据只留
+    这一份，receipt 字段名（hit_after / hit_same / rect_delta）也在这里定死。
+    返回 None 表示「判不了」（没有 rect / rect 不是四元组），不是「不一样」。
+    """
+    _ha = hit_after or {}
+    _same = None
+    if isinstance(_ha, dict) and _ha.get("tag") and isinstance(_ha.get("rect"), list):
+        try:
+            _der = max(abs(float(_ha["rect"][i]) - float(el["rect"][i])) for i in range(4))
+        except Exception:
+            return _ha, None
+        _same = (str(_ha.get("tag") or "").upper() == str(el.get("tag") or "").upper()) \
+            and _der <= RECLICK_TOL_PX
+        _ha["rect_delta"] = round(_der, 2)
+    return _ha, _same
+
+
 def web_click_selector(win, css_sel, dry=True):
     """按 CSS 选择器 CDP 直点（2026-11-28.33）。只对网页壳有效，点前 STOP 检查照旧。"""
     t0 = time.perf_counter()
@@ -2003,12 +2027,7 @@ def web_click_selector(win, css_sel, dry=True):
             c.close()
         except Exception:
             pass
-    _ha = hit_after or {}
-    _same = None
-    if isinstance(_ha, dict) and _ha.get("tag") and isinstance(_ha.get("rect"), list):
-        _der = max(abs(float(_ha["rect"][i]) - float(el["rect"][i])) for i in range(4))
-        _same = (str(_ha.get("tag") or "").upper() == str(el.get("tag") or "").upper()) and _der <= 2.0
-        _ha["rect_delta"] = round(_der, 2)
+    _ha, _same = _same_after_click(el, hit_after)
     return dict(base, dry=False, clicked=True, click_via="cdp", at=center,
                 css_point=[round(css[0], 1), round(css[1], 1)],
                 hit_after=_ha, hit_same=_same, ms=int((time.perf_counter() - t0) * 1000))
@@ -2550,12 +2569,7 @@ def web_click(win, name, nth=0, dry=True, fuzzy=False):
             c.close()
         except Exception:
             pass
-    _ha = hit_after or {}
-    _same = None
-    if isinstance(_ha, dict) and _ha.get("tag") and isinstance(_ha.get("rect"), list):
-        _der = max(abs(float(_ha["rect"][i]) - float(el["rect"][i])) for i in range(4))
-        _same = (str(_ha.get("tag") or "").upper() == str(el.get("tag") or "").upper()) and _der <= 2.0
-        _ha["rect_delta"] = round(_der, 2)
+    _ha, _same = _same_after_click(el, hit_after)
     return dict(base, dry=False, clicked=True, click_via="cdp",
                 at=pick["center"], css_point=[round(css[0], 1), round(css[1], 1)],
                 hit_after=_ha, hit_same=_same,
