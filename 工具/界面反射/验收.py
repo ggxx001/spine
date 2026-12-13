@@ -59,6 +59,42 @@ def ensure_calc():
     time.sleep(2.0)
 
 
+# 2026-12-14（sense-verify-machine-paths-hardcoded）：本机绝对路径与端口不再写死在调用处。
+# 换机器/换安装位置时：env 显式给了就只认它（不猜）；没给就按候选顺序找；都找不到要**明说**，
+# 不许让「起不来」静默退化成一句「没装/没登录」——skip 和 pass 在输出里读起来一样，验收就会假装通过。
+EDGE_CANDS = [
+    r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+    r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+    os.path.join(os.environ.get("LOCALAPPDATA") or "", "Microsoft", "Edge", "Application", "msedge.exe"),
+]
+DINGTALK_CANDS = [
+    r"C:\Program Files (x86)\DingDing\DingtalkLauncher.exe",
+    r"C:\Program Files\DingDing\DingtalkLauncher.exe",
+]
+PORT_WEB = int(os.environ.get("SPINE_VERIFY_PORT_WEB") or 9333)
+PORT_CANVAS = int(os.environ.get("SPINE_VERIFY_PORT_CANVAS") or 9334)
+_ENSURE_WHY = {}
+
+
+def find_exe(cands, env_name):
+    """按 env → 候选顺序找可执行文件。返回 (路径|None, 说明)。
+
+    env 设了但文件不在 = 找不到（并且说明里点出是 env 指错了），不悄悄回落候选。
+    """
+    want = (os.environ.get(env_name) or "").strip()
+    if want:
+        if os.path.exists(want):
+            return (want, "env %s" % env_name)
+        return (None, "%s=%s 但文件不存在" % (env_name, want))
+    tried = []
+    for c in cands:
+        if c and c.strip():
+            tried.append(c)
+            if os.path.exists(c):
+                return (c, "候选命中")
+    return (None, "试过 " + " | ".join(tried))
+
+
 def _ensure_edge(frag, profile, port, html, wait=25.0):
     """窗口在就直接用；不在才起一个（独立 profile，不碰她自己的 Edge），并等它真的出现。"""
     import time as _t
@@ -76,8 +112,12 @@ def _ensure_edge(frag, profile, port, html, wait=25.0):
             if not _w0 or _w0["rect"][0] <= -30000:
                 return False
         return True
+    _exe, _why = find_exe(EDGE_CANDS, "SPINE_EDGE_EXE")
+    if not _exe:
+        _ENSURE_WHY[frag] = "找不到 msedge.exe（%s）" % _why
+        return False
     subprocess.Popen([
-        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        _exe,
         "--remote-debugging-port=%d" % port,
         "--user-data-dir=" + os.path.join(HERE, profile),
         "--new-window",
@@ -88,15 +128,16 @@ def _ensure_edge(frag, profile, port, html, wait=25.0):
         _t.sleep(0.5)
         if 目标.pick_window(frag)[0]:
             return True
+    _ENSURE_WHY[frag] = "起出来了但 %.0fs 内没等到窗口「%s」" % (wait, frag)
     return False
 
 
 def ensure_edge_page():
-    return _ensure_edge("网页点击", "_edgeprofile_测试", 9333, "_测试页_网页点击.html")
+    return _ensure_edge("网页点击", "_edgeprofile_测试", PORT_WEB, "_测试页_网页点击.html")
 
 
 def ensure_canvas_page():
-    return _ensure_edge("画布字", "_edgeprofile_画布", 9334, "_测试页_画布字.html")
+    return _ensure_edge("画布字", "_edgeprofile_画布", PORT_CANVAS, "_测试页_画布字.html")
 
 def focus(win):
     return run("focus", "--window", win, timeout=30)
@@ -302,8 +343,13 @@ def _case_qt():
     """Qt：钉钉（Qt5）。只找/读，不点业务按钮。"""
     if _user_busy():
         return _SKIP_BUSY
-    if not _ensure_win("钉钉", lambda: subprocess.Popen([r"C:\\Program Files (x86)\\DingDing\\DingtalkLauncher.exe"])):
-        return True, [("SKIP 钉钉窗口不在", {"ok": True, "ms": 0, "rc": 0, "why": "没装/没登录，跳过可复现"})], True
+    _dt_exe, _dt_why = find_exe(DINGTALK_CANDS, "SPINE_DINGTALK_EXE")
+    if not _dt_exe:
+        return True, [("SKIP 钉钉找不到启动器", {"ok": True, "ms": 0, "rc": 0,
+                                                 "why": "DingtalkLauncher.exe 没找到（%s）" % _dt_why})], True
+    if not _ensure_win("钉钉", lambda: subprocess.Popen([_dt_exe])):
+        return True, [("SKIP 钉钉窗口不在", {"ok": True, "ms": 0, "rc": 0,
+                                             "why": "启动器在但没等到窗口（可能没登录）: %s" % _dt_exe})], True
     _f = focus("钉钉")
     if not (_f.get("r") or _f).get("ok"):
         return True, [("SKIP 钉钉置前失败", _f)], True
@@ -372,8 +418,9 @@ def case_web():
     """Chromium：CSS 选择器点击 + DOM 读结果。"""
     if _user_busy():
         return _SKIP_BUSY
-    if not _ensure_edge("网页点击测试页", "_edgeprofile_测试", 9333, "_测试页_网页点击.html"):
-        return True, [("SKIP 网页页起不来", {"ok": True, "ms": 0, "rc": 0, "why": "Edge 测试页没开出来"})], True
+    if not _ensure_edge("网页点击测试页", "_edgeprofile_测试", PORT_WEB, "_测试页_网页点击.html"):
+        return True, [("SKIP 网页页起不来", {"ok": True, "ms": 0, "rc": 0,
+                                             "why": _ENSURE_WHY.get("网页点击测试页") or "Edge 测试页没开出来"})], True
     # 最小化的窗口没有渲染子窗，CDP 找不到 page：先还原再聚焦（focus 不会把最小化的窗口拉出来）
     try:
         import ctypes as _ct, 目标 as _T
