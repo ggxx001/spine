@@ -8,11 +8,14 @@
 原理：区块从 DOM 实际结构来（CSS Modules 类名后缀 + 几何包含关系建树），
       元素功能从 role/aria/placeholder/title/contenteditable 推断，推不出就写「不确定」。
 """
-import argparse, base64, io, json, sys, urllib.request
+import cdp小件
+import argparse, base64, io, json, os, sys, urllib.request
 import websocket
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from 几何 import iou, inside, COVER    # 唯一实现见 几何.py（2026-12-14 locate-iou-three-copies 去重）
 
 PORT = 9223
-CDP_PORTS = (9223, 9222, 9333, 9300, 9230, 9229)
+CDP_PORTS = cdp小件.PORTS     # 2026-12-14：与 目标.WEB_DEFAULT_PORTS 同一张表（cdp小件）
 FS = r"C:\Windows\Fonts\msyh.ttc"
 
 
@@ -137,7 +140,8 @@ def ev(target, js, timeout=20):
     ws = websocket.create_connection(target["webSocketDebuggerUrl"], timeout=timeout, suppress_origin=True)
     try:
         ws.send(json.dumps({"id": 1, "method": "Runtime.evaluate", "params": {"expression": js, "returnByValue": True}}))
-        return json.loads(ws.recv()).get("result", {}).get("result", {}).get("value")
+        m = cdp小件.recv_id(ws) or {}
+        return (m.get("result") or {}).get("result", {}).get("value")
     finally:
         ws.close()
 
@@ -146,10 +150,10 @@ def shot(target):
     ws = websocket.create_connection(target["webSocketDebuggerUrl"], timeout=20, suppress_origin=True)
     try:
         ws.send(json.dumps({"id": 1, "method": "Page.captureScreenshot", "params": {"format": "png"}}))
-        while True:
-            m = json.loads(ws.recv())
-            if m.get("id") == 1:
-                return base64.b64decode(m["result"]["data"])
+        m = cdp小件.recv_id(ws)
+        if not m:
+            raise CdpDown(["screenshot: 没等到 id=1 的帧"])
+        return base64.b64decode(m["result"]["data"])
     finally:
         ws.close()
 
@@ -165,23 +169,6 @@ def area(r):
     return r[2] * r[3]
 
 
-def inside(a, b, th=0.95):
-    ax, ay, aw, ah = a; bx, by, bw, bh = b
-    iw = min(ax + aw, bx + bw) - max(ax, bx)
-    ih = min(ay + ah, by + bh) - max(ay, by)
-    return iw > 0 and ih > 0 and iw * ih >= aw * ah * th
-
-
-def iou(a, b):
-    ax, ay, aw, ah = a; bx, by, bw, bh = b
-    iw = min(ax + aw, bx + bw) - max(ax, bx)
-    ih = min(ay + ah, by + bh) - max(ay, by)
-    if iw <= 0 or ih <= 0:
-        return 0.0
-    inter = iw * ih
-    return inter / (aw * ah + bw * bh - inter)
-
-
 def build(d):
     blocks = [b for b in d["items"] if b["suf"] in REGION and b["suf"] not in ITEM_SUF]
     per = {}
@@ -193,7 +180,7 @@ def build(d):
     blocks.sort(key=lambda b: (ORDER.index(b["suf"]) if b["suf"] in ORDER else 99, -area(b["rect"])))
     kept = []
     for b in blocks:
-        if any(iou(b["rect"], k["rect"]) > 0.95 for k in kept):
+        if any(iou(b["rect"], k["rect"]) > COVER for k in kept):
             continue
         kept.append(b)
     for i, b in enumerate(kept):

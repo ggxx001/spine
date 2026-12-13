@@ -20,6 +20,7 @@
 
 rc：0 命中；1 没找到（why 里逐级写问过谁、为什么没成）；2 用法拒绝；3 STOP 存在。
 """
+import cdp小件
 import atexit
 import ctypes
 import ctypes.wintypes as wt
@@ -1292,7 +1293,7 @@ def point_identity(x, y):
 # 开关：SPINE_WEB=0 关；SPINE_CDP_PORTS 覆盖端口（默认 9223,9222,9333,9300,9230,9229）。
 # 2026-11-27：DSH 的调试端口是 9223（9222 留给 Edge 自动化），原来默认表里没有 9223，
 # 结果 see/resolve 在 DSH 窗口上永远查不到 page，还白等一次 9222 的超时。
-WEB_DEFAULT_PORTS = "9223,9222,9333,9300,9230,9229"
+WEB_DEFAULT_PORTS = cdp小件.DEFAULT_ENV   # 2026-12-14：与 区块.CDP_PORTS 同一张表（cdp小件）
 BROWSER_EXES = ("msedge.exe", "chrome.exe", "chromium.exe", "brave.exe")
 # 2026-11-26：Electron 应用也能开 --remote-debugging-port，CDP 一样能读 AX 树/投递点击。
 # 只放行明确确认过的（标题还要精确对上窗口标题才认），别把任意进程都当浏览器。

@@ -22,6 +22,7 @@
 
 判断仍归我：/diff 只回答「画面变了没变、变了哪块」，不回答「这样对不对」。
 """
+import cdp小件
 import argparse, ctypes, hmac, json, os, sys, threading, time
 from ctypes import wintypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -133,7 +134,7 @@ def cdp_cmd(target, method, params=None, timeout=10):
     ws = websocket.create_connection(target["webSocketDebuggerUrl"], timeout=timeout, suppress_origin=True)
     try:
         ws.send(json.dumps({"id": 1, "method": method, "params": params or {}}))
-        return json.loads(ws.recv())
+        return cdp小件.recv_id(ws) or {}
     finally:
         ws.close()
 
