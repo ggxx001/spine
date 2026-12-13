@@ -1297,6 +1297,9 @@ def main():
         # 2026-12-12（fix-batch1 C1）：退出码承载语义，两个方向都能证。
         #   抓到变异（断言变红）→ 1；变异存活（仍然全绿）→ 0。
         #   以前两分支都 return 1，「变异档必须退出码 1」这条不变量恒真，单条验收永远绿。
+        # 2026-12-14（债 tst-plan-two-tier-cn-text-coupling）：给外层一条机器可读判据，
+        # 别让验收靠抠中文文案。中文那两句留给人读，判据看这一行。
+        print("MUTATE %d %s" % (1 if ck.fails else 0, "caught" if ck.fails else "survived"))
         if ck.fails:
             print("变异被捕获：%d 条断言变红（上面已列出期望/实际）—— 这套测试能红。" % len(ck.fails))
             return 1

@@ -238,11 +238,19 @@ def main():
             print(json.dumps({"ok": False, "err": "unknown cmd"}, ensure_ascii=False)); return 2
     finally:
         lock_release()
+        # 2026-12-14（债 act-gate-three-cold-starts-per-action）：mark 只是写一个时间戳
+        # （闸门.py:62 mark() -> json.dump({"at": time.time()}, MINE)），闸门.py import 期无副作用，
+        # 没必要为它起一次 python 冷启动——原来这条链上「查规则.py / 闸门.py check / 闸门.py mark」
+        # 三次 spawn，前两次早在 2026-12-13 就并进 脊髓统.pre_motor_gate 的进程内判决，这里收掉最后一次。
         try:
-            import subprocess as _sp
-            _sp.run([PY, os.path.join(HERE, "闸门.py"), "mark"], capture_output=True, timeout=10)
+            import 闸门 as _G
+            _G.mark()
         except Exception:
-            pass
+            try:
+                import subprocess as _sp
+                _sp.run([PY, os.path.join(HERE, "闸门.py"), "mark"], capture_output=True, timeout=10)
+            except Exception:
+                pass
     return 0
 
 

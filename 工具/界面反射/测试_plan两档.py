@@ -58,8 +58,18 @@ def main():
             % (rc_a, n_a if _m else "抠不到", red_a if _m else "抠不到"))
 
     rc_b, out_b, sec_b = run(["--变异"])
-    caught = "变异被捕获" in out_b
-    survived = "变异存活" in out_b
+    # 2026-12-14（债 tst-plan-two-tier-cn-text-coupling）：判据优先读被测脚本自己打的
+    # 「MUTATE <0|1> caught|survived」——中文文案改一个字就会让验收静默失真。
+    # 文案仍留作二次证据（读不到 MUTATE 行时才用它），但不再是唯一判据。
+    import re as _re
+    _mm = _re.search(r"^MUTATE ([01]) (caught|survived)$", out_b, _re.M)
+    _src = "MUTATE 行" if _mm else "中文文案（兼容旧版）"
+    if _mm:
+        caught = _mm.group(2) == "caught"
+        survived = _mm.group(2) == "survived"
+    else:
+        caught = "变异被捕获" in out_b
+        survived = "变异存活" in out_b
     # 2026-12-12（fix-batch1 C1）：主判据是退出码；「变异被捕获」文案只是二次证据。
     # 2026-12-13（fix-mutant-exit）：两条**各自独立取判**再对账，任一不符即 FAIL，矛盾时点名
     #   是哪一条对不上。以前是一句 `rc_b == 1 and caught and not survived`：结论对，但
@@ -71,13 +81,13 @@ def main():
     _parts = (["caught"] if caught else []) + (["survived"] if survived else [])
     by_text = "+".join(_parts) or "none"
     if by_text == "none":
-        bad("变异档 exit=%s 但输出里既没有「变异被捕获」也没有「变异存活」——"
+        bad("变异档 exit=%s 但输出里既没有 MUTATE 行也没有「变异被捕获/变异存活」——"
             "退出码说 %s、文案一条证据都没给，二次证据缺失" % (rc_b, by_exit))
     elif by_exit != by_text:
         bad("变异档 退出码与文案矛盾：exit=%s 判 %s，文案判 %s —— 两条都判、任一不符即失败（输出尾：%r）"
             % (rc_b, by_exit, by_text, out_b[-160:]))
     elif by_exit == "caught":
-        print("[PASS] 变异档 exit=1（主判据）＋「变异被捕获」（二次证据）——两条一致，%.1fs" % sec_b)
+        print("[PASS] 变异档 exit=1（主判据）＋ %s 判 caught ——两条一致，%.1fs" % (_src, sec_b))
     else:
         bad("变异档 exit=0 且文案「变异存活」——两条一致地说明这套测试拦不住假绿，套件本身是坏的")
 

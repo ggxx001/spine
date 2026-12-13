@@ -134,6 +134,11 @@ def _r(verb, zh, params, required, danger, human, pre, recv, note):
 
 _BASE_RECV = ["ok", "api_version", "verb"]
 
+# 回执键一律按 receipt_fields 顶层键推、未逐动词采键（节点 1a12a1ca 补登记）。
+# 只在 note 里留一个短标记，完整说明在这条注释里——原来 44 条 _r(...) 各写一遍 90 字同句，
+# 52 条 note 的第一句全是这段常量噪声（债 ability-note-narration-drift，2026-12-14）。
+_UNMEASURED_NOTE = "回执键未实测"
+
 _ROWS = [
     # 顺序 = 脊髓统._VERBS_QUICK = 指标.VERBS = 契约测试.VERB_ARGS = schema.verbs，逐字同序；
     # 改顺序要四份一起改，_测试_能力表_20261208.py 会逐位比对。
@@ -427,8 +432,7 @@ _ROWS = [
        "lease 与动作闸的 wait/lease 是同一份状态",
     ],
        ["ok", "api_version", "verb", "op", "leases", "lease", "holder", "ttl", "note"],
-       "回执键未实测：本行按回执实际形状给顶层键（节点 1a12a1ca 补登记；"
-       "参数以 脊髓统._VERB_ARGS 为准）。"),
+       _UNMEASURED_NOTE),
     _r("list-windows", "列窗口(别名)",
        [],
        [], "read", False,
@@ -436,8 +440,7 @@ _ROWS = [
        "只读 EnumWindows，与 windows 同源",
     ],
        ["ok", "api_version", "verb", "count", "windows", "source"],
-       "回执键未实测：本行按回执实际形状给顶层键（节点 1a12a1ca 补登记；"
-       "参数以 脊髓统._VERB_ARGS 为准）。"),
+       _UNMEASURED_NOTE),
     _r("menupath", "按菜单路径点",
        ['path', 'gap', 'accel', 'no-verify', 'expect-build', 'expect-instance', 'window'],
        [], "state", False,
@@ -446,8 +449,7 @@ _ROWS = [
        "逐跳找菜单项，找不到即停",
     ],
        ["ok", "api_version", "verb", "path", "steps", "state", "note"],
-       "回执键未实测：本行按回执实际形状给顶层键（节点 1a12a1ca 补登记；"
-       "参数以 脊髓统._VERB_ARGS 为准）。"),
+       _UNMEASURED_NOTE),
     _r("os", "系统操作",
        ['op', 'table', 'danger'],
        [], "state", False,
@@ -456,8 +458,7 @@ _ROWS = [
        "先过 gate_before_motor",
     ],
        ["ok", "api_version", "verb", "op", "state", "value", "note"],
-       "回执键未实测：本行按回执实际形状给顶层键（节点 1a12a1ca 补登记；"
-       "参数以 脊髓统._VERB_ARGS 为准）。"),
+       _UNMEASURED_NOTE),
     _r("pixel", "取像素",
        ['hwnd', 'image-a', 'image-b', 'rect'],
        [], "read", False,
@@ -465,8 +466,7 @@ _ROWS = [
        "--rect x,y,w,h；只读屏幕",
     ],
        ["ok", "api_version", "verb", "rect", "pixels", "size", "note"],
-       "回执键未实测：本行按回执实际形状给顶层键（节点 1a12a1ca 补登记；"
-       "参数以 脊髓统._VERB_ARGS 为准）。"),
+       _UNMEASURED_NOTE),
     _r("pixeldiff", "像素差",
        ['hwnd', 'image-a', 'image-b', 'rect'],
        [], "read", False,
@@ -474,8 +474,7 @@ _ROWS = [
        "--rect x,y,w,h；与上一帧比，只读",
     ],
        ["ok", "api_version", "verb", "rect", "changed", "ratio", "note"],
-       "回执键未实测：本行按回执实际形状给顶层键（节点 1a12a1ca 补登记；"
-       "参数以 脊髓统._VERB_ARGS 为准）。"),
+       _UNMEASURED_NOTE),
     _r("verbs", "动词清单",
        ['write'],
        [], "read", False,
@@ -483,8 +482,7 @@ _ROWS = [
        "读 能力表/参数表，不动键鼠",
     ],
        ["ok", "api_version", "verb", "verbs", "count", "full"],
-       "回执键未实测：本行按回执实际形状给顶层键（节点 1a12a1ca 补登记；"
-       "参数以 脊髓统._VERB_ARGS 为准）。"),
+       _UNMEASURED_NOTE),
     _r("window", "单窗细节",
        [],
        [], "read", False,
@@ -492,8 +490,7 @@ _ROWS = [
        "只读一次窗属性枚举",
     ],
        ["ok", "api_version", "verb", "window", "hwnd", "rect", "title", "class"],
-       "回执键未实测：本行按回执实际形状给顶层键（节点 1a12a1ca 补登记；"
-       "参数以 脊髓统._VERB_ARGS 为准）。"),
+       _UNMEASURED_NOTE),
 ]
 
 # ── 2026-12-12（节点 1a12a1ca）：自描述字段归位 ────────────────────────────────
@@ -574,7 +571,7 @@ _EXAMPLES = {
 # _RECEIPT_KEYS_EXTRA 两张空表，靠「在表里就用实测、否则推」分派——两张表永远是空的，
 # 分派恒走推的分支，等于留了一条永远走不到的路，还把「未实测」写成 52 条 note 的第一句。
 # 要真逐动词采键，就把实测结果直接写进 _fill_signature 那一步，别再留空表当接口。
-_UNMEASURED_NOTE = "回执键未实测（按 receipt_fields 顶层键推，未逐动词采键）"
+
 
 # 参数以参数闸的唯一来源 脊髓统._VERB_ARGS 为准；这里只登记与表内不一致的动词（现在没有）。
 import copy
