@@ -239,8 +239,31 @@ _CLICKY = ("click", "rclick", "dbl", "hover", "drag")
 # 脊髓统里支持 --handle 的点击类动词（drag 不支持 --handle，走 v2 慢路）
 _HANDLE_CLICKY = ("click", "rclick", "dbl", "hover")
 
+def _env_on(name, default=True):
+    """宏自己的开关口径（与 序列._env_flag 同一张真值表）：没设=默认；0/off/false/no=关；其余=开。
+
+    2026-12-14（债 flow-config-scattered-env-reads）：原来三处各写各的（一处 `!= "0"`、
+    一处 `== "1"`、一处 `!= "1"`），同一个「开」在不同变量上含义都不一样。
+    """
+    v = os.environ.get(name)
+    if v is None or str(v).strip() == "":
+        return bool(default)
+    return str(v).strip().lower() not in ("0", "off", "false", "no")
+
+
+def _env_float(name, default):
+    """浮点型开关（如 SPINE_LOCK_WAIT_S）：设了就用，没设/解析不了用默认。"""
+    v = os.environ.get(name)
+    if v is None or str(v).strip() == "":
+        return float(default)
+    try:
+        return float(v)
+    except Exception:
+        return float(default)
+
+
 def _handle_mode():
-    return os.environ.get("SPINE_MACRO_HANDLE", "1") != "0"
+    return _env_on("SPINE_MACRO_HANDLE", True)
 
 def _dpi_scale():
     try:
@@ -538,7 +561,7 @@ def run(path, owner="macrorun"):
                         "iou": round(iou, 3) if iou is not None else None})
     # 安全闸（verifier 2026-11-27 抓到）：任何一步身份无法确认/无法重定位，一律不发 ops。
     # 旧行为是「保留原坐标继续发」，窗口关了/换了页面就会点到旧坐标上，还报 identity=ok。
-    if bad and os.environ.get("SPINE_MACRO_FORCE", "0") != "1":
+    if bad and not _env_on("SPINE_MACRO_FORCE", False):
         _rec = _recover_receipt({"ok": False, "reason": "identity_changed",
                                  "why": "有 %d 步身份无法确认或重定位" % len(bad)},
                                 "ops", "", "identity_changed：%d 步身份无法确认或重定位" % len(bad))
@@ -552,7 +575,7 @@ def run(path, owner="macrorun"):
         return 3
     try:
         sys.path.insert(0, SP)
-        if os.environ.get("SPINE_OPS_INPROC") == "1":
+        if _env_on("SPINE_OPS_INPROC", False):
             # 从 8814 服务里调进来时，服务是单线程：再走 Client 等于让服务等它自己，必失败。
             # 所以在本进程里另起一个 python 跑 ops（跟 dry-run 同一条路），结果形状对齐 Client。
             r = {"result": _ops_local(ops)}
@@ -1573,7 +1596,7 @@ def _lib_run(a):
         _lock_here = False
         if (norm or {}).get("write"):
             if T.lock_owner() != os.getpid():
-                _wait = float(os.environ.get("SPINE_LOCK_WAIT_S") or 30.0)
+                _wait = _env_float("SPINE_LOCK_WAIT_S", 30.0)
                 _dl = time.time() + _wait
                 _got, _lwhy = False, ""
                 while True:

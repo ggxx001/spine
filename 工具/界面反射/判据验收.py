@@ -1097,27 +1097,45 @@ def _找期望(期望名=None, 期望类=None, 期望模板=None):
     return None, ""
 
 
-def _类名证据(d, items):
-    """回执里能拿来比对类名的地方（命中项 cls/class → 回执 cls/class/win_cls → ident.cls）。"""
+def _串证据(d, items, 项键=(), 回执键=(), 子对象=()):
+    """从三处同构位置收集「同一类字符串证据」，去重保序。
+
+    2026-12-14（债 core-evidence-fn-triplet）：`_类名证据` / `_名字证据` 原来各写一遍
+    「遍历 items → 回执顶层 → 子对象 → 去重」，取数路径与空值处理都靠复制。这里只留一份，
+    两个取证函数降成一行声明（键位不同才是它们的全部差异）。
+
+    三处：items（命中列表）→ d 的顶层键 → d 的具名子对象（ident / uia_identity …）。
+    空值、纯空白、非 dict 的子对象一律跳过；去重按首次出现顺序（判定要稳定的第一命中）。
+    """
     值 = []
-    for it in items:
-        for k in ("cls", "class"):
+    for it in items or ():
+        if not isinstance(it, dict):
+            continue
+        for k in 项键:
             v = str(it.get(k) or "").strip()
             if v:
                 值.append(v)
-    for k in ("cls", "class", "win_cls"):
+    for k in 回执键:
         v = str(d.get(k) or "").strip()
         if v:
             值.append(v)
-    ident = d.get("ident") if isinstance(d.get("ident"), dict) else {}
-    v = str(ident.get("cls") or "").strip()
-    if v:
-        值.append(v)
+    for name, keys in 子对象:
+        sub = d.get(name) if isinstance(d.get(name), dict) else {}
+        for k in keys:
+            v = str(sub.get(k) or "").strip()
+            if v:
+                值.append(v)
     out = []
     for x in 值:
         if x not in out:
             out.append(x)
     return out
+
+
+def _类名证据(d, items):
+    """回执里能拿来比对类名的地方（命中项 cls/class → 回执 cls/class/win_cls → ident.cls）。"""
+    return _串证据(d, items, 项键=("cls", "class"), 回执键=("cls", "class", "win_cls"),
+                   子对象=(("ident", ("cls",)),))
 
 
 def _名字证据(d, items):
@@ -1127,24 +1145,8 @@ def _名字证据(d, items):
     `uia_identity`/`candidates`，**从不带 items**；只认 items 会把合法的 `find --name` 判红。
     裸 `uia_name` 仍不算证据（fix-6：执行器自报的名字不许顶替期望名）。
     """
-    值 = []
-    for it in items:
-        v = str(it.get("name") or "").strip()
-        if v:
-            值.append(v)
-    ident = d.get("ident") if isinstance(d.get("ident"), dict) else {}
-    v = str(ident.get("name") or "").strip()
-    if v:
-        值.append(v)
-    ui = d.get("uia_identity") if isinstance(d.get("uia_identity"), dict) else {}
-    v = str(ui.get("uia_name") or "").strip()
-    if v:
-        值.append(v)
-    out = []
-    for x in 值:
-        if x not in out:
-            out.append(x)
-    return out
+    return _串证据(d, items, 项键=("name",),
+                   子对象=(("ident", ("name",)), ("uia_identity", ("uia_name",))))
 
 
 _TPL_MIN = 0.75      # 模板匹配度下限；调用方传 --min-score 时以调用方的为准
@@ -1156,6 +1158,9 @@ def _模板匹配度(d):
 
     fix-9（C1）：`--tpl` 的证据也允许从 `ident`/`uia_identity` 取（与 `--cls` 同构）；
     `ident.tpl` 只是模板文件名、不是匹配度，撑不起「像不像」的判断，所以不拿它当证据。
+
+    2026-12-14（债 core-evidence-fn-triplet）：**不**并进 `_串证据`——这里取的是数值（还要跟
+    `min_score` 比大小），不是字符串集合，硬塞进同一个取数器只会多一层类型分派。
     """
     sc = None
     for k in ("score", "best_score"):

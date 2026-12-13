@@ -13,9 +13,36 @@ try:
 except Exception:
     pass
 import numpy as np, cv2
+import 图哈希  # 债 flow-phash-duplicated-from-spine：8x8 均值哈希唯一实现
+import 子进程尾 as _尾  # 债 flow-subprocess-json-tail-parse-dup：stdout 末个 JSON 回执只在这里解析
 from PIL import ImageGrab
 import 抓屏  # 2026-12-13（sense-screenshot-three-impls）：抓屏唯一实现（叶子模块）
 import 锁回执 as _锁  # 2026-12-13（core-lock-blocked-receipt-clones）：锁被占/闸门拒回执的唯一构造器
+
+# —— Win32 结构体：唯一一份（债 flow-ctypes-struct-inline-redef，2026-12-14）——
+# 以前 _fg_focus 与 _caret_point 各在函数体里写一遍逐字相同的 _GTI（12 字段），
+# _caret_point 另写 _PT/_RC；字段要动就得改四遍，且看不出它们本该相同。
+import ctypes as _ct  # noqa: E402
+
+
+class _WinGUIThreadInfo(_ct.Structure):
+    _fields_ = [("cbSize", _ct.c_uint), ("flags", _ct.c_uint),
+                ("hwndActive", _ct.c_void_p), ("hwndFocus", _ct.c_void_p),
+                ("hwndCapture", _ct.c_void_p), ("hwndMenuOwner", _ct.c_void_p),
+                ("hwndMoveSize", _ct.c_void_p), ("hwndCaret", _ct.c_void_p),
+                ("rcL", _ct.c_long), ("rcT", _ct.c_long),
+                ("rcR", _ct.c_long), ("rcB", _ct.c_long)]
+
+
+class _WinPoint(_ct.Structure):
+    _fields_ = [("x", _ct.c_long), ("y", _ct.c_long)]
+
+
+class _WinRect(_ct.Structure):
+    _fields_ = [("l", _ct.c_long), ("t", _ct.c_long),
+                ("r", _ct.c_long), ("b", _ct.c_long)]
+
+
 
 # 2026-12-07（任务对象）：回执里偶尔带 U+FFFD（窗口标题编码残留），
 # Windows 下 stdout 是 gbk 时 print 会抛 UnicodeEncodeError 把整个 runner 打死。
@@ -188,6 +215,20 @@ def cfg_float(env, path, default):
         return float(default)
 
 
+def cfg_int(env, path, default):
+    """整数型配置：环境变量 > 时延配置.json > 内置默认——与 cfg_float 同一套优先级。"""
+    v = os.environ.get(env)
+    if v is not None and str(v).strip() != "":
+        try:
+            return int(float(v))
+        except Exception:
+            pass
+    try:
+        return int(float(_cfg(path, default)))
+    except Exception:
+        return int(default)
+
+
 def cfg_observe_on():
     v = _env_flag("SPINE_OBSERVE_EARLY")
     return bool(_cfg("observe.early_exit", True)) if v is None else bool(v)
@@ -302,13 +343,11 @@ class _Shot(object):
 
 
 def _phash(img, size=8):
-    """进程内 8x8 均值哈希（与 脊髓.py ahash 同口径，输出同一串 64 位 0/1）。"""
+    """进程内 8x8 均值哈希——实现只在 图哈希.py:bits()（债 flow-phash-duplicated-from-spine）。"""
     try:
         if img is None:
             return None
-        g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if getattr(img, "ndim", 0) == 3 else img
-        small = cv2.resize(g, (int(size), int(size)), interpolation=cv2.INTER_AREA)
-        return "".join("1" if x else "0" for x in (small > small.mean()).flatten())
+        return 图哈希.bits(img, size)
     except Exception:
         return None
 
@@ -352,7 +391,7 @@ _DAEMON_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_pwsh
 
 def _daemon_port():
     try:
-        return int(os.environ.get("SPINE_DAEMON_PORT") or _cfg("daemon.port", 8899))
+        return cfg_int("SPINE_DAEMON_PORT", "daemon.port", 8899)
     except Exception:
         return 8899
 
@@ -651,13 +690,7 @@ def _fg_focus():
             return 0
         tid = int(u.GetWindowThreadProcessId(_ct.c_void_p(fg), None))
 
-        class _GTI(_ct.Structure):
-            _fields_ = [("cbSize", _ct.c_uint), ("flags", _ct.c_uint),
-                        ("hwndActive", _ct.c_void_p), ("hwndFocus", _ct.c_void_p),
-                        ("hwndCapture", _ct.c_void_p), ("hwndMenuOwner", _ct.c_void_p),
-                        ("hwndMoveSize", _ct.c_void_p), ("hwndCaret", _ct.c_void_p),
-                        ("rcL", _ct.c_long), ("rcT", _ct.c_long),
-                        ("rcR", _ct.c_long), ("rcB", _ct.c_long)]
+        _GTI = _WinGUIThreadInfo
         g = _GTI()
         g.cbSize = _ct.sizeof(_GTI)
         if not u.GetGUIThreadInfo(_ct.c_uint(tid), _ct.byref(g)):
@@ -713,20 +746,11 @@ def _caret_point(hwnd):
         fg = int(u.GetForegroundWindow() or 0)
         tid = int(u.GetWindowThreadProcessId(_ct.c_void_p(fg), None)) if fg else 0
 
-        class _GTI(_ct.Structure):
-            _fields_ = [("cbSize", _ct.c_uint), ("flags", _ct.c_uint),
-                        ("hwndActive", _ct.c_void_p), ("hwndFocus", _ct.c_void_p),
-                        ("hwndCapture", _ct.c_void_p), ("hwndMenuOwner", _ct.c_void_p),
-                        ("hwndMoveSize", _ct.c_void_p), ("hwndCaret", _ct.c_void_p),
-                        ("rcL", _ct.c_long), ("rcT", _ct.c_long),
-                        ("rcR", _ct.c_long), ("rcB", _ct.c_long)]
+        _GTI = _WinGUIThreadInfo
 
-        class _PT(_ct.Structure):
-            _fields_ = [("x", _ct.c_long), ("y", _ct.c_long)]
+        _PT = _WinPoint
 
-        class _RC(_ct.Structure):
-            _fields_ = [("l", _ct.c_long), ("t", _ct.c_long),
-                        ("r", _ct.c_long), ("b", _ct.c_long)]
+        _RC = _WinRect
         pt = None
         if tid:
             g = _GTI()
@@ -876,6 +900,32 @@ except Exception:
     _编译 = None
 
 
+def record_experiment(kind, name, task, results, failed, ok_n, steps_n):
+    """一次序列跑完的审计行：写 训练/ui-detect/实验数据.jsonl（写不进就吞，不改退出码）。
+
+    2026-12-14（P3 flow-main-tail-duplicated）：这个记录块原来在 _main_task 与 main 里
+    各抄一份，字段顺序靠人肉同步；两处差别只有 kind / name / task 三值，其余全同。
+    """
+    try:
+        rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S+08:00"), "kind": kind,
+               "name": name, "task": task, "ok": failed == 0,
+               "ms": sum(r.get("ms", 0) for r in results),
+               "extra": {"steps": steps_n, "ok_steps": ok_n, "failed_step": failed}}
+        p = os.path.join(BASE, "训练", "ui-detect", "实验数据.jsonl")
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
+def run_step_ok(rc, blob, expect=None):
+    """子进程步算不算「成」：rc==0，且（给了 expect 时）输出里含它。
+
+    2026-12-14（P2 flow-main-tail-duplicated 同源债）：这条规则原来在 序列.py 与
+    宏.py:1147 `_run_ok` 各写一份，宏 那份已降为薄转发到这里。改判据只改这一处。"""
+    return rc == 0 and ((expect in blob) if expect else True)
+
+
 def _recover_attach(r, i, name, st_text, tr, evidence_path="", target=None):
     """把恢复链判定（分类/策略/放弃）附到失败回执 r 上（原地改）。target 是定位目标短名。"""
     if _恢复 is None:
@@ -980,16 +1030,6 @@ def _fail(results, i, r, name, st, tr, evidence_path=""):
     log(json.dumps(r, ensure_ascii=False))
     return results, i
 
-def diff_ratio(a, b, pixel_thresh=12):
-    """两张图的变化像素占比；任一为空或尺寸不同 → 1.0（保守判为有变化）"""
-    if a is None or b is None:
-        return 1.0
-    if getattr(a, "shape", None) != getattr(b, "shape", None):
-        return 1.0
-    d = np.abs(a.astype(np.int16) - b.astype(np.int16)).max(axis=2)
-    return float((d > pixel_thresh).mean())
-
-
 def changed_coarse_paths(a_path, b_path, pixel_thresh=12, ratio_thresh=0.01):
     """路径版「有没有变」：桌面上一直有别的窗口在动，静止两帧也有 ~0.28% 差别，阈值取 1%。
        要判「点对了」请用 点到位.py --expect，别用这个。
@@ -1026,8 +1066,24 @@ def changed_coarse(a, b, pixel_thresh=12, ratio_thresh=0.002, min_pixels=24):
 
 # ==== 2026-11-27：effect 观察（与 弧.py 25.18 同一套口径：灰度差 >16 的像素个数）====
 # 为什么不用整屏哈希/占比：光标闪烁、桌宠、别的窗口都会动；只看「动作前定死的那块区域」才判得准。
-_EFFECT_ON = os.environ.get("SPINE_EFFECT", "1") != "0"
-_EFFECT_PX = int(os.environ.get("SPINE_EFFECT_PX", "120") or 120)
+def _effect_on():
+    """观测开关（SPINE_EFFECT）：**每次调用现读**。
+
+    2026-12-14（债 flow-config-scattered-env-reads）：原来在模块导入时定值，同进程里改环境变量
+    一律无效（测试想在一条用例里关了观测只能起子进程），也和 `_env_flag` 的「现读」口径不一致。
+    """
+    v = os.environ.get("SPINE_EFFECT")
+    if v is None or str(v).strip() == "":
+        return True
+    return str(v).strip().lower() not in ("0", "off", "false", "no")
+
+
+def _effect_px():
+    """观测用「够动」像素阈值（SPINE_EFFECT_PX，默认 120），同样现读。"""
+    try:
+        return int(float(os.environ.get("SPINE_EFFECT_PX") or 120))
+    except Exception:
+        return 120
 
 
 def _imread(path):
@@ -1092,7 +1148,7 @@ def _effect_value(before_img, after_img, pt, need_px=None):
     px = _diff_px(before_img, after_img, box)
     if px is None:
         return "unknown", None
-    return ("screen" if px >= (need_px or _EFFECT_PX) else "none"), px
+    return ("screen" if px >= (need_px or _effect_px()) else "none"), px
 # ==== effect 观察结束 ====
 
 def _grab():
@@ -1367,12 +1423,7 @@ def act(*args, timeout=None):
 
 def locate(tpl):
     out = _run([PY, os.path.join(HERE, "手眼.py"), "see", tpl])
-    try:
-        for line in (out.stdout or "").splitlines():
-            line = line.strip()
-            if line.startswith("{"): return json.loads(line)
-    except Exception: pass
-    return {"ok": False}
+    return _尾.last_json(out.stdout, {"ok": False})
 
 # ==== 复核门的外部读数（2026-12-07 任务对象 C2）====
 # 回执说「成功」不算数：任务模式下每步收口前，若步里声明了 expect，就从窗口外部把文本读回来比一遍。
@@ -1624,7 +1675,7 @@ def _step_prelude(i, name, st, hooks=None):
                         % (_gkind or "闸门", (_gwhy or "她还在动键鼠，或允许操作关了"))}, None, True)
     before = cap()          # 2026-12-09（fix-1）：h_before 从来没被读过（changed 走内存比对），
     #                          每步白算一次全屏 8x8 哈希 → 去掉，判据一点没动
-    return None, (_t_ms, before, (_sp_img(before) if _EFFECT_ON else None)), False
+    return None, (_t_ms, before, (_sp_img(before) if _effect_on() else None)), False
 
 
 def _do_type(i, st, before=""):
@@ -1733,14 +1784,10 @@ def _do_expect(st):
             _args += ["--by", str(ex["by"])]
         out = _run(_args)
         ok = (out.returncode == 0)
-        _last = [l for l in (out.stdout or "").splitlines() if l.strip().startswith("{")]
         msg = (("expect 成立：看到「%s」" if ok else "expect 不成立：没看到「%s」") % _wtxt)
-        if _last:
-            try:
-                _j = json.loads(_last[-1])
-                msg += "（engine=%s，where=%s）" % (_j.get("engine"), _j.get("where"))
-            except Exception:
-                pass
+        _j = _尾.last_json(out.stdout) or {}
+        if _j:
+            msg += "（engine=%s，where=%s）" % (_j.get("engine"), _j.get("where"))
         return ok, msg
     if _wwin:
         try:
@@ -1765,7 +1812,7 @@ def _step_settle(i, name, st, before, pre_img, pt, t_ms, ok, msg, careful, pf, r
     after, changed, _obs_ms = _observe(before)
     # 2026-11-27（25.25）：effect 与弧同一口径——只量「动作前定死的那块区域」
     _eff, _eff_px = ("unknown", None)
-    if _EFFECT_ON:
+    if _effect_on():
         _eff, _eff_px = _effect_value(pre_img, _sp_img(after), pt, st.get("effect_px"))
     _eff_region = "point" if pt else ("fg" if _fg_box() else "none")
     expect = st.get("expect_change", None)
@@ -1777,7 +1824,7 @@ def _step_settle(i, name, st, before, pre_img, pt, t_ms, ok, msg, careful, pf, r
     _retry_modes = []
     _rtry = int(st.get("retry_on_none") or 0)
     _pt0 = pt
-    while (ok and _EFFECT_ON and _want_eff == "screen" and _eff == "none" and _rtry > 0
+    while (ok and _effect_on() and _want_eff == "screen" and _eff == "none" and _rtry > 0
            and name in ("click", "click_kind") and pt):
         _rtry -= 1; _retried += 1; moved += 1
         time.sleep(0.35)
@@ -2036,7 +2083,7 @@ def _run_once(steps, base=0, tr=None, _compile_off=False, hooks=None):
             out = _run(["pwsh", "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", script] + args, timeout=300)
             blob = (out.stdout or "") + (out.stderr or "")
             expect = spec.get("expect")
-            ok = (out.returncode == 0) and ((expect in blob) if expect else True)
+            ok = run_step_ok(out.returncode, blob, expect)
             msg = ("rc=%d " % out.returncode) + blob.strip()[-120:].replace("\n", " ")
         elif "wait" in st:
             time.sleep(float(st["wait"])); ok, msg = True, "waited"
@@ -2630,17 +2677,32 @@ def run_task(task_id, steps, resume=False):
                 pass
             _state["lock"] = False
 
+    def _progress_row(status, cls, gate, norm, i, why, note=None, receipt=None, extra=None):
+        """progress 行唯一构造器（债 flow-four-progress-row-builders，2026-12-14）。
+
+        只造**行**，不写盘——落盘点、失败吞法、与真源（task.json 步状态）的先后
+        是各收口自己的语义（_paused_row 真源先写并上抛、_refuse_row 行先、_sig_paused_row 只记日志），
+        不收进来。`_quota_stop` 不造行（它的判据要求 progress 只有真跑过的那几行）。
+        """
+        _rec = {"kind": norm["verb"], "ok": False, "gate": gate, "why": why, "executed": False}
+        if note is not None:
+            _rec["note"] = note
+        if receipt is not None:
+            _rec = receipt
+        d = {"i": i, "verb": norm["verb"], "idem_key": norm["idem_key"],
+             "started_at": T.now(), "ended_at": T.now(), "ms": 0,
+             "status": status, "ok": False, "cls": cls, "gate": gate,
+             "why": why, "executed": False, "receipt": _rec, "run": run_id}
+        if extra:
+            d.update(extra)
+        return d
+
     def _sig_paused_row(i, norm, why):
         """pause 信号：本步不执行，落一行 status=paused，任务转 PAUSED。"""
         try:
-            T.append_progress(task_id, {
-                "i": i, "verb": norm["verb"], "idem_key": norm["idem_key"],
-                "started_at": T.now(), "ended_at": T.now(), "ms": 0,
-                "status": "paused", "ok": False, "cls": "paused_signal", "gate": "signal",
-                "why": why, "executed": False,
-                "receipt": {"kind": norm["verb"], "ok": False, "note": "收到 pause 信号，本步未执行",
-                            "gate": "signal", "why": why, "executed": False},
-                "run": run_id})
+            T.append_progress(task_id, _progress_row(
+                "paused", "paused_signal", "signal", norm, i, why,
+                note="收到 pause 信号，本步未执行"))
         except Exception as e:
             log("pause 行落盘失败（步 %d）：%s" % (i, e))
         try:
@@ -2687,14 +2749,9 @@ def run_task(task_id, steps, resume=False):
             raise _TrueSourceWriteFault(
                 "步 %d 记 human_required 状态失败：%s" % (i, e),
                 step=i, verb=norm["verb"], executed=False) from e
-        T.append_progress(task_id, {
-            "i": i, "verb": norm["verb"], "idem_key": norm["idem_key"],
-            "started_at": T.now(), "ended_at": T.now(), "ms": 0,
-            "status": "human_required", "ok": False, "cls": "permission_or_stop",
-            "gate": "human_required", "why": why, "executed": False,
-            "receipt": {"kind": norm["verb"], "ok": False, "note": note,
-                        "gate": "human_required", "why": why, "executed": False},
-            "run": run_id})
+        T.append_progress(task_id, _progress_row(
+            "human_required", "permission_or_stop", "human_required", norm, i, why,
+            note=note))
         try:
             T.transition(T.load(task_id), T.PAUSED, "步 %d 交人：%s" % (i, why))
         except Exception as e:
@@ -2720,16 +2777,12 @@ def run_task(task_id, steps, resume=False):
         _lrec = dict(_lr, verb=norm["verb"], note="写步运行锁没拿到，本步未执行",
                      gate="lock_busy", executed=False)
         try:
-            T.append_progress(task_id, {
-                "i": i, "verb": norm["verb"], "idem_key": norm["idem_key"],
-                "started_at": T.now(), "ended_at": T.now(), "ms": 0,
-                "status": "pending", "ok": False, "cls": "lock_busy", "gate": "lock_busy",
-                "why": why, "verified": None, "executed": False,
-                "receipt": _lrec,
-                "run": run_id,
-                "state": _lr["state"], "kind": _lr["kind"], "holder": _lr["holder"],
-                "retry_after_ms": _lr["retry_after_ms"], "retryable": _lr["retryable"],
-                "waiter": _lr["waiter"]})
+            T.append_progress(task_id, _progress_row(
+                "pending", "lock_busy", "lock_busy", norm, i, why,
+                receipt=_lrec,
+                extra={"verified": None, "state": _lr["state"], "kind": _lr["kind"],
+                       "holder": _lr["holder"], "retry_after_ms": _lr["retry_after_ms"],
+                       "retryable": _lr["retryable"], "waiter": _lr["waiter"]}))
         except Exception as e:
             log("拒收行落盘失败（步 %d）：%s" % (i, e))
         try:
@@ -3103,7 +3156,7 @@ def run_task(task_id, steps, resume=False):
         if norm["write"]:
             # 2026-12-08（节点 4ebc9ba6）：动键鼠的步全局串行——锁在 任务.py，不另造一套
             # 2026-12-08（review-3 m6）：抢不到锁是**拒**（rc=3），不是暂停、也不是静默并行。
-            _wait = float(os.environ.get("SPINE_LOCK_WAIT_S") or 30.0)
+            _wait = cfg_float("SPINE_LOCK_WAIT_S", "lock.wait_s", 30.0)
             if not _lock_step(_wait):
                 return _refuse_row(i, norm,
                                    "等写步运行锁 %.0f 秒没等到（%s）：动键鼠全局串行，锁没到手就不动手"
@@ -3592,16 +3645,7 @@ def _main_task(task_id=None, task_file=None, resume=False):
     log(json.dumps({"task_id": task_id, "ok": failed == 0, "failed_step": failed,
                     "steps": len(steps), "ok_steps": ok, "task_dir": T.task_dir(task_id)},
                    ensure_ascii=False))
-    try:
-        rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S+08:00"), "kind": "sequence-task",
-               "name": task_id, "task": task_id, "ok": failed == 0,
-               "ms": sum(r.get("ms", 0) for r in results),
-               "extra": {"steps": len(steps), "ok_steps": ok, "failed_step": failed}}
-        p = os.path.join(BASE, "训练", "ui-detect", "实验数据.jsonl")
-        with open(p, "a", encoding="utf-8") as f:
-            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-    except Exception:
-        pass
+    record_experiment("sequence-task", task_id, task_id, results, failed, ok, len(steps))
     return 0 if failed == 0 else 1
 
 
@@ -3711,13 +3755,8 @@ def main():
     results, failed = run(steps)
     ok = sum(1 for r in results if r.get("ok"))
     log("完成 %d/%d，%s" % (ok, len(results), ("第 %d 步失败" % failed) if failed else "全部通过"))
-    try:
-        task_name = sys.argv[sys.argv.index("--task") + 1] if "--task" in sys.argv else os.path.basename(sys.argv[1])
-        rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S+08:00"), "kind": "sequence", "name": task_name, "task": task_name,
-               "ok": failed == 0, "ms": sum(r.get("ms", 0) for r in results), "extra": {"steps": len(steps), "ok_steps": ok, "failed_step": failed}}
-        p = os.path.join(BASE, "训练", "ui-detect", "实验数据.jsonl")
-        with open(p, "a", encoding="utf-8") as f: f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-    except Exception: pass
+    task_name = sys.argv[sys.argv.index("--task") + 1] if "--task" in sys.argv else os.path.basename(sys.argv[1])
+    record_experiment("sequence", task_name, task_name, results, failed, ok, len(steps))
     return 0 if failed == 0 else 1
 
 if __name__ == "__main__":

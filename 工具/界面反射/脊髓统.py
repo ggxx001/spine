@@ -81,6 +81,7 @@ ENV = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
 NO_WIN = 0x08000000
 import 弹窗判据  # noqa: E402  （弹窗判据的唯一口径：见 弹窗判据.py；sys.path 上面已插 HERE）
 import 抓屏  # 2026-12-13（sense-screenshot-three-impls）：抓屏唯一实现（叶子模块）
+import 画面差  # 2026-12-14 债 core-pixel-diff-clones：像素差判据只此一份
 import 日志  # 2026-12-14（core-log-file-two-writers-no-rotation）：反射日志.txt 的唯一写入口（叶子模块，带轮转、认 SPINE_LOG_FILE）
 import 动词参数 as _VP  # 2026-12-13（core-argv-side-parsers）：CLI 参数的唯一解析入口（叶子模块）
 
@@ -360,6 +361,36 @@ def _ev_pt_of_args():
         return None
 
 
+@contextlib.contextmanager
+def _dpi_thread_pmv2():
+    """临时把**当前线程**抬到 per-monitor v2，退出复位上一档。
+
+    2026-12-14（债 core-dpi-three-sites）：`_ev_rect_of` 与 `_ev_start_target` 原来各写一遍
+    `SetThreadDpiAwarenessContext(c_void_p(-4))` + 复位，抬档逻辑一模一样——收成这一处。
+    -4 是 DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 的伪句柄；进程级档位归 `坐标.ensure_aware`，
+      这里只动当前线程（跨线程无效），也只在「量/反查坐标」这种局部动作用。
+    `old` 可能是 0 / 无效句柄，**不能**用 `if old` 判；只要调用返回过就复位。
+    """
+    u32 = None
+    old = None
+    try:
+        import ctypes as _ct
+        u32 = _ct.windll.user32
+        old = u32.SetThreadDpiAwarenessContext(_ct.c_void_p(-4))
+    except Exception:
+        u32 = None
+        old = None
+    try:
+        yield
+    finally:
+        if u32 is not None and old is not None:
+            try:
+                import ctypes as _ct2
+                u32.SetThreadDpiAwarenessContext(_ct2.c_void_p(old))
+            except Exception:
+                pass
+
+
 def _ev_rect_of(hwnd):
     """hwnd → 屏幕物理像素 [x, y, w, h]；取不到给 None。
 
@@ -400,18 +431,8 @@ def _ev_rect_of(hwnd):
     # 150,150,648,453（r,b）→ 宽高 498×303，与 windows 的 vis rect 零差。
     got = None
     try:
-        import ctypes as _ct
-        u32 = _ct.windll.user32
-        old = u32.SetThreadDpiAwarenessContext(_ct.c_void_p(-4))
-        try:
+        with _dpi_thread_pmv2():
             got = _measure()
-        finally:
-            # old 可能是 0 / 无效句柄，**不能**用 `if old` 判；只要调用返回过就复位。
-            try:
-                if old is not None:
-                    u32.SetThreadDpiAwarenessContext(_ct.c_void_p(old))
-            except Exception:
-                pass
     except Exception:
         got = None
     if got:
@@ -464,27 +485,13 @@ def _ev_start_target(verb):
                 # 2026-12-13（判据 2 实测）：CLI 给的是物理像素，但 WindowFromPoint 对
                 # 「不感知」档进程按虚拟化坐标解释（差 1.5 倍，会反查到隔壁窗口或壁纸），
                 # 所以反查这一下同样临时抬到 PMv2，用完复位上一档真实值。
-                _u32 = None
-                _old = None
                 try:
-                    import ctypes as _ct
-                    _u32 = _ct.windll.user32
-                    _old = _u32.SetThreadDpiAwarenessContext(_ct.c_void_p(-4))
-                except Exception:
-                    _u32 = None
-                    _old = None
-                try:
-                    got, cls, _title = window_at(pt[0], pt[1])
+                    with _dpi_thread_pmv2():
+                        got, cls, _title = window_at(pt[0], pt[1])
                     if got and not is_desktop(cls):
                         hw = int(got)
                 except Exception:
                     hw = 0
-                finally:
-                    try:
-                        if _u32 is not None and _old is not None:
-                            _u32.SetThreadDpiAwarenessContext(_ct.c_void_p(_old))
-                    except Exception:
-                        pass
         if not hw:
             want = arg("--window", None)
             if want and str(want).strip() and str(want).strip() != "@fg":
@@ -3066,21 +3073,14 @@ def _dpi(force=False):
     eff = ""
     if _XY is not None:
         try:
-            eff = str(_XY.ensure_aware("pmv2").get("effective") or "")
+            # 2026-12-14（债 core-dpi-three-sites）：这里原来在 ensure_aware 之后再兜一层
+            # shcore(2)/SetProcessDPIAware——那两条兜底 ensure_aware 内部已有，重复调用只会
+            # 把已设好的 pmv2 覆盖成更低档（ensure_aware 的 docstring 就是为这件事写的）。
+            # 现在只取它回报的 effective，取不到就用它的 fallback 名字，不再自己调 API。
+            _r = _XY.ensure_aware("pmv2")
+            eff = str(_r.get("effective") or "") or str(_r.get("fallback") or "")
         except Exception:
             eff = ""
-    if not eff or eff == "unknown":
-        try:
-            import ctypes
-            ctypes.windll.shcore.SetProcessDpiAwareness(2)
-            eff = "shcore-v1"
-        except Exception:
-            try:
-                import ctypes
-                ctypes.windll.user32.SetProcessDPIAware()
-                eff = "system"
-            except Exception:
-                pass
     _DPI_READY[0], _DPI_READY[1] = True, eff
     return eff
 
@@ -5822,40 +5822,14 @@ def _deepest_at(top, px, py, cache, depth=0, max_depth=6, max_siblings=400):
     return None, None
 
 
-def _changed_points(im0, im1, cap=64, thr=18):
-    """两帧里**真正变了**的像素坐标（图内坐标）+ 采样说明。"""
-    if im0 is None or im1 is None:
-        return [], {"mode": "no_image", "total": 0}
+def _changed_points(im0, im1, cap=64, thr=画面差.THR_PIXEL):
+    """两帧里**真正变了**的像素坐标（图内坐标）+ 采样说明。
+
+    2026-12-14（债 core-pixel-diff-clones）：像素算术搬进 `画面差.points`（唯一实现），
+    阈值默认值同源（`画面差.THR_PIXEL`=18）。这里只剩「异常时别把整条动作带崩」这一层。
+    """
     try:
-        from PIL import ImageChops
-        a = im0.convert("RGB")
-        b = im1.convert("RGB")
-        if a.size != b.size:
-            return [], {"mode": "size_mismatch", "total": 0}
-        g = ImageChops.difference(a, b).convert("L").point(lambda v: 255 if v > thr else 0)
-        bb = g.getbbox()
-        if not bb:
-            return [], {"mode": "no_change", "total": 0}
-        sub = g.crop(bb)
-        w, h = sub.size
-        buf = sub.tobytes()
-        idx = [i for i, v in enumerate(buf) if v]
-        total = len(idx)
-        pts = [(bb[0] + (i % w), bb[1] + (i // w)) for i in idx]
-        if total <= cap:
-            return pts, {"mode": "all_changed_pixels", "total": total, "bbox": list(bb)}
-        stride = total / float(cap)
-        picked = [pts[int(i * stride)] for i in range(cap)]
-        # 除了等距抽点，再在变化包围盒里铺一层格子兜住「抽点刚好错过小浮层」
-        bw, bh = bb[2] - bb[0], bb[3] - bb[1]
-        step = max(2, int((bw * bh / float(cap)) ** 0.5))
-        grid = [(x, y) for y in range(bb[1], bb[3], step) for x in range(bb[0], bb[2], step)][:cap]
-        seen = []
-        for p in picked + grid:
-            if p not in seen:
-                seen.append(p)
-        return seen, {"mode": "strided+grid", "total": total, "bbox": list(bb),
-                      "stride": round(stride, 2), "grid_step": step, "picked": len(seen)}
+        return 画面差.points(im0, im1, cap=cap, thr=thr)
     except Exception as _e:
         return [], {"mode": "error: %s" % str(_e)[:60], "total": 0}
 
@@ -6230,19 +6204,17 @@ def _thumb_screen(box, width=480):
         return None
 
 
-def _img_diff(im0, im1, min_ratio=0.0015, min_block=12, near=None):
-    """两张缩略图的差异是否「够大」：{significant, ratio, changed_px, bbox}。
+def _img_diff(im0, im1, min_ratio=画面差.MIN_RATIO, min_block=画面差.MIN_BLOCK, near=None):
+    """两张缩略图的差异是否「够大」：{significant, ratio, changed_px, bbox, size}。
 
-    判据两条取或：变化像素占比 ≥0.15%；或变化区域 ≥12×12 且像素数 ≥40。
-    为什么要两条：只按比例，长列表里一行字的变化会被稀释；只按包围盒，闪烁光标会被放大成「变了」。
-    2026-11-28 调：min_block 28→12，因为「远处变化 #0→#1」只改了一个数字（14×21，177px），
-    28×28 的框会把这种真变化判成没变；窗口自身画面（PrintWindow）不拍光标，所以放宽后不会把光标算进来。
+    判据两条取或（实现见 `画面差.stats`）：变化像素占比 ≥0.15%；或变化区域 ≥12×12 且像素数 ≥40。
+    只按比例，长列表里一行字的变化会被稀释；只按包围盒，闪烁光标会被放大成「变了」。
 
-    2026-12-01（t2）：给了 near=(l,t,r,b)（缩略图坐标）就把变化拆成两区：
-      out["near"] / out["far"]，各带 changed_px / bbox / significant。
-    为什么拆：旧版只有一个聚合 bbox，菜单在落点外弹出、标题栏刷新、落点内真变了——三种情况
-    都被塞进一个 far 标志里，回执只能笼统喊「坐标偏了」。分区后能分别说清「落点附近动了」和
-    「落点之外另有变化」。
+    2026-12-14（债 core-pixel-diff-clones）：像素算术与阈值默认值都搬进 `画面差.py`，
+    本函数只剩「近/远怎么分区」这条业务规则。分区理由见下（2026-12-01 t2）：
+    给 near=(l,t,r,b) 就把变化拆两区，各带 changed_px / bbox / significant——旧版只给一个聚合
+    bbox，「菜单在落点外弹出 / 标题栏刷新 / 落点内真变了」三种情况全塞进一个 far 标志里，
+    回执只能笼统喊「坐标偏了」。注意分区里的 significant 仍按**全图**面积比，不是按分区自身面积。
     """
     out = {"significant": False, "ratio": 0.0, "changed_px": 0, "bbox": [0, 0], "size": [0, 0]}
     if im0 is None or im1 is None:
@@ -6252,32 +6224,25 @@ def _img_diff(im0, im1, min_ratio=0.0015, min_block=12, near=None):
                     "bbox": [0, 0, im1.size[0], im1.size[1]], "size": [im1.size[0], im1.size[1]]})
         return out
     try:
-        from PIL import ImageChops
-        g = ImageChops.difference(im0, im1).convert("L").point(lambda v: 255 if v > 18 else 0)
-        bb = g.getbbox()
-        cnt = int(g.histogram()[255])
-        ratio = cnt / float(max(1, g.size[0] * g.size[1]))
-        bw = (bb[2] - bb[0]) if bb else 0
-        bh = (bb[3] - bb[1]) if bb else 0
-        # 2026-11-28：bbox 给绝对位置 [l,t,w,h]（缩略图坐标系），不是宽高——
-        # 之前只给宽高，调用方没法算「变化在哪」，_diff_center_screen 靠它翻译成屏幕坐标。
-        out.update({"ratio": round(ratio, 5), "changed_px": cnt,
-                    "bbox": ([bb[0], bb[1], bw, bh] if bb else [0, 0, 0, 0]),
-                    "size": [g.size[0], g.size[1]],
-                    "significant": bool(ratio >= min_ratio or
-                                        (bw >= min_block and bh >= min_block and cnt >= 40))})
+        g = 画面差.mask(im0, im1)
+        if g is None:
+            return out
+        st = 画面差.stats(g, min_ratio, min_block)
+        out.update({"ratio": st["ratio"], "changed_px": st["changed_px"],
+                    "bbox": st["bbox"], "size": st["size"], "significant": st["significant"]})
         if near:
             _full_area = float(max(1, g.size[0] * g.size[1]))
 
             def _zone(img, ox=0, oy=0):
-                zb = img.getbbox()
-                zc = int(img.histogram()[255])
-                zw = (zb[2] - zb[0]) if zb else 0
-                zh = (zb[3] - zb[1]) if zb else 0
+                # min_ratio 传 0：只要计数与包围盒，显著性按**全图**面积另算（保持原口径）
+                z = 画面差.stats(img, 0.0, min_block)
+                bb = z["bbox"]
+                zc, zw, zh = z["changed_px"], bb[2], bb[3]
                 return {"changed_px": zc,
-                        "bbox": ([zb[0] + ox, zb[1] + oy, zw, zh] if zb else [0, 0, 0, 0]),
+                        "bbox": ([bb[0] + ox, bb[1] + oy, zw, zh] if (zw or zh) else [0, 0, 0, 0]),
                         "significant": bool(zc and (zc / _full_area >= min_ratio or
-                                                    (zw >= min_block and zh >= min_block and zc >= 40)))}
+                                                    (zw >= min_block and zh >= min_block
+                                                     and zc >= 画面差.MIN_PX)))}
 
             try:
                 nl, nt, nr, nb = [int(v) for v in near]
@@ -13800,7 +13765,19 @@ def _main_impl():
     if cmd == "ledger":
         return ledger_cmd()
     if cmd == "gate":
-        return run_motor("-Action", "probe")
+        # 2026-12-14（core-contract-test-same-literal-bug 顺带）：gate 是 probe 的别名，
+        # 回执原来原样透出 probe 的 verb，契约测试按「verb == 输入的动词」判就是红的。
+        # 这里只改口径：verb 写 gate，底层动作留在 action=probe，判闸事实一个不变。
+        _rc_g, _out_g = run_motor("-Action", "probe")
+        try:
+            _dg = json.loads(_out_g)
+            if isinstance(_dg, dict):
+                _dg["verb"] = "gate"
+                _dg.setdefault("action", "probe")
+                return _rc_g, json.dumps(_dg, ensure_ascii=False)
+        except Exception:
+            pass
+        return _rc_g, _out_g
     if cmd in ("pixeldiff", "pixel"):
         # 2026-12-02（t19 ④）：no_target / no_image 原来只能 import 直接调，命令行验不了。
         return cmd_pixeldiff()
