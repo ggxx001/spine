@@ -1178,8 +1178,10 @@ def record(kind, name, ok=None, ms=None, extra=None, ev=None, why="", r=None, ga
            "ok": _ok, "ms": int(_ms), "extra": extra or {}}
     try:
         os.makedirs(os.path.dirname(DATA), exist_ok=True)
-        with open(DATA, "a", encoding="utf-8") as f:
-            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        # 2026-12-14（act-write-helper-duplication）：原来这里裸 open(DATA,"a") 自己 dumps——
+        # 无轮转、无锁、与 落盘.py 的 append_jsonl 两套写法。账本不 fsync（不是账本级别的事故源），
+        # 但轮转要跟着 落盘 走，否则这个文件会一直长。
+        _落盘.append_jsonl(DATA, rec, fsync=False, rotate_bytes=8 * 1024 * 1024)
     except Exception:
         pass
     return st
@@ -2427,21 +2429,12 @@ def _write_state():
          "vision_mode": VISION_MODE, "vision_mode_src": VISION_MODE_SRC,
          "draining": bool(DRAINING)}
     p = STATE_FILE
-    tmp = "%s.%d.%d.tmp" % (p, os.getpid(), threading.get_ident())
     try:
-        _d = os.path.dirname(p)
-        if _d:
-            os.makedirs(_d, exist_ok=True)
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(d, f, ensure_ascii=False, indent=1)
-            f.flush()
-        os.replace(tmp, p)
+        # 2026-12-14（act-write-helper-duplication）：临时名+replace+清理 这套 落盘.py 里已有
+        # （write_json_atomic，临时名带 pid+tid），本文件不再自己写一份。
+        _落盘.write_json_atomic(p, d, fsync=True, indent=1)
         return True
     except Exception as e:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
         log("服务状态写盘失败（%s）：%s" % (p, str(e)[:160]))
         return False
 
@@ -4613,9 +4606,12 @@ def _gen_token():
             os.chmod(TOKEN_FILE, 0o600)
         except Exception:
             pass
-        with open(TOKEN_META, "w", encoding="utf-8") as f:
-            json.dump({"pid": os.getpid(), "port": PORT, "version": VERSION, "token_len": len(tok),
-                       "at": time.strftime("%Y-%m-%dT%H:%M:%S+08:00"), "file": TOKEN_FILE}, f, ensure_ascii=False, indent=2)
+        # 2026-12-14（act-write-helper-duplication）：原来这里 open(...,"w") + json.dump 直写，
+        # 读到写到一半就解析失败；改走 落盘.write_json_atomic（临时名 + fsync + replace）。
+        _落盘.write_json_atomic(TOKEN_META, {
+            "pid": os.getpid(), "port": PORT, "version": VERSION, "token_len": len(tok),
+            "at": time.strftime("%Y-%m-%dT%H:%M:%S+08:00"), "file": TOKEN_FILE},
+            fsync=True, indent=2)
     except Exception as e:
         log("token 写盘失败：" + str(e))
     return tok
