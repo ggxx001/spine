@@ -41,15 +41,17 @@ TRUTHY = ("1", "on", "true", "yes")
 TEXT_ON = (os.environ.get("SPINE_TEXT", "1") or "").strip().lower() not in ("0", "off", "false", "no")
 STAGE1_PLAN = [("uia", UIA_MS), ("web", WEB_MS)] + ([("text", TEXT_MS)] if TEXT_ON else [])
 SOURCES1 = tuple(_n for _n, _b in STAGE1_PLAN)
-SOURCES2 = ("template", "yolo", "icon", "ocr")
+SOURCES2 = ("template", "yolo")   # 2026-12-14 债 locate-dead-probes：icon/ocr 是空探针，已摘
 # t28：检测器实测 421–600ms，共用 400ms 时常常「刚到就超时」；yolo 单独给 800ms，其余仍按 STAGE2_MS。
 YOLO_MS = int(os.environ.get("SPINE_YOLO_MS") or 800)
-STAGE2_PLAN = [("template", STAGE2_MS), ("yolo", YOLO_MS),
-               ("icon", STAGE2_MS), ("ocr", STAGE2_MS)]
+STAGE2_PLAN = [("template", STAGE2_MS), ("yolo", YOLO_MS)]
+# 2026-12-14 债 locate-dead-probes：icon / ocr 原本也占 stage2 预算与 vision 组名额，但两个探针都是
+# `return []`（v0 没接图标索引、也不带 OCR 依赖）。摘掉后 vision 组的来源数 = 2，与回执一致。
+# 回退：把 icon/ocr 加回本表 + GROUP + PROBES（函数体在 git 历史 6aa1609 之前）。
 
 # 源分组：票按组算，不按层算（同一张截图的视觉源强相关，并成一票）
 GROUP = {"l0": "structure", "uia": "structure", "text": "structure", "web": "structure",
-         "template": "vision", "yolo": "vision", "icon": "vision", "ocr": "vision"}
+         "template": "vision", "yolo": "vision"}
 TRUSTED_STRUCTURE = ("uia", "text", "web")   # l0 是缓存先验，不算活证据
 NAME_VETO = float(os.environ.get("SPINE_NAME_VETO") or 0.45)      # 名字相似度低于此值 → 剔除
 SINGLE_MIN_SCORE = float(os.environ.get("SPINE_SINGLE_MIN_SCORE") or 0.75)  # 单组通过的最低分
@@ -467,21 +469,8 @@ def probe_yolo(T, win, q, budget):
     return out[:12], {"ran": True, "ms": _ms(t0), "n": len(out)}
 
 
-def probe_icon(T, win, q, budget):
-    """图标检索：只对「无名」查询有意义，且 v0 还没有图标嵌入索引（第一轮评测已证明不可用）。"""
-    t0 = _now()
-    if q.get("name"):
-        return [], {"ran": False, "why": "有名字，图标检索不需要"}
-    return [], {"ran": False, "why": "v0 未接图标索引（评测见 交接\\脊髓-图标嵌入评测-20261126.md）"}
-
-
-def probe_ocr(T, win, q, budget):
-    t0 = _now()
-    return [], {"ran": False, "why": "v0 不带 OCR 依赖（任务禁止新增第三方依赖）"}
-
-
 PROBES = {"l0": probe_l0, "uia": probe_uia, "text": probe_text, "web": probe_web,
-          "template": probe_template, "yolo": probe_yolo, "icon": probe_icon, "ocr": probe_ocr}
+          "template": probe_template, "yolo": probe_yolo}
 
 
 # ==== 聚类 / 判决 ====
@@ -727,34 +716,6 @@ def _drain(timeout=3.0):
 
 
 # ==== 主流程 ====
-def _run_batch(T, names, win, q, budget_ms):
-    """并行跑一组探针，硬顶 budget_ms。用 daemon 线程：超时后线程自己烂尾也不阻塞进程退出。"""
-    got, ths = {}, []
-    def work(nm, fn):
-        try:
-            got[nm] = fn(T, win, q, budget_ms)
-        except Exception as e:
-            got[nm] = ([], {"ran": True, "why": "探针异常：%s: %s" % (type(e).__name__, e)})
-    for nm in names:
-        fn = PROBES.get(nm)
-        if not fn:
-            continue
-        t = threading.Thread(target=work, args=(nm, fn), daemon=True)
-        t.start()
-        ths.append((nm, t))
-    res, metas = {}, {}
-    deadline = _now() + budget_ms / 1000.0
-    for nm, t in ths:
-        t.join(timeout=max(0.001, deadline - _now()))
-        if nm in got:
-            res[nm], metas[nm] = got[nm][0] or [], got[nm][1] or {}
-        else:
-            res[nm], metas[nm] = [], {"ran": True, "why": "预算内没返回（线程仍在跑，回执标 timeout）"}
-            if t.is_alive():
-                _LIVE.append(t)
-    return res, metas
-
-
 def _run_par_map(T, plan, win, q):
     """stage1/分段探针：**每个探针各自独立预算**、并行跑，谁先回谁算，墙钟≈最大预算。
     生产实测 uia 496ms 会吃穿共享池、把 web 挤成 skipped；独立预算后 uia 超时只影响它自己。"""
@@ -786,57 +747,6 @@ def _run_par_map(T, plan, win, q):
             res[nm] = []
             metas[nm] = {"ran": True, "why": "超出 %dms 独立超时（仍在跑，回执标 timeout）" % b,
                          "timed_out": True, "budget_ms": b, "n": 0}
-            if t.is_alive():
-                _LIVE.append(t)
-    return res, metas
-
-
-def _run_seq(T, names, win, q, budget_ms):
-    """主线程串行跑探针：UIA/COM 不能在多线程里并发（实测并发会 access violation 崩进程）。"""
-    res, metas = {}, {}
-    end = _now() + budget_ms / 1000.0
-    for nm in names:
-        fn = PROBES.get(nm)
-        if not fn:
-            continue
-        if _now() >= end:
-            res[nm], metas[nm] = [], {"ran": False, "why": "本段总预算用尽，跳过"}
-            continue
-        try:
-            res[nm], metas[nm] = fn(T, win, q, max(20, int((end - _now()) * 1000)))
-        except Exception as e:
-            res[nm], metas[nm] = [], {"ran": True, "why": "探针异常：%s: %s" % (type(e).__name__, e)}
-    return res, metas
-
-
-def _run_par(T, names, win, q, budget_ms):
-    """并行跑一组 HTTP/图像探针：**每个探针各自 budget_ms 硬超时**，谁先回谁算。
-    墙钟 ≈ budget_ms（不是 4 个探针串行累加）；超时的探针在 probes 里标 timeout，不拖累其它探针。"""
-    got, ths = {}, []
-    end = _now() + budget_ms / 1000.0 + 0.05
-
-    def work(nm, fn):
-        try:
-            got[nm] = fn(T, win, q, budget_ms)
-        except Exception as e:
-            got[nm] = ([], {"ran": True, "why": "探针异常：%s: %s" % (type(e).__name__, e)})
-
-    for nm in names:
-        fn = PROBES.get(nm)
-        if not fn:
-            continue
-        t = threading.Thread(target=work, args=(nm, fn), daemon=True)
-        t.start()
-        ths.append((nm, t))
-    res, metas = {}, {}
-    while _now() < end and any(t.is_alive() for _n, t in ths):
-        time.sleep(0.01)
-    for nm, t in ths:
-        if nm in got:
-            res[nm], metas[nm] = got[nm][0] or [], got[nm][1] or {}
-        else:
-            ms = int((_now() - end + budget_ms / 1000.0 + 0.05) * 1000)
-            res[nm], metas[nm] = [], {"ran": True, "why": "超出 %dms 硬超时（仍在跑，回执标 timeout）" % budget_ms}
             if t.is_alive():
                 _LIVE.append(t)
     return res, metas

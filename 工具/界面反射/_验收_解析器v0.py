@@ -114,7 +114,9 @@ def _slow(T, win, q, budget):
 
 R.PROBES["slow"] = _slow
 t0 = time.time()
-got, diag = R._run_batch(None, ["slow"], None, {}, 120)
+# 2026-12-14 债 locate-dead-runners：_run_batch/_run_par/_run_seq 是同一骨架的三份死拷贝（生产只有
+# _run_par_map 在用），已删。这里改用生产执行器验同样的「预算硬顶 / 独立预算」语义。
+got, diag = R._run_par_map(None, [("slow", 120)], None, {})
 dt = (time.time() - t0) * 1000
 del R.PROBES["slow"]
 check("预算: 120ms 预算内返回", dt < 400, "%.0fms" % dt)
@@ -134,7 +136,7 @@ def _slow2(T, win, q, budget):
 R.PROBES["fast"] = _fast
 R.PROBES["slow2"] = _slow2
 t0 = time.time()
-got, diag = R._run_par(None, ["fast", "slow2"], None, {}, 400)
+got, diag = R._run_par_map(None, [("fast", 400), ("slow2", 400)], None, {})
 dt = (time.time() - t0) * 1000
 del R.PROBES["fast"], R.PROBES["slow2"]
 check("预算: 并行 stage2 墙钟≈单探针预算（不是两者相加）", dt < 700, "%.0fms" % dt)
@@ -294,10 +296,13 @@ check("t28: 名字只出现一处 → 仍是强锚",
       R._strong_anchor(R.cluster([_a1]), {"text": {"n_exact": 1, "strength": "strong"}},
                        {"name": "对话"}) is not None)
 
-check("t28: yolo 独立预算 800ms、其余 400ms",
-      dict(R.STAGE2_PLAN)["yolo"] == 800 and dict(R.STAGE2_PLAN)["template"] == 400
-      and dict(R.STAGE2_PLAN)["icon"] == 400 and dict(R.STAGE2_PLAN)["ocr"] == 400,
-      str(dict(R.STAGE2_PLAN)))
+# 2026-12-14 债 locate-dead-probes：icon/ocr 是空探针已摘，stage2 只剩 template(400) + yolo(800)。
+# 这条断言原来还要求 icon/ocr 各 400 —— 那是「空槽也占预算」的旧契约，改成断言没有空槽。
+_s2 = dict(R.STAGE2_PLAN)
+check("t28: yolo 独立预算 800ms、template 400ms、没有空探针槽",
+      _s2.get("yolo") == 800 and _s2.get("template") == 400
+      and "icon" not in _s2 and "ocr" not in _s2,
+      str(_s2))
 
 _orig2 = dict(R.PROBES)
 try:

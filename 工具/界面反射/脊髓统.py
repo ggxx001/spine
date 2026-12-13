@@ -8081,6 +8081,20 @@ def msg_cmd():
                              ensure_ascii=False)
     info = _win_basic(h)
     base.update({"class": info["class"], "title": info["title"], "rect": info["rect"]})
+    # 2026-12-14 债 core-msg-own-guard：msg 不动鼠标，但 act=click/key/text 照样能让目标窗口
+    # **真做事**（BM_CLICK 在同花顺里就是下单）。以前这条路只判归属锁、不判「她是不是正在用键鼠」，
+    # 于是「我在用电脑时它替我按了」这一整类事故没有闸。
+    # 判据与 guard_common 同一份：_yield_gate() → 闸门.check()，阈值不在这里重写。
+    # 三个显式口子：--dry 不判（只读）、--allow-now 放行本次、SPINE_MSG_YIELD=0 关掉整条（后台批处理）。
+    if not dry and not has("--allow-now"):
+        if str(os.environ.get("SPINE_MSG_YIELD", "1")).strip().lower() not in ("0", "off", "false", "no"):
+            _gok_m, _gwhy_m = _yield_gate()
+            if not _gok_m:
+                _ledger("msg_refused", reason="gate_blocked", hwnd=h, exe=exe, act=act)
+                return _锁.RC_GATE_BLOCKED, json.dumps(dict(
+                    base, ok=False, need_user=True, gate_step="yield", gate_target="yield",
+                    reason="gate_blocked", why=_gwhy_m,
+                    gate_source=_GATE_SRC.get("source")), ensure_ascii=False)
     # 2026-12-06：提权前置——PostMessage 对更高完整性进程同样被 UIPI 丢掉（回执会显示 posted 成功）。
     # 判定不落账，拒绝才落一条 refused（与 click 路径同一 kind/reason，便于按 reason 统计）。
     _egm = elevation_gate(int(pid or 0), via="msg", log=True, hwnd=h)
