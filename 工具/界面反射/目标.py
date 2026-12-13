@@ -1193,6 +1193,32 @@ def _merge_same_rect(cand):
 
 
 # ==== L3：视觉 ====
+def hit_keys(hit, src=""):
+    """把「视觉找到哪」补成 box 与 rect **两个键都有**。返回新 dict，不改入参。
+
+    2026-12-14（locate-vision-entry-triple）：三个视觉入口历史键名不同——`vision_find` 与
+    `vision_find_template` 走 手眼.py，回 `box`；`vision_locate` 走 视觉定位.py，回 `rect`。
+    两边的值语义其实一样，都是屏幕绝对坐标 `[x, y, w, h]`（手眼 `box=[x,y,w,h]` :359、
+    视觉定位 `rect=[int(r[0]),int(r[1]),w,h]` :251），差的只是键名，调用方却必须记住自己走的是哪条路。
+
+    这里只做**补键**：缺哪个补哪个，值同一个四元组；`src` 标明是哪条路（hand/template/service/local），
+    已有 src 不覆盖。不认识的形状原样返回，不猜。
+    """
+    if not isinstance(hit, dict):
+        return hit
+    out = dict(hit)
+    r = out.get("rect")
+    b = out.get("box")
+    ok = lambda v: isinstance(v, (list, tuple)) and len(v) == 4
+    if ok(r) and not ok(b):
+        out["box"] = [int(x) for x in r]
+    elif ok(b) and not ok(r):
+        out["rect"] = [int(x) for x in b]
+    if src and not out.get("src"):
+        out["src"] = src
+    return out
+
+
 def vision_find(name, window_title, timeout_ms=120000):
     """timeout_ms：手眼.py 子进程的硬超时（默认 120s 保持老行为；resolve 里按 L3 预算收紧）。"""
     args = [PY, os.path.join(HERE, "手眼.py"), "find", name]
@@ -1217,7 +1243,7 @@ def vision_find(name, window_title, timeout_ms=120000):
                 continue
     if j is None:
         return None, "手眼.py 输出里没有 JSON：%s" % text[-160:], ms
-    return j, None, ms
+    return hit_keys(j, "hand"), None, ms
 
 
 def _hand():
@@ -1255,7 +1281,7 @@ def vision_find_template(tpl):
     r = dict(r)
     r["tpl"] = tpl
     r["ms_break"] = brk
-    return r, None, ms
+    return hit_keys(r, "template"), None, ms
 
 
 def _box_inside_window(box, win_rect, pad=8):
@@ -4430,7 +4456,7 @@ def vision_locate(name, win, budget_ms=2500, hard_ms=5000):
                 _VETO.update(at=time.time(), why="vision_slow_%dms" % ms)
             msx = r.get("matches") or []
             if msx:
-                return msx[0], None, ms, r.get("stages") or {}, "service"
+                return hit_keys(msx[0], "service"), None, ms, r.get("stages") or {}, "service"
             return None, "服务端没认出「%s」（%sms）" % (name, ms), ms, r.get("stages") or {}, "service"
         if _vision_worker_mode():
             # worker 档：服务端没答（超时/worker 挂了）也不许在本进程加载模型，宁可这层算缺
@@ -4460,7 +4486,7 @@ def vision_locate(name, win, budget_ms=2500, hard_ms=5000):
     hits = (val or {}).get("matches") or []
     stages = (val or {}).get("stages") or {}
     if hits:
-        return hits[0], None, ms, stages, "local"
+        return hit_keys(hits[0], "local"), None, ms, stages, "local"
     return None, (val or {}).get("err") or "本进程没认出「%s」" % name, ms, stages, "local"
 
 
