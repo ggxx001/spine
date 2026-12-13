@@ -659,14 +659,12 @@ def step(tid, n=1, run=None):
             _append_line(receipt_path(tid), payload)       # ① 动作证据先落盘
             row = {"seq": idx, "ts": _now(), "step_id": sid, "verb": vb,
                    "outcome": outcome, "receipt_ref": ref}
-            _crash_at = _seam_on("SPINE_TASKBOOK_CRASH_AT")
-            if _crash_at and _crash_at == str(idx):
-                _crash_mid_line(steps_path(tid), row, str(idx))   # 不返回：模拟写盘中途被强杀
-            _half_at = _seam_on("SPINE_TASKBOOK_HALF_AT")
-            if _half_at and _half_at == str(idx):
-                _seam_half_write(steps_path(tid), row, str(idx))  # 半行落盘后等真 taskkill
-            else:
-                _append_line(steps_path(tid), row)            # ② 步行后落盘
+            # 2026-12-14（债 act-taskbook-test-seam-in-prod）：原来这里有三行「为测崩溃而真崩」的
+            # 测试缝（SPINE_TASKBOOK_CRASH_AT/HALF_AT → _crash_mid_line 里 os._exit(137)、
+            # _seam_half_write 里 sleep 6s）。它们已经把定义删掉了、调用还在，于是 task step
+            # 一走到这里就是 NameError——比「缝留在生产模块」更糟。缝一律不进生产路径：
+            # 要测「写盘中途被强杀」由测试自己起子进程，在 _append_line 前后人为 taskkill。
+            _append_line(steps_path(tid), row)                # ② 步行后落盘
             rows.append(row)
             results.append({"seq": idx, "step_id": sid, "step_verb": vb, "outcome": outcome,
                             "receipt_ref": ref, "rc": rc, "ms": meta.get("ms"),
