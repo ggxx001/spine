@@ -68,8 +68,13 @@ class FakeU32:
         self.screen = screen
 
     def _w(self, h):
+        # 2026-12-14 债 tst-dialog-offscreen-cases-red：窗口表._collect 把句柄裹成
+        # ctypes.c_void_p 再传进来（`u.IsWindowVisible(ctypes.c_void_p(hh))`），
+        # 直接 int(c_void_p) 会抛 TypeError 被吞掉 → 每个窗口都查不到 → 过滤后为空。
+        if hasattr(h, "value"):
+            h = h.value or 0
         for w in self.wins:
-            if int(w["hwnd"]) == int(h):
+            if int(w["hwnd"]) == int(h or 0):
                 return w
         return None
 
@@ -140,19 +145,43 @@ class FakeWindll:
 
 
 class fake_windll:
-    """临时把 ctypes.windll 换成假的；退出还原（真 windll 别的会话还在用）。"""
+    """临时把 ctypes.windll 换成假的；退出还原（真 windll 别的会话还在用）。
+
+    2026-12-14 债 tst-dialog-offscreen-cases-red：只换 `ctypes.windll` 不够——`窗口表._apis()`
+    把 user32 缓存进 `_u`，`查弹窗.u` / `突发阻挡.u` 在 import 时就抓了真 user32。
+    于是这条 fixture 下 `窗口表.列举` 枚举的是**真桌面**，hwnd 513/514 根本不在里面，
+    「查弹窗 / 突发阻挡 的离屏粗判」两条用例永远 got 0。现在进作用域时连缓存一起换掉
+    （`窗口表._u/_dw/_PROC` 置 None 让它重新取，已 import 模块的 `u` 直接指向假表），
+    退出时逐项还原——判据代码一行没改，只是 fixture 真的喂到了它调的那份 user32。
+    """
+
+    _CACHED = ("窗口表", "查弹窗", "突发阻挡", "弹窗判据", "脊髓统")
 
     def __init__(self, u32):
         self.fake = FakeWindll(u32)
         self.old = None
+        self.saved = []
 
     def __enter__(self):
         self.old = ctypes.windll
         ctypes.windll = self.fake
+        wt = sys.modules.get("窗口表")
+        if wt is not None:
+            for attr in ("_u", "_dw", "_PROC"):
+                if hasattr(wt, attr):
+                    self.saved.append((wt, attr, getattr(wt, attr)))
+                    setattr(wt, attr, None)
+        for name in self._CACHED:
+            m = sys.modules.get(name)
+            if m is not None and hasattr(m, "u"):
+                self.saved.append((m, "u", m.u))
+                m.u = self.fake.user32
         return self.fake
 
     def __exit__(self, *a):
         ctypes.windll = self.old
+        for m, attr, val in reversed(self.saved):
+            setattr(m, attr, val)
         return False
 
 
