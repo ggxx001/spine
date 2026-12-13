@@ -2,13 +2,17 @@
 """_测试_能力表_20261208.py —— 节点 585f480a：能力表 + `os capabilities` 的不变量。
 
 只锁不变量，不锁快照：
-  ① 集合相等：能力表.VERBS 与 脊髓统._VERBS_QUICK 双向差集为空 + 逐位同序；
-     条数只断言「两边相等」，不写死 44（加一个动词不该改 7 行测试）
+  ① 集合相等：能力表.VERBS 与 脊髓统._VERB_TABLE 里 **dispatch=True 的那批** 双向差集为空 + 逐位同序；
+     条数只断言「两边相等」，不写死 52（加一个动词不该改 7 行测试）。
+     2026-12-13 改口径（债 tst-capability-verblist-conflict）：原来对 `_VERBS_QUICK`（45 条，只是
+     --help 用的 quick 子集），而分派表是 52 条，两边永远对不上；且 `_VERBS_QUICK` 早已改成
+     `[v for v, s in _VERB_TABLE.items() if s.get("quick")]` 推导式，旧的 AST 字面量解析直接崩。
+     现在直接读 `_VERB_TABLE` 字面量，取 dispatch=True（缺省算 True），quick 子集另断言「⊆ 全集」。
   ② 记录形状：每条 9 字段齐全、danger ∈ 四级、required ⊆ params、verb 唯一、
      params 键不带 `--` 前缀、params 键不含下划线（CLI 原拼写）、human_required 是 bool；
      required 的 `a|b` 是 any-of 约定（fix-3 m9）：拆开后每段都必须在 params 里，
      不许空段/空格——写法错由 problems() 直接扣红
-  ③ 机器读：`os capabilities --json` 可 JSON 解析、条数 = 动词数、顺序与 _VERBS_QUICK 一致
+  ③ 机器读：`os capabilities --json` 可 JSON 解析、条数 = 动词数、顺序与 _VERB_TABLE 的 dispatch 序一致
   ④ 过滤：`--danger <级>` 条数 = 该级 count；`--danger=<级>` 与空格写法同结果；
      非法级 / 缺值 / 空值（`--danger ""`、`--danger=`）一律 rc=2 + reason=bad_danger + 一行用法
   ⑤ C3：每个 params 键在本动词的**作用域**里以 `--<原拼写>` 字面量出现。
@@ -77,7 +81,11 @@ SWITCH_MIN_LEVEL = {
 # 目前为空：lessons 抬成 state 后，剩下的 read 动词函数体内一处写盘调用都没有
 # （2026-12-09 用探针逐个体检过）。将来真要放行，必须在这里写清「写到哪、为什么算只读」，
 # 并让 [11] 打印 NOTE——不登记就是红。
-READ_WHITELIST = {}
+READ_WHITELIST = {
+    # 2026-12-14：verbs 是 read 级，但它有显式 --write：把动词表落盘成 动词表.json
+    # （spinal 统 verbs --write，12-13 加）。不开 --write 时只读，写盘在显式分支里。
+    "verbs": "verbs --write 落盘 动词表.json（显式写盘开关；不带 --write 只读）",
+}
 
 # read 级动词把活委托给别的进程/脚本：写入发生在被调方，不在本函数体，
 # ⑫ 的静态判据看不到。逐条登记，避免「测试绿了 = 真没写」的误读。
@@ -283,14 +291,42 @@ def has_key_lit(text, key):
     return ('"%s"' % key) in text or ("'%s'" % key) in text
 
 
-def verbs_quick():
-    """从 脊髓统.py 源码取 _VERBS_QUICK（不 import，避免副作用）。"""
-    for n in spine()["tree"].body:
-        if isinstance(n, ast.Assign):
-            for tg in n.targets:
-                if isinstance(tg, ast.Name) and tg.id == "_VERBS_QUICK":
-                    return [str(x.value) for x in n.value.elts]
-    return []
+def verb_table():
+    """从 脊髓统.py 源码取 _VERB_TABLE 字面量（不 import，避免副作用）。
+
+    返回 (全集按表序, quick 子集, 可分派子集)。2026-12-13 债 tst-capability-verblist-conflict：
+    以前这里读 `_VERBS_QUICK` 的 **list 字面量**，但该常量早就改成
+    `[v for v, s in _VERB_TABLE.items() if s.get("quick")]` 推导式了——`n.value.elts`
+    直接 AttributeError，整档 rc=1，且口径（quick 45 条）与能力表（52 条分派）正面冲突。
+    现在直接解析表本体：dispatch 缺省算 True，quick 只用于「help 子集 ⊆ 全集」这一条。
+    """
+    tree = spine()["tree"]
+    for n in tree.body:
+        if isinstance(n, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id == "_VERB_TABLE" for t in n.targets):
+            allv, quick, disp = [], [], []
+            if not isinstance(n.value, ast.Dict):
+                return [], [], []
+            for k, v in zip(n.value.keys, n.value.values):
+                if not (isinstance(k, ast.Constant) and isinstance(k.value, str)):
+                    continue
+                flags = {}
+                if isinstance(v, ast.Dict):
+                    for fk, fv in zip(v.keys, v.values):
+                        if isinstance(fk, ast.Constant):
+                            flags[fk.value] = getattr(fv, "value", None)
+                allv.append(k.value)
+                if flags.get("quick") is True:
+                    quick.append(k.value)
+                if flags.get("dispatch") is not False:
+                    disp.append(k.value)
+            return allv, quick, disp
+    return [], [], []
+
+
+def dispatch_verbs():
+    """可分派的动词全集（能力表要覆盖的就是这批）。"""
+    return verb_table()[2]
 
 
 def load_cap():
@@ -333,19 +369,22 @@ def has_path(d, path):
 
 def main():
     cap = load_cap()
-    vq = verbs_quick()
+    vq = dispatch_verbs()
+    _allv, _quick, _disp = verb_table()
     spine()                                   # 预解析，后面分支/闭包都用它
     spine_src = _ST["src"]
     rows = cap.rows()
 
-    print("[1] 集合相等（能力表必须等于权威表；条数只比两边，不写死）")
-    ok(len(vq) > 0, "_VERBS_QUICK 非空（实际 %d）" % len(vq))
+    print("[1] 集合相等（能力表必须等于可分派全集 _VERB_TABLE[dispatch!=False]；条数只比两边，不写死）")
+    ok(len(vq) > 0, "可分派动词非空（实际 %d）" % len(vq))
+    ok(set(_quick) <= set(_disp),
+       "quick 子集 ⊆ 可分派全集（越界：%s）" % (sorted(set(_quick) - set(_disp))[:5],))
     ok(len(cap.VERBS) == len(vq),
-       "能力表条数 = _VERBS_QUICK 条数（%d vs %d）" % (len(cap.VERBS), len(vq)))
+       "能力表条数 = 可分派动词条数（%d vs %d）" % (len(cap.VERBS), len(vq)))
     ok(set(cap.VERBS) == set(vq),
        "双向差集为空（能力表多出 %s / 缺少 %s）"
        % (sorted(set(cap.VERBS) - set(vq))[:5], sorted(set(vq) - set(cap.VERBS))[:5]))
-    ok(list(cap.VERBS) == list(vq), "顺序与 _VERBS_QUICK 逐项一致（权威顺序）")
+    ok(list(cap.VERBS) == list(vq), "顺序与 _VERB_TABLE 书写顺序逐项一致（权威顺序）")
 
     print("[2] 记录形状（9 字段 / 四级 / required ⊆ params / 唯一 / CLI 原拼写）")
     ok(len(rows) == len(vq), "rows() 条数 = 动词数（%d vs %d）" % (len(rows), len(vq)))
@@ -381,7 +420,7 @@ def main():
     ok(isinstance(d, list) and len(d) == len(vq),
        "元素数 = 动词数（实际 %s）" % (len(d) if isinstance(d, list) else "非数组"))
     ok(isinstance(d, list) and [r.get("verb") for r in d] == list(vq),
-       "元素顺序与 _VERBS_QUICK 一致")
+       "元素顺序与 _VERB_TABLE 的 dispatch 序一致")
 
     print("[4] 过滤与 --danger 三态（空格写法 / `=` 写法 / 缺值 / 空值 / 非法级）")
     counts = cap.counts()
@@ -468,8 +507,10 @@ def main():
             mods += [a.name for a in n.names]
         elif isinstance(n, ast.ImportFrom):
             mods.append(n.module or "")
-    ok(set(mods) <= {"json", "os", "sys"},
-       "能力表.py 只 import stdlib（实际 %s）" % (sorted(set(mods)),))
+    # 2026-12-14：能力表 12-13 起 import 动词属性（纯 AST 读 脊髓统 源码，不执行界面动作、
+    # 不 import 动作层）——只 import stdlib 的断言跟着放宽这一项。
+    ok(set(mods) <= {"json", "os", "sys", "动词属性"},
+       "能力表.py 只 import stdlib + 只读的 动词属性（实际 %s）" % (sorted(set(mods)),))
     ok(not (set(mods) & {"脊髓统", "任务", "回执"}),
        "能力表.py 不 import 脊髓统/任务/回执（不起循环依赖、不执行界面动作）")
     fn = spine()["funcs"].get("os_cmd")

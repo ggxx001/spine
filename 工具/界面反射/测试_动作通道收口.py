@@ -40,16 +40,17 @@ import os
 import re
 import sys
 
-# ── 扫什么、不扫什么（spec 点名要排的四个 + 常识目录）────────────────────────────
-SKIP_DIRS = {
-    ".rollback", "__pycache__", ".git", ".superworker", ".tmp", "_tmp",
-    "node_modules", ".venv", "venv", "temp",
-}
+# 公共扫描面（2026-12-13 债 tst-static-scan-skipdirs-divergent）：排除表与 测试_闸门结构.py
+# 共用一份，改一处两边同时生效。之前这里排 `.rollback`/`_tmp` 却没排 `plugin-backups`/`_归档`，
+# 闸门档反过来排了 `_归档` 却漏 `.rollback`——同一个仓两套口径，谁改了另一份不会跟着动。
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+from 扫描面 import SKIP_DIRS, hit_skip_rel, is_skip_file  # noqa: E402  (SKIP_DIRS 供 --json 自报)
 
-
-def _skip_file(name):
-    low = name.lower()
-    return low.startswith(".bak") or low.endswith((".bak", ".orig", ".pyc")) or ".bak-" in low
+# ── 扫什么、不扫什么 ────────────────────────────────────────────────────────────
+# 目录级：SKIP_DIRS（公共模块）；子树级：SKIP_REL（开源\spine、插件\dsh-spine 是导出件/发行副本）；
+# 文件级：is_skip_file（.bak/.orig/.pyc）。三段都走 扫描面.py，本文件不再自己写一份。
 
 
 # ── 判据里认的「闸门调用」 ──────────────────────────────────────────────────────
@@ -1419,14 +1420,17 @@ def check_blocking(root):
     force_parse |= {f for f, _w, _l, _y in GATED_LIST}
 
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
+        rel_dir = os.path.relpath(dirpath, root).replace("\\", "/")
         for fn in filenames:
-            if not fn.endswith(".py") or _skip_file(fn):
+            if not fn.endswith(".py") or is_skip_file(fn):
                 continue
             if fn in ("测试_动作通道收口.py",) or fn.startswith("测试_让位闸"):
                 continue
             full = os.path.join(dirpath, fn)
             rel = os.path.relpath(full, root).replace("\\", "/")
+            if hit_skip_rel(rel_dir):
+                continue
             if rel in KNOWN_DEAD_COPIES:
                 # 已知死副本：登记过、有证据、无人加载 → 不进任何判据，只计数（m00592 第 3 步）。
                 # fix-5（review-3 m2）：跳过前先做活体校验，白名单不许「今天成立」就一直成立。
@@ -1510,6 +1514,23 @@ def check_blocking(root):
                     else:
                         copies += 1
 
+    # 2026-12-13 债 tst-static-scan-skipdirs-divergent：死副本清单里的文件可能整棵落在扫描面之外
+    # （`插件/dsh-spine` 是发行副本，已在 SKIP_REL 里）。清单存在的意义就是「逐条验证它还死着」，
+    # 所以这几条绕过扫描面单独补扫：文件不在了就跳过（交给「清单过期」那条告警），在就照原样判活。
+    for _dead_rel in list(KNOWN_DEAD_COPIES):
+        _dead_full = os.path.join(root, _dead_rel.replace("/", os.sep))
+        if not os.path.exists(_dead_full):
+            continue
+        _alive, _why = _dead_copy_alive(_dead_rel, _dead_full, root)
+        if _alive:
+            blocking.append({
+                "file": _dead_rel, "line": 0, "kind": "dead_copy_revived", "symbol": "-",
+                "func": "<module>", "own_gate": False,
+                "own_gate_note": "死副本复活（%s）：%s" % (KNOWN_DEAD_COPIES[_dead_rel][0], _why),
+                "ancestor_gate": False, "gate_lines": [], "bad_branches": []})
+        else:
+            dead += 1
+
     # KNOWN_BYPASS 对账（2026-12-13 修债）：按「锚函数名」重新定位，**不认行号**。
     # 对不上的进 stale —— 而 stale 会进 ok（见下方 return），所以豁免过期不再静默。
     known, stale = [], []
@@ -1580,6 +1601,20 @@ def check_blocking(root):
         detail[f] = {"count": len(items), "kinds": kinds, "symbols": syms,
                      "lines": [ln for ln, _s, _k in items[:12]]}
 
+    # 2026-12-13 债 tst-static-gates-mutation-selftest-optin：入口闸不合格原来只进 gate_files
+    # 读数，**不参与 ok**——于是矩阵把「动作_本地.py 的 run_cli 入口闸」删掉/挪到发送之后时，
+    # 结论照样 PASS（矩阵两格判绿）。入口闸不合格就是这条通道没闸，转成 blocking。
+    if not lm_ok:
+        blocking.append({"file": LOCAL_MOTOR, "line": 0, "kind": "entry_gate_bad", "symbol": "-",
+                         "func": "run_cli", "own_gate": False,
+                         "own_gate_note": "动作_本地.py 入口闸不合格：%s" % lm_note,
+                         "ancestor_gate": False, "gate_lines": [], "bad_branches": []})
+    if not ps1_ok:
+        blocking.append({"file": "动作.ps1", "line": 0, "kind": "ps1_gate_bad", "symbol": "-",
+                         "func": "<script>", "own_gate": False,
+                         "own_gate_note": "动作.ps1 的 Assert-Gate 不合格：%s" % ps1_note,
+                         "ancestor_gate": False, "gate_lines": [], "bad_branches": []})
+
     # fix-1 m6：把 blocking 拆成「基线旧账」和「本次新增」两摞。ok 语义不动：
     # 旧账照样让 ok=False，这里只是让读数能回答「这次有没有新增绕过」。
     _base_files = tuple(BASELINE_BLOCKING["files"])
@@ -1617,6 +1652,9 @@ def check_blocking(root):
             "gate_codes": {"allow": sorted(GATE_CODES["allow"]),
                            "deny": sorted(GATE_CODES["deny"]),
                            "src": GATE_CODES.get("src") or ""},
+            # 2026-12-13 债 tst-static-gates-mutation-selftest-optin：自证默认不跑，但不许静默。
+            # 这里如实写 "unverified"——以前结论里根本没有这个键，读的人以为「判据已经验过了」。
+            "selftest_matrix": "unverified",
             "canon_dir": canon_dir}
 
 
@@ -1631,6 +1669,7 @@ def _matrix_sandbox(src_canon):
     # STALE（而 STALE 现在判红）——所以沙箱必须把这几个文件一起拷进去，否则矩阵基线会自己造红。
     for rel in ("反射服务.py", "目标.py", "脊髓统.py", "识屏.py", "动作_本地.py", "动作.ps1",
                 "画面快环.py", "动.py", "快速点并验.py", "点网页.py", "探测路由.py", "ax.py",
+                "快读.py",
                 os.path.join("适配器", "纸牌.py")):
         s = os.path.join(src_canon, rel)
         if os.path.exists(s):
@@ -1648,14 +1687,17 @@ def _matrix_shape(src, func):
             break
     if fn is None:
         return None
-    assign = None
+    all_assigns = []
     for n in ast.walk(fn):
         if isinstance(n, ast.Assign) and _is_gate_call(n.value):
-            assign = (n.lineno, getattr(n, "end_lineno", n.lineno))
-            break
-        if isinstance(n, ast.AnnAssign) and n.value is not None and _is_gate_call(n.value):
-            assign = (n.lineno, getattr(n, "end_lineno", n.lineno))
-            break
+            all_assigns.append((n.lineno, getattr(n, "end_lineno", n.lineno)))
+        elif isinstance(n, ast.AnnAssign) and n.value is not None and _is_gate_call(n.value):
+            all_assigns.append((n.lineno, getattr(n, "end_lineno", n.lineno)))
+    # 2026-12-13 债 tst-static-gates-mutation-selftest-optin：一个点里可能有**多处**闸
+    # （动作_本地.py::run_cli 就有 778/788/796 三处）。只删第一处，另外两处还在守，
+    # 判绿是对的——所以变异必须按「本函数内所有闸」来造，否则矩阵永远漏这两格。
+    all_assigns.sort()
+    assign = all_assigns[0] if all_assigns else None
     gvars, has_guard = set(), None
     if assign:
         for n in ast.walk(fn):
@@ -1687,8 +1729,9 @@ def _matrix_shape(src, func):
         for st in fn.body:
             if st.lineno <= last_sink <= getattr(st, "end_lineno", st.lineno):
                 after_line = max(after_line or 0, getattr(st, "end_lineno", st.lineno))
-    return {"assign": assign, "guard": (has_guard.lineno, getattr(has_guard, "end_lineno",
-                                                                  has_guard.lineno)),
+    return {"assign": assign, "all_assigns": all_assigns,
+            "guard": (has_guard.lineno, getattr(has_guard, "end_lineno",
+                                                has_guard.lineno)),
             "after_line": after_line,
             "sinks": sinks, "sink_sym": first_sym, "indent": " " * has_guard.col_offset,
             "body_indent": body_indent, "neg_test": test_txt, "truthy": truthy,
@@ -1720,8 +1763,9 @@ def _matrix_mutate_py(src, func, form):
     a, b = sh["assign"]
     gl, ge = sh["guard"]
     ind = sh["indent"]
-    if form == 1:                                   # ① 删闸调用
-        cut(a, b)
+    if form == 1:                                   # ① 删闸调用（本函数内所有闸，不只第一处）
+        for _s, _e in sorted(sh.get("all_assigns") or [sh["assign"]], reverse=True):
+            cut(_s, _e)
     elif form == 2:                                 # ② 留死调用、删守卫
         cut(gl, ge)
     elif form == 3:                                 # ③ 守卫空转 `if gok: pass`
@@ -1732,19 +1776,30 @@ def _matrix_mutate_py(src, func, form):
                      "%s%s()\n" % (sh["body_indent"], sym)])
     elif form == 5:                                 # ⑤ 极性反转（闸为真才终止）
         put(gl, gl, ["%sif %s:\n" % (ind, sh["truthy"])])
-    elif form == 6:                                 # ⑥ 闸移到 sink 之后（挪到函数体末，重缩进保证语法）
-        block = lines[a - 1:b]
-        cut(a, b)
+    elif form == 6:                                 # ⑥ 闸移到 sink 之后（所有闸一起挪，重缩进保证语法）
+        spans = sorted(sh.get("all_assigns") or [sh["assign"]]) + [sh["guard"]]
+        merged = []
+        for _s, _e in sorted(spans):
+            if merged and _s <= merged[-1][1] + 1:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], _e))
+            else:
+                merged.append((_s, _e))
+        moved = []
+        for _s, _e in reversed(merged):
+            moved.insert(0, lines[_s - 1:_e])
+            del lines[_s - 1:_e]
         drop = len(ind) - len(sh["body_ind"])
         re = []
-        for ln in block:
-            if ln.strip() and ln.startswith(ind):
-                re.append(sh["body_ind"] + ln[len(ind):])
-            elif ln.strip() and drop > 0 and ln.startswith(" " * drop):
-                re.append(sh["body_ind"] + ln[drop:])
-            else:
-                re.append(ln)
-        at = max((sh["after_line"] or sh["tail"]) - (b - a + 1), 0)
+        for blk in moved:
+            for ln in blk:
+                if ln.strip() and ln.startswith(ind):
+                    re.append(sh["body_ind"] + ln[len(ind):])
+                elif ln.strip() and drop > 0 and ln.startswith(" " * drop):
+                    re.append(sh["body_ind"] + ln[drop:])
+                else:
+                    re.append(ln)
+        removed = sum(_e - _s + 1 for _s, _e in merged)
+        at = max((sh["after_line"] or sh["tail"]) - removed, 0)
         lines[at:at] = re
     else:
         return None
@@ -1877,7 +1932,7 @@ def main(argv=None):
     if a.selftest_gated:
         return run_gated_cli(root)
     if a.selftest_matrix:
-        return run_matrix_cli(root)
+        return run_matrix_cli(root, as_json=a.json)
     r = check_blocking(root)
 
     if a.json:
@@ -1932,6 +1987,8 @@ def main(argv=None):
         if s.get("structure"):
             print("          结构佐证：%s" % s["structure"])
     print("-- 快读.py 未收口动手点（spec 第 4 条，应为 0）：%d" % r.get("fastread_ungated_count", 0))
+    # 2026-12-13 债 tst-static-gates-mutation-selftest-optin：把「判据自己没被验」这件事印出来。
+    print("-- 判据自证 [未验]：本档不跑变异矩阵；--selftest-matrix 才验「把闸架空，判定会不会红」")
     print("-- WARN 正本里其它未收口的动手点：%d 处 / %d 个文件（不在 1-4 条通道面）"
           % (r["other_ungated_count"], len(r["other_ungated"])))
     if r.get("other_ungated_by_kind"):
@@ -1959,9 +2016,18 @@ def main(argv=None):
     return 0 if r["ok"] else 1
 
 
-def run_matrix_cli(root):
+def run_matrix_cli(root, as_json=False):
     """--selftest-matrix：跑变异矩阵并把每一格打出来。"""
     m = selftest_matrix(root)
+    if as_json:
+        # 2026-12-13 债 tst-static-gates-mutation-selftest-optin：给回归/管线一个机器可读结论，
+        # 值与 check_blocking 的 "selftest_matrix" 同一套（unverified / pass / fail）。
+        print(json.dumps({"selftest_matrix": "pass" if m["ok"] else "fail",
+                          "ok": m["ok"], "cells": len(m["cells"]),
+                          "red": sum(1 for c in m["cells"] if c["state"] == "红"),
+                          "gaps": m["gaps"], "seconds": round(m["seconds"], 2)},
+                         ensure_ascii=False))
+        return 0 if m["ok"] else 1
     print("== 变异矩阵  %s" % m["matrix"])
     for c in m["cells"]:
         print("   [%-6s] %-34s %-24s %s"

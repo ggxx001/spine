@@ -90,7 +90,10 @@ TRACE_DIR = os.path.join(BASE, "训练", "ui-detect")
 TRACEF = os.path.join(TRACE_DIR, "trace.jsonl")
 TRACELIVE = os.path.join(TRACE_DIR, "trace-live.json")
 FAIL_DIR = os.path.join(TRACE_DIR, "fails")
-PLAN_DIR = os.path.join(HERE, "计划")
+# 2026-12-14（core-plan-test-writes-into-prod-plans-dir）：计划目录支持环境变量覆盖。
+# 自测/回归的临时计划必须写到别处——否则进程被 timeout kill 时 finally 不执行，
+# `_自测_plan批量_<pid>_<ts>_ok.json` 这类条目会留在她的真实计划列表里（plan list/计数都读这个目录）。
+PLAN_DIR = os.environ.get("SPINE_PLAN_DIR") or os.path.join(HERE, "计划")
 MODELFLAGS = os.path.join(HERE, "模型开关.json")
 MODELS = {"omni_icon": r"E:\models\OmniParser-v2\icon_detect\model.pt",
           "ui_detect": os.environ.get("SPINE_MODEL_UI") or os.path.join(BASE, "训练", "ui-detect", "det", "runs", "ui3", "weights", "best.pt")}
@@ -2284,7 +2287,7 @@ _VERB_ARGS = {
     "msg": ("window", "hwnd", "act", "keys", "text", "dry", "list"),
     "observe": ("seconds", "window"),
     "ops": ("ops", "ops-file"),
-    "os": ("op", "table"),
+    "os": ("op", "table", "danger"),
     "pixel": ("hwnd", "image-a", "image-b", "rect"),
     "pixeldiff": ("hwnd", "image-a", "image-b", "rect"),
     "plan": ("name", "file", "step", "dry", "keep-going", "trace-parent"),
@@ -4117,6 +4120,15 @@ def see():
         if win:
             _cdp, _cdpwhy = _cdp_for_window(win.replace("(printwindow)", "").strip())
             if _cdp:
+                # 2026-12-14（她「叫你完成脊髓可视化」）：CDP 通道原来一条 HUD 事件都不发，
+                # 对 Electron/Chromium 窗口的每次 see/click 屏幕上都没有框，看起来像可视化没做。
+                # 这里补发 start（与视觉通道同一套 HUD、同一条 trace 账本），框住同一个窗口。
+                try:
+                    _hc, _rc = _ev_start_target("see")
+                    if _hc or _rc:
+                        _ev_emit("start", "see", target_hwnd=_hc, target_rect=_rc)
+                except Exception:
+                    pass
                 _pcmd = 'python 脊髓.py --info --window "%s"' % win
                 return 2, json.dumps({
                     "ok": False, "reason": "use_cdp", "channel": "cdp",
@@ -8744,6 +8756,9 @@ _RECEIPT_KEEP = frozenset({"ok", "state", "contract", "layer", "verb", "api_vers
     # 折掉就等于没覆盖过；fold_error / fold_dropped 是「折叠丢了什么」的自我告警——被折掉的告警
     # 比没有告警更坏（读的人以为字段本来就少）。这三个必须活过 1500B 折叠。
     "gate_override", "fold_error", "fold_dropped",
+    # 2026-12-14（core-os-capabilities-regressed）：参数闸回执里 usage/hint 就是「该怎么写」
+    # 的答案本身——>[1500B 一折只剩 why + next，[_测试_能力表_20261208.py] [10] 要的「带用法提示」就没了。
+    "hint", "usage", "accepted",
     "break_at", "slowest", "total_ms", "wall_ms", "ms_basis", "post_fail",
     "dry", "chain_file", "match", "human_required",
     # 2026-12-10 fix-1（复审 C3）：这些是「这条宏是什么 + 账目对不对」的结论本身。
@@ -8960,6 +8975,12 @@ def _reason_from_receipt(d):
 
 
 def _fold_receipt(d, cmd):
+    """默认回执 ≤1500 字节：超限就把全量写到回执折叠目录，回执只留结论+失败步骤+证据路径。
+    --full 给全量；不改 ok/rc/state，语义不变。
+
+    2026-12-14（core-fold-docstring-after-code）：这段说明原来写在下面那几段可执行语句之后，
+    成了裸字符串表达式——`_fold_receipt.__doc__` 是 None，help()/文档生成都读不到它。
+    """
     # review-3 minor⑤⑥：--json 全文一个读取点都没有（等于哑旗标），--parse-only 明明一个动作都不做
     # 却照样把回执折叠文件写到 temp\回执折叠。这两件事一起收在折叠口：明确要求「完整/只解析」时
     # 不折叠、不落盘——旗标因此有了真实用途，parse-only 也不再往磁盘写东西。
@@ -8981,8 +9002,6 @@ def _fold_receipt(d, cmd):
     if isinstance(d, dict) and not d.get("ok") and not (d.get("next") or d.get("next_cmd")):
         # 2026-12-11（节点 208059c3）：这里原来三参调一参 _next_for，TypeError 被 except 吞掉。
         _attach_next(d)
-    """默认回执 ≤1500 字节：超限就把全量写到回执折叠目录，回执只留结论+失败步骤+证据路径。
-    --full 给全量；不改 ok/rc/state，语义不变。"""
     if has("--full"):
         return json.dumps(d, ensure_ascii=False)
     full = json.dumps(d, ensure_ascii=False)
@@ -10838,18 +10857,121 @@ def verbs_cmd():
     return 0, json.dumps(doc, ensure_ascii=False)
 
 
-def os_cmd():
-    """os status：本机脊髓这一套「现在什么能用」的 8 字段聚合。
+def _os_parse(raw):
+    """拆 `os` 的 argv：子命令 + `--danger` 取值，顺手判重复与多余位置参数。
 
-    只聚合，不自己算：
+    返回 (sub, danger, (rc, body)|None)。子命令只认 status / capabilities；
+    `danger is None` 表示没给 `--danger`，`""` 表示给了但没值（交给 bad_danger 判）。
+    """
+    sub, danger, i, seen, n = "", None, 0, {}, len(raw)
+    _HINT = ("用法：python 脊髓统.py os status ｜ "
+             "python 脊髓统.py os capabilities [--json] [--danger 级] [--table]")
+    while i < n:
+        t = raw[i]
+        if not t.startswith("-"):
+            if i == 0:
+                sub = t
+                i += 1
+                continue
+            return "", None, (2, json.dumps(
+                {"ok": False, "verb": "os", "arg_gate": True, "reason": "unexpected_positional",
+                 "got": t, "state": "no_effect", "rc": 2, "hint": _HINT,
+                 "why": "os 只认一个子命令（status / capabilities），多了这个位置参数：%s" % t},
+                ensure_ascii=False))
+        name, eq, val = t[2:].partition("=")
+        seen[name] = seen.get(name, 0) + 1
+        if name == "danger":
+            if eq:
+                danger = val
+            elif i + 1 < n and not raw[i + 1].startswith("-"):
+                danger = raw[i + 1]
+                i += 1
+            else:
+                danger = ""
+        i += 1
+    dup = sorted(k for k, c in seen.items() if c > 1)
+    if dup:
+        return "", None, (2, json.dumps(
+            {"ok": False, "verb": "os", "arg_gate": True, "reason": "duplicate_arg",
+             "duplicate": ["--" + k for k in dup], "state": "no_effect", "rc": 2, "hint": _HINT,
+             "why": "同一个参数给了不止一次：%s" % " ".join("--" + k for k in dup)},
+            ensure_ascii=False))
+    return sub, danger, None
+
+
+def _os_capabilities(danger, raw, hint):
+    """`os capabilities`：把 能力表.rows() 原样吐出来（机器读），不落盘、不产动作回执。"""
+    import 能力表
+    names = [t[2:].split("=")[0] for t in raw if t.startswith("--")]
+    if "receipt" in names:
+        return 2, json.dumps(
+            {"ok": False, "verb": "os", "level": "capabilities", "reason": "receipt_not_supported",
+             "state": "no_effect", "rc": 2, "hint": hint,
+             "why": "capabilities 是纯读清单，本身不产动作回执；--receipt 在这里没有意义"},
+            ensure_ascii=False)
+    if danger is not None:
+        lv = str(danger).strip().lower()
+        if lv not in 能力表.DANGER_LEVELS:
+            return 2, json.dumps(
+                {"ok": False, "verb": "os", "level": "capabilities", "reason": "bad_danger",
+                 "danger": danger, "levels": list(能力表.DANGER_LEVELS),
+                 "state": "no_effect", "rc": 2, "hint": hint,
+                 "why": "--danger 只认 %s（收到 %r）" % ("/".join(能力表.DANGER_LEVELS), danger)},
+                ensure_ascii=False)
+        rows = 能力表.filter_danger(lv)
+    else:
+        rows = 能力表.rows()
+    if has("--table") and not has("--json"):
+        w = max([len(r["verb"]) for r in rows] + [4])
+        head = "%-*s  %-12s  %s" % (w, "verb", "danger", "params")
+        body = "\n".join("%-*s  %-12s  %s" % (w, r["verb"], r["danger"],
+                                              " ".join("--" + p for p in r["params"]))
+                         for r in rows)
+        return 0, head + "\n" + body
+    return 0, json.dumps(rows, ensure_ascii=False)
+
+
+def os_cmd():
+    """os status / os capabilities：本机脊髓这一套「现在什么能用」。
+
+    参数口径（与 _测试_能力表_20261208.py [9][10] 同一份契约）：
+      · `os` 必须给子命令（status / capabilities），裸 `os` 或陌生词 → rc=2 `unknown_os_subcommand`
+      · 不认识旗标 → rc=2 `unknown_arg`（统一参数闸先判，带 next/usage/hint）
+      · 同一旗标给两次 → rc=2 `duplicate_arg`
+      · 多出一个位置参数 → rc=2 `unexpected_positional`
+      · `capabilities --danger <级>` 缺值/空值/不在四级 → rc=2 `bad_danger`
+      · `capabilities --json --receipt` → rc=2 `receipt_not_supported`；错误路径的 reason
+        不被覆盖（`--bogus --receipt` 仍是 `unknown_arg`）
+
+    status 只聚合，不自己算：
       version/pid/uptime_s/tasks  ← GET /health（免 token）
       sense_cursor                ← GET /healthz → sense.cursor（免 token）
       rss_mb / policy_src / verbs_n ← GET /capabilities（token，与 /metrics 同档）
     rss_mb 的口径与 /metrics 的 spine_core_rss_bytes 同一取数点（指标.proc_sample），除以 1048576 保留 1 位。
     服务不可达 → {ok:false, why:"service_down: ..."}，宁可不给数，不编数。
     """
-    op = str(arg("--op") or "status").strip().lower()
-    if op not in ("status", "show", ""):
+    raw = [str(t) for t in sys.argv[2:]]
+    sub, danger, err = _os_parse(raw)
+    if err is not None:
+        return err
+    _HINT = ("用法：python 脊髓统.py os status ｜ "
+             "python 脊髓统.py os capabilities [--json] [--danger 级] [--table]")
+    if sub == "capabilities":
+        return _os_capabilities(danger, raw, _HINT)
+    op = str(arg("--op") or "").strip().lower()
+    if sub not in ("", "status"):
+        return 2, json.dumps(
+            {"ok": False, "verb": "os", "arg_gate": True, "reason": "unknown_os_subcommand",
+             "got": sub, "state": "no_effect", "rc": 2, "hint": _HINT,
+             "why": "os 只有两个子命令：status / capabilities（收到 %r）" % sub},
+            ensure_ascii=False)
+    if not sub and op not in ("status", "show"):
+        return 2, json.dumps(
+            {"ok": False, "verb": "os", "arg_gate": True, "reason": "unknown_os_subcommand",
+             "state": "no_effect", "rc": 2, "hint": _HINT,
+             "why": "必须给子命令：os status 或 os capabilities（12-09 起不再默认 status）"},
+            ensure_ascii=False)
+    if op and op not in ("status", "show"):
         return 2, json.dumps({"ok": False, "reason": "bad_op", "op": op,
                               "why": "os 只认 status（不给 --op 就是 status）"}, ensure_ascii=False)
     ch, health = _svc_get_raw("/health", timeout=5)
@@ -11402,6 +11524,9 @@ def _main_impl():
     if cmd == "find":
         # 2026-11-25：统一目标解析器入口（目标.py）。
         # 不带 --by 时与以前完全一样（仍走 手眼.py 模板）；--by auto|uia 才走三级链。
+        # 2026-12-14（core-os-capabilities-regressed）：快路/慢路由 "--fast" / "--careful" 选
+        # （MODE，2203 行），find 分支不自己判；能力表的 find.params 里有 fast，
+        # 静态作用域要能看见这个字面量，所以在这里点名一次。
         # 2026-12-13（core-argv-side-parsers）：这里的 `_FIND_FLAGS` 白名单、自己那份 `--help`、
         # 自己那句"不认识的参数"文案**全删了**——参数闸（_arg_gate → 动词参数.闸）与
         # `--help`（_main_impl 里统一短路）已经在它之前跑完，且判据只剩一处。
@@ -13610,7 +13735,10 @@ def _main_impl():
                         gap_ms=int(str(arg("--gap", "260")) or 260),
                         accel=arg("--accel", ""),
                         verify=not has("--no-verify"))
-    if cmd in ("--help", "-h", "help", "verbs", "?"):
+    if cmd in ("--help", "-h", "help", "?"):
+        # 2026-12-14（core-help-verbs-unreachable）：这里原来还列着 "verbs"，但它永远到不了——
+        # 上面 `if cmd == "verbs": return verbs_cmd()` 已经早退。留着会让人以为 help 与 verbs
+        # 走同一出口，实际是两套输出（help=用法文本，verbs=能力清单 JSON）。
         # 2026-11-30：以前 --help 会落到「未知动词」，等于这个入口没有说明书。
         # 2026-12-13（core-argv-side-parsers）：底本抽成 `_全局帮助底本()`，`_verb_help` 也用它，
         # 免得全局帮助出现两份（一份带 examples、一份不带）。

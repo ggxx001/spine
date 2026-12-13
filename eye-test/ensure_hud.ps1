@@ -1,4 +1,4 @@
-﻿# ensure_hud.ps1 —— HUD 常驻看守 + 重拉上限（2026-12-13，节点 90857426）
+# ensure_hud.ps1 —— HUD 常驻看守 + 重拉上限（2026-12-13，节点 90857426）
 #
 # HUD 本体是**单进程**：pythonw.exe hud_frame.py（无参数就是画框进程）。
 # 本脚本每次只做一件判决，并把判决写进 运行\hud\hud_ensure.log（每次必写一行，
@@ -44,7 +44,11 @@ $ErrorActionPreference = 'Stop'
 $dir  = if ($env:GAGA_HUD_STATE_DIR) { [string]$env:GAGA_HUD_STATE_DIR } else { 'D:\嘎嘎大鱼\运行\hud' }
 $log  = Join-Path $dir 'hud_ensure.log'
 $PYW  = 'C:\Users\28579\AppData\Local\Programs\Python\Python311\pythonw.exe'
-$HUD  = 'D:\嘎嘎大鱼\eye-test\hud_frame.py'
+# 2026-12-14：拉的对象换成 frame_daemon.py。原因是 hud_frame.py 走「全屏离屏画布 +
+# 夹进工作区」，在 150% DPI 上画布与目标不同坐标系，日志有 frame vis、屏幕上一个像素都没有
+# （实测 目标 rect=(251,70,2267,1244) / 画布=(255,133,2249,1235)）。frame_daemon 每帧按
+# GetWindowRect 把浮层摆到目标外沿，已由像素采样验过（左/上/右三条边 47,182,212）。
+$HUD  = 'D:\嘎嘎大鱼\eye-test\frame_daemon.py'
 $RL   = Join-Path $dir 'hud_relaunch.json'
 $GIVE = Join-Path $dir 'hud_relaunch.log'
 
@@ -105,7 +109,7 @@ function Hud-Procs {
   Get-CimInstance Win32_Process -Filter "Name LIKE 'python%.exe'" -ErrorAction SilentlyContinue |
     Where-Object {
       $cmd = [string]$_.CommandLine
-      if ($cmd -notlike '*hud_frame.py*') { return $false }
+      if ($cmd -notlike '*frame_daemon.py*') { return $false }
       if ($cmd -like '*--hold*') { return $false }
       $i = $cmd.IndexOf('--events')
       if ($i -lt 0) {

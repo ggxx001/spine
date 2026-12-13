@@ -7,7 +7,10 @@
                   executed=true/false：这一步到底动没动手（2026-12-07 fix5/M2——「未执行」不许混进失败行里靠猜）
   artifact/     : 该任务的证据（截图/导出），本模块只建目录不写内容
 
-状态机只允许 6 值：pending / running / paused / failed / done / interrupted。
+状态机只允许 7 值：pending / running / paused / failed / done / interrupted / zombie。
+  zombie = 被杀/被信号收走的尸体（2026-12-08 节点 4ebc9ba6 加）：入边来自 failed / interrupted
+  （以及运行中被 kill 的 paused），**唯一出边是 interrupted**——僵尸不许直接续跑，先清成
+  interrupted（清掉 kill_reason）再续；done 没有任何出边。
 转移单点实现 transition()：非法转移抛 IllegalTransition（不静默改状态）。
 幂等：同一任务的步键由「步内容 + 序号」哈希得出，稳定；已 done 的步永不重跑——
 本模块在 append_progress(mark_done=True) 时就地拦住第二次 done 行。
@@ -26,7 +29,9 @@ TASK_CONTRACT = "spine-task/1"
 BASE = r"D:\嘎嘎大鱼"
 TASK_ROOT = os.path.join(BASE, "运行", "任务")
 
-# ==== 6 值状态机（单点定义）====
+# ==== 7 值状态机（单点定义）====
+# 改这里必须同步：本文件顶部 docstring 的「状态机只允许 N 值」一句、STATES/TRANSITIONS、
+# 以及 交接 文档里对任务状态的描述（回执契约的读者第一手依据就是这几处）。
 # 2026-12-08（节点 4ebc9ba6）：七态——多一个 zombie（被杀/被信号收走的尸体）
 PENDING, RUNNING, PAUSED, FAILED, DONE, INTERRUPTED, ZOMBIE = (
     "pending", "running", "paused", "failed", "done", "interrupted", "zombie")

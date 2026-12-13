@@ -90,6 +90,16 @@ VERB_ARGS = {
     # 2026-12-12（节点 1a12a1ca）：mem 进清单（与 指标.VERBS / _VERB_TABLE quick=True / schema 对齐）。
     # 只读探针：--stats 不建任务、不落盘，任务 id 不存在也回 ok:true（records=0）。
     "mem": ["--task", "contract-mem-probe", "--stats"],
+    # 2026-12-14（core-os-capabilities-regressed）：这批动词早就在脊髓统/能力表里，
+    # 契约清单漏登——[_测试_能力表_20261208.py] [5b] 的「集合相等」因此一直红。
+    # 全部只读探针：os --op status / list-windows / pixel --rect / menupath / pixeldiff / verbs / window。
+    "os": ["--op", "status"],
+    "list-windows": [],
+    "pixel": ["--rect", "0,0,100,100"],
+    "pixeldiff": ["--rect", "0,0,100,100"],
+    "menupath": ["--path", "文件/退出", "--window", PROBE],
+    "verbs": [],
+    "window": [],
 }
 
 # 负例：每条必须被 回执.py 抓住（非 0 + 字段名）；控制组默认模式必须放行。

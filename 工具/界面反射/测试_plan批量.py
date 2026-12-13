@@ -46,7 +46,13 @@ import 子进程_无窗 as 子进程      # 测试侧统一子进程助手：起
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SPINE = os.path.join(HERE, "脊髓统.py")
-PLAN_DIR = os.path.join(HERE, "计划")
+# 2026-12-14（core-plan-test-writes-into-prod-plans-dir）：临时计划写到 .tmp\计划_自测，
+# **不落生产计划目录**。原来写进 界面反射\计划\，只靠 finally 的 os.remove 清场；回归对单条
+# 用例 timeout=600s 直接 kill 子进程，finally 不执行，`_自测_plan批量_<pid>_<ts>_*.json`
+# 就留在她的真实计划列表里。脊髓统.py 的 PLAN_DIR 现在读 SPINE_PLAN_DIR，子进程继承 os.environ。
+BASE = os.path.dirname(HERE)                      # D:\嘎嘎大鱼
+PLAN_DIR = os.path.join(BASE, ".tmp", "计划_自测")
+os.environ["SPINE_PLAN_DIR"] = PLAN_DIR
 LEDGER = os.path.join(HERE, "动作账本.jsonl")          # 动作账本（谁动了机器都留痕的那本）
 TAG = "_自测_plan批量_%d_%d" % (os.getpid(), int(time.time()))
 # 2026-12-12（P18 fix-2 / 复审 m1）：两档对照读数存这里，供 [F] 的 F3b 引用

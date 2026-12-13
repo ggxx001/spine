@@ -58,6 +58,9 @@ from ctypes import wintypes
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
+# 公共扫描面（2026-12-13 债 tst-static-scan-skipdirs-divergent）：排除表不再各写一份，
+# 本文件与 测试_动作通道收口.py import 同一个对象，改一处两边同时生效。
+from 扫描面 import SKIP_DIRS, is_skip_file, iter_py_files  # noqa: F401  (SKIP_DIRS 供自检/日志用)
 
 SPINE = os.path.join(HERE, "脊髓统.py")
 REPO_ROOT = os.path.dirname(os.path.dirname(HERE))      # D:\嘎嘎大鱼
@@ -67,11 +70,17 @@ RAW_INPUT = ("SendInput", "mouse_event", "SetCursorPos")
 # 脊髓运行面：CLI 真正会 import / exec 的模块。这些文件里不许有原始输入调用。
 SPINE_FACE = ("脊髓统.py", "坐标.py")
 # 递归扫描的不进入目录（按目录名）
-SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "site-packages",
-             ".superworker", "_tmp", ".tmp", ".idea", ".vscode", "models", "素材", "成片",
-             "plugin-backups", "_bak", "_归档", "eye-test"}
-# 递归扫描的不进入子树（相对 REPO_ROOT 的前缀，POSIX 或反斜杠都行）：导出件 / 发行副本
-SKIP_REL = ("开源\\spine", "插件\\dsh-spine")
+# fix-6（债 locate-gate-test-parser-self-bug）：`.rollback`（本仓 23 份整文件快照，96.9MB）
+# 与 `.agents`（DSH agent worktree 的整树副本）原来没排除，扫描面把历史版本当成现行代码，
+# 于是 `_run_motor_raw 命中数` 从 2 涨到 116、白名单外原始输入多出上百条——红的全是旧快照。
+# 2026-12-13 债 tst-static-scan-skipdirs-divergent：这张表与 测试_动作通道收口.py 曾经各写一份、
+# 各漏一处（那边漏 plugin-backups/_归档）。现在统一在 扫描面.py，见文件头 import。
+# 本文件只保留**样本口径**（SKIP_NAMES / SCRATCH_PREFIX），扫描面口径一律走公共模块。
+# 不进入样本的单个文件（按 basename）：历史副本 / 故意造假的测试工具，都不是运行面
+SKIP_NAMES = {
+    "脊髓统_argvbaseline.py": "argv 改前的基线副本（_rollback 同批产物），不是运行面",
+    "测试_假红判据.py": "故意伪造「闸失效」来验证测试会红的夹具，发输入正是它的用途",
+}
 
 # ---- 白名单第 1 层：底层派发层。输入本来就在这里发，闸在它的上一层 run_motor。
 RAW_LAYER = {
@@ -84,9 +93,9 @@ RAW_LAYER = {
 }
 
 # ---- 白名单第 2 层：业务/工具层。每条理由必须点出「闸在哪」，或说明「根本不会派发输入」。
+# fix-6：`点并验.py` 已改成 `动.py click` 子进程点（闸在 RAW_LAYER 的 动.py，自己不再发任何
+# 原始输入），留着它同时踩「理由对不上」与「清单过期」两条，故从 BUSINESS 移出。
 BUSINESS = {
-    "工具\\界面反射\\点并验.py": "2026-12-06 fix-4 起在 SetCursorPos(:221) 之前显式过 提权闸.for_point"
-                             "（判据 坐标.elevation_gate_hwnd），拒绝打印回执 rc=2；此前完全没有提权判定",
     "工具\\界面反射\\快速点并验.py": "click() 内 _elevation_refusal → 提权闸.for_point，拒绝抛 ElevationBlocked，"
                                 "main 打到 stderr 后 rc=2，一次都不点",
     "工具\\界面反射\\画面快环.py": "tap() 里 VK 校验后过 提权闸.for_fg（键发给焦点窗口），拒绝则返回回执、一个键都不发；"
@@ -94,11 +103,15 @@ BUSINESS = {
     "工具\\界面反射\\问Kimi.py": "ShowWindow 之前过 提权闸.for_hwnd(h)，拒绝 rc=2；此前 UIPI 挡输入时仍会往上打",
     "工具\\界面反射\\读屏.py": "set_cursor() 里过 提权闸.for_point，拒绝 raise；move/hover 的落点都走它",
     "工具\\界面反射\\真实点击评测.py": "真点击前过 提权闸.for_point，拒绝则 log_event(stage=elevation_gate) 并跳过该点",
-    "工具\\界面反射\\适配器\\纸牌.py": "_fast_dbl() 里直接调 动作_本地._send_mouse 发按下/松开（绕过 run_motor），"
-                                 "已在 SetCursorPos 之前补 提权闸.for_point，拒绝 raise",
+    "工具\\界面反射\\适配器\\纸牌.py": "_fast_dbl() 直连 动作_本地._send_mouse 发按下/松开（绕过 run_motor），"
+                                 "所以自己先调 _闸门_card(x, y) = 闸门.guard_common（提权闸→让位闸→放行前复核，"
+                                 "纸牌.py:150），拒了就 raise GateRefused，SetCursorPos(:158) 与四次 _send_mouse 一个都不跑",
     "工具\\界面反射\\钩子在吗.py": "一次性探针：只发相对位移（MOUSEEVENTF_MOVE dx/dy），不定位任何窗口、不点击——"
                              "UIPI 对「无目标窗口」的相对移动不构成提权问题",
     "工具\\界面反射\\验收.py": "自检发包：只发 ±2px 相对位移验证钩子，不定位窗口、不点击",
+    "工具\\界面反射\\输入归属.py": "_inject_null_move() 只发 ±3px 净零位移（MOUSEEVENTF_MOVE）验证钩子能否认出注入事件，"
+                              "不定位窗口、不点击——注入点击会真点到她的窗口，代码里明确不做"
+                              "（输入归属.py:1008-1034），且只由 cmd_selftest 调用",
 }
 
 # ---- 已登记但未接入闸的入口（不许静默：理由必须写明「未过闸」+ 登记到哪张表）
@@ -117,8 +130,10 @@ NOT_GATED_LISTED = {
     "工具\\界面反射\\_验收_动作模型.py": "未过闸：一次性验收脚本（_ 前缀），动作模型对拍用；已登记到 交接\\脊髓-兼容矩阵.md",
     "_mouse_probe.py": "未过闸：一次性鼠标探针（只 SetCursorPos 量坐标）；已登记到 交接\\脊髓-兼容矩阵.md",
 }
-# 临时脚本规则：名字以 tmp_ / _tmp 开头的一次性脚本不逐条登记（本身不在任何入口上）
-SCRATCH_PREFIX = ("tmp_", "_tmp")
+# 临时脚本规则：这些前缀的一次性脚本不逐条登记（本身不在任何入口上）
+# fix-6：补 `_before_`（改前快照）、`_测`（改前后对拍）、`_验收_`（hud 验收脚本）——
+# 它们在 2026-12-12/13 陆续落盘，扫描面原来把它们的原始输入算成「白名单外命中」。
+SCRATCH_PREFIX = ("tmp_", "_tmp", "_before_", "_测", "_验收_")
 
 SKIP_TOK = (tokenize.COMMENT, tokenize.STRING, tokenize.NL, tokenize.NEWLINE,
             tokenize.INDENT, tokenize.DEDENT, tokenize.ENCODING)
@@ -161,42 +176,35 @@ def code_hits(path):
     return hits
 
 
-def _skipped(rel):
-    return any(rel.replace("/", "\\").startswith(p) for p in SKIP_REL)
-
-
 def scan_tree(root=REPO_ROOT):
     """全仓递归扫 *.py：_run_motor_raw 与原始输入原语的命中点（键为相对 REPO_ROOT 的路径）。
 
     fix-5（m6）：3MB 以上的文件原来 `continue` 掉了，既不计数也不报——扫描面就是个黑数。
     现在记进 `big`，再让静态档断言 `big` 为空：要么真扫了，要么红。
+
+    2026-12-13 债 tst-static-scan-skipdirs-divergent：遍历与剪枝交给 扫描面.iter_py_files
+    （排除表、SKIP_REL、备份文件判定都在那里）。本函数只保留**样本口径**：SKIP_NAMES。
+    rel 现在由公共模块给出，一律正斜杠。
     """
     out = {"sink": {}, "raw": {}, "errors": {}, "big": {}, "scanned": 0}
-    for dp, dn, fn in os.walk(root):
-        dn[:] = [d for d in dn if d not in SKIP_DIRS]
-        for f in fn:
-            if not f.endswith(".py"):
+    for _dp, f, p, rel in iter_py_files(root, skip_names=SKIP_NAMES):
+        rel = rel.replace("/", "\\")      # 公共模块给正斜杠；本档的白名单/登记表一律反斜杠口径
+        try:
+            _sz = os.path.getsize(p)
+            if _sz > 3_000_000:
+                out["big"][rel] = _sz
                 continue
-            p = os.path.join(dp, f)
-            rel = os.path.relpath(p, root)
-            if _skipped(rel):
-                continue
-            try:
-                _sz = os.path.getsize(p)
-                if _sz > 3_000_000:
-                    out["big"][rel] = _sz
-                    continue
-                hits = code_hits(p)
-            except Exception as e:            # 读不了/解析不了的也别静默过
-                out["errors"][rel] = "%s: %s" % (type(e).__name__, str(e)[:80])
-                continue
-            out["scanned"] += 1
-            _s = [(ln, nm) for ln, nm in hits if nm == SINK]
-            _r = [(ln, nm) for ln, nm in hits if nm in RAW_INPUT]
-            if _s:
-                out["sink"][rel] = _s
-            if _r:
-                out["raw"][rel] = _r
+            hits = code_hits(p)
+        except Exception as e:            # 读不了/解析不了的也别静默过
+            out["errors"][rel] = "%s: %s" % (type(e).__name__, str(e)[:80])
+            continue
+        out["scanned"] += 1
+        _s = [(ln, nm) for ln, nm in hits if nm == SINK]
+        _r = [(ln, nm) for ln, nm in hits if nm in RAW_INPUT]
+        if _s:
+            out["sink"][rel] = _s
+        if _r:
+            out["raw"][rel] = _r
     return out
 
 
@@ -274,18 +282,70 @@ def ast_facts(src):
     return facts
 
 
-def classify_facts(src):
-    """把输入类别的四个常量解析出来：MOTOR_MOVING / _GATE_ACTIONS / _GATE_KEY_ACTIONS / _MOTOR_NO_GATE。"""
-    tree = ast.parse(src)
-    want = ("MOTOR_MOVING", "_GATE_ACTIONS", "_GATE_KEY_ACTIONS", "_MOTOR_NO_GATE")
-    out = {}
+def _verb_table(tree):
+    """脊髓统.py 的 _VERB_TABLE 字面量。派生常量都从它算，解析不到就返回 {}。"""
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign) and len(node.targets) == 1 \
-                and isinstance(node.targets[0], ast.Name) and node.targets[0].id in want:
+                and isinstance(node.targets[0], ast.Name) \
+                and node.targets[0].id == "_VERB_TABLE":
             try:
-                out[node.targets[0].id] = tuple(ast.literal_eval(node.value))
+                tbl = ast.literal_eval(node.value)
             except Exception:
-                pass
+                return {}
+            return tbl if isinstance(tbl, dict) else {}
+    return {}
+
+
+def _verbs_where(tbl, **kw):
+    """复刻脊髓统.py 里的 _verbs_where：_VERB_TABLE 中所有满足条件的动词名。"""
+    return tuple(v for v, spec in tbl.items()
+                 if isinstance(spec, dict) and all(spec.get(k) == val for k, val in kw.items()))
+
+
+def classify_facts(src):
+    """把输入类别的四个常量解析出来：MOTOR_MOVING / _GATE_ACTIONS / _GATE_KEY_ACTIONS / _MOTOR_NO_GATE。
+
+    fix-6（债 locate-gate-test-parser-self-bug）：上一版只认 `X = <字面量>`，而脊髓统.py
+    早已改成从 `_VERB_TABLE` 派生的写法——
+        MOTOR_MOVING      = _verbs_where(motor=True)
+        _GATE_ACTIONS     = _verbs_where(gate="click")
+        _GATE_KEY_ACTIONS = _verbs_where(gate="key")
+        _MOTOR_NO_GATE    = _verbs_where(motor=False)
+    于是「四个类别常量都能解析」永远只拿到一个，类别完整性那四条形同没跑。现在两种写法
+    都解析：先试字面量，再按 _verbs_where 的键值在 _VERB_TABLE 上求值；两条都不成立就
+    不放进 out（断言会红，而不是静默当成空集合）。
+    """
+    tree = ast.parse(src)
+    want = ("MOTOR_MOVING", "_GATE_ACTIONS", "_GATE_KEY_ACTIONS", "_MOTOR_NO_GATE")
+    tbl = _verb_table(tree)
+    out = {}
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Assign) and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)):
+            continue
+        name = node.targets[0].id
+        if name not in want:
+            continue
+        val = node.value
+        try:
+            out[name] = tuple(ast.literal_eval(val))
+            continue
+        except Exception:
+            pass
+        if isinstance(val, ast.Call) and isinstance(val.func, ast.Name) \
+                and val.func.id == "_verbs_where" and not val.args and tbl:
+            kw, ok = {}, True
+            for k in val.keywords:
+                if k.arg is None:
+                    ok = False
+                    break
+                try:
+                    kw[k.arg] = ast.literal_eval(k.value)
+                except Exception:
+                    ok = False
+                    break
+            if ok:
+                out[name] = _verbs_where(tbl, **kw)
     return out
 
 
@@ -319,7 +379,7 @@ def _file_facts(rel):
     except Exception:
         pass
     for ln, tok in hits:
-        if tok in GATE_FUNCS:
+        if tok in GATE_FUNCS or tok.startswith("_闸门") or tok == "guard_common":
             ev.setdefault(tok, []).append(ln)
     return {"ev": ev, "src": src, "hits": hits}
 
@@ -1003,6 +1063,13 @@ def main():
         res["run"] = run_paths(headless=(a.mode == "headless"))
     res["pass"] = all([res.get(k, {}).get("pass") for k in ("static", "run") if k in res]) and \
         (res.get("mutate_pass", True) if res.get("mutate") is not None else True)
+    # 2026-12-13 债 tst-static-gates-mutation-selftest-optin：变异自证默认不跑，但**不许静默**。
+    # 以前这里是 null——人读成「没报错」，回归也只认 static/run 两个开关，于是「判据本身对不对」
+    # 从来没被验过（2026-12-13 一跑 --selftest-matrix 就露出 2 个缺口）。没跑就记 unverified。
+    if "mutate" not in res:
+        res["mutate_pass"] = "unverified"
+        print("  [未验] 判据自证未跑：加 --mutate-static（或 --mode all）才验「把闸改坏，测试会不会红」",
+              flush=True)
     if "run" in res and res["run"].get("headless"):
         # 无窗档：20+2 条全绿之外，三条基线（前台/可见窗/键鼠）也必须成立才算过
         _ev = res["run"].get("evidence") or {}

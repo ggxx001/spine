@@ -209,6 +209,13 @@ HOLD_SILENCE = float(os.environ.get("HUD_HOLD_SILENCE", "5.0"))
 PERSIST_ON = (os.environ.get("HUD_PERSIST", "1").strip().lower()
               not in ("0", "off", "no", "false"))
 PERSIST_TRACE = "__persist__"
+# 目标去抖：前台句柄要在同一个窗上连续稳这么久，才把框搬过去。
+# 起因 2026-12-14 00:04：DSH 是 Electron 多窗，前台 hwnd 在主窗/工具窗/0×0 隐藏窗
+# 之间每秒跳好几次，见一个搬一个 = 框闪来闪去（hud_frame.log 里 3 处来回 move 实证）。
+PERSIST_ON = os.environ.get("HUD_PERSIST", "0") == "1"   # 默认关：她要的是动作驱动框，不是空闲也画框
+PERSIST_SETTLE_S = float(os.environ.get("HUD_PERSIST_SETTLE_MS", "450")) / 1000.0
+PERSIST_MIN_W = int(os.environ.get("HUD_PERSIST_MIN_W", "120"))
+PERSIST_MIN_H = int(os.environ.get("HUD_PERSIST_MIN_H", "80"))
 # t13：没有 target_hwnd 的 start 一律不画框（记 target_unknown）。置 1 则回退到前台窗。
 TARGET_FG_FALLBACK = (os.environ.get("HUD_TARGET_FG_FALLBACK", "0").strip().lower()
                       not in ("0", "off", "no", "false"))
@@ -1692,8 +1699,12 @@ class FrameModel(object):
         st = self.ui_state
         if MUTATION == "color":
             return TOKENS["ok"]          # 变异 A：颜色写死成绿，不看 state
+        # 2026-12-14（她整晚在问「框在哪」）：unknown 原来取 ink3 #62749a —— 暗蓝灰，
+        # 压在深色窗口标题栏上几乎看不出有线，观感等于「根本没画框」。
+        # 三态语义不变（scan 亮青 / ok 绿 / err 红），unknown 改成 accent 压暗 25% 的青，
+        # 仍然一眼分得出它还没判定，但不再等于「没有框」。
         return {"scan": TOKENS["accent"], "ok": TOKENS["ok"], "err": TOKENS["err"],
-                "unknown": TOKENS["ink3"]}[st]
+                "unknown": "#2fb6d4"}[st]
 
     def reason_text(self):
         if self.ui_state != "err":
@@ -2558,12 +2569,13 @@ class FrameRenderer(object):
         # 画布宽 == 目标宽：框仍贴目标；窗被工作区夹着挪过时，按挪动量补回来（没挪则逐位不变）
         return (p + i - ox, p + i - oy, w - 1.0 - 2 * i, h - 1.0 - 2 * i)
 
-    def _stroke(self, g, x, y, w, h, argb_val):
-        """1px 主边框：SourceCopy 硬写，不和光晕二次混合。
-        否则 0.34 alpha 的线叠在光晕上，预乘 8bit 量化会把颜色顶偏 3/255。"""
+    def _stroke(self, g, x, y, w, h, argb_val, width=1.0):
+        """主边框：SourceCopy 硬写，不和光晕二次混合。
+        否则 0.34 alpha 的线叠在光晕上，预乘 8bit 量化会把颜色顶偏 3/255。
+        width：1.0 是原来的细线；常驻跟随框传 2.5，深色桌面上才看得出是个框。"""
         p = rr_path(g, x, y, w, h, RADIUS)
         gp().GdipSetCompositingMode(g, 1)        # CompositingModeSourceCopy
-        gp().GdipDrawPath(g, pen(argb_val, 1.0), p)
+        gp().GdipDrawPath(g, pen(argb_val, width), p)
         gp().GdipSetCompositingMode(g, 0)        # 回到 SourceOver
         gp().GdipDeletePath(p)
 
@@ -2589,8 +2601,11 @@ class FrameRenderer(object):
         else:
             # unknown（end 到了却没有 state）：不是真、也不是假 —— 不画对勾、不画叉，
             # 只用中性色描一圈（fix-8 C2：不知道不许看起来像过了、也不许像失败了）。
+            # 常驻跟随框走这一支：线要粗、要不透明，否则深色桌面上一根 1px 半透明线等于没有。
+            lw = 2.5 if getattr(self, "persist_on", False) else 1.0
+            la = 255 if getattr(self, "persist_on", False) else int(0.55 * 255)
             self._glow(g, x, y, w, h, col, 0.5 * alpha)
-            self._stroke(g, x, y, w, h, argb(0.55 * 255 * alpha, col))
+            self._stroke(g, x, y, w, h, argb(la * alpha, col), lw)
         self._progress(g, x, y, w, h, alpha)
         self._capsule(g, x, y, w, h, alpha)
 
@@ -4135,6 +4150,22 @@ class App(object):
                 self.no_at_logged.add(done.trace)
                 log("no_at trace=%s seq=%s" % (done.trace, done.seq))
 
+    def _persist_usable(self, hwnd):
+        """候选目标值不值得搬框：算不出框、或被压成 0×0 / 窄条的一律不认。
+
+        2026-12-14 00:04 的日志里出现过 `to_hwnd=66120 vis=(0,0,0,0)`——
+        隐藏辅助窗也当前台报上来，框搬过去就成了一闪而过的残影。
+        """
+        try:
+            r = TargetTracker(window_title(hwnd), None, hwnd=hwnd).frame_rect()
+            if not r:
+                return False
+            l, t, rr, bb = r
+            return (rr - l) >= PERSIST_MIN_W and (bb - t) >= PERSIST_MIN_H
+        except Exception as e:
+            log("persist_usable_error hwnd=%r %r" % (hwnd, e))
+            return False
+
     def _persist_make(self, hwnd, now, move=False):
         """建/挪常驻框。move=True 只平移，不重建。"""
         pf = self._persist_fr
@@ -4154,6 +4185,8 @@ class App(object):
                     pf.win.present()
                 except Exception as e:
                     log("persist_show_error %r" % e)
+            if self.frames.get(PERSIST_TRACE) is not pf:
+                self.frames[PERSIST_TRACE] = pf      # 防御：老框被摘掉过就补回来
             pf.win.topmost()
             pf.win.present()
             log("frame move trace=%s to_hwnd=%r vis=%s src=%s"
@@ -4170,12 +4203,23 @@ class App(object):
         fr.state = "idle"
         fr.t_end = None
         self._persist_fr = fr
+        # 主循环只画 self.frames 里的框（draw 那圈遍历的就是它）。只记 _persist_fr 不注册，
+        # 结果是窗建出来了、EnumWindows 也看得见，但一次都没画 → 屏幕上一片空白。
+        # 2026-12-14 00:11 现场就是这么空着的（日志只有 frame persist，零条 frame vis）。
+        self.frames[PERSIST_TRACE] = fr
+        try:
+            fr.draw(now)          # 首帧立刻上屏，不等下一轮
+        except Exception as e:
+            log("persist_first_draw_error %r" % e)
         log("frame persist trace=%s hwnd=%r vis=%s"
             % (PERSIST_TRACE, hwnd, fr.rect))
         return fr
 
     def _persist_tick(self, now):
-        """常驻框：跟随前台（事件驱动）+ 三态撤框（销毁/最小化/遮挡）。"""
+        """常驻框：跟随前台（事件驱动）+ 三态撤框（销毁/最小化/遮挡）。
+        HUD_PERSIST=1 才开；默认关——她要的是脊髓动作时的框，不是空闲也画框。"""
+        if not PERSIST_ON:
+            return
         hwnd = None
         if self._fg_q is not None:
             while True:
@@ -4240,8 +4284,25 @@ class App(object):
         if not hwnd:
             return
         if trk is not None and trk.hwnd_hint == hwnd:
+            self._fg_cand = None
             return
-        self._persist_make(hwnd, now, move=True)
+        # 去抖（见 PERSIST_SETTLE_S）：候选窗要连续稳 PERSIST_SETTLE_S 才搬框，
+        # 中途换人就从零计时；不达标的候选直接丢掉，框停在原处不动。
+        if not self._persist_usable(hwnd):
+            self._fg_cand = None
+            return
+        if getattr(self, "_fg_cand", None) != hwnd:
+            self._fg_cand = hwnd
+            self._fg_cand_t = now
+            log("persist_cand trace=%s hwnd=%r rect=%r"
+                % (PERSIST_TRACE, hwnd,
+                   TargetTracker(window_title(hwnd), None, hwnd=hwnd).frame_rect()))
+            return
+        if now - getattr(self, "_fg_cand_t", now) < PERSIST_SETTLE_S:
+            return
+        done = self._persist_make(hwnd, now, move=True)
+        if done is None:
+            self._fg_cand_t = now      # 搬不动就别每帧重算，等下一轮
 
     def _frame_by_hwnd(self, hwnd):
         """找这扇 hwnd 上还活着的框（复用用）。"""

@@ -15,7 +15,7 @@
     只 import 动词属性.py（叶子、纯 stdlib）来取清单/属性，不碰动作层；零第三方依赖。
     装载与序列化都不发键鼠事件、不开窗口、不读写运行状态——纯数据。
 
-字段（每条 9 个键）
+字段（每条 12 个键；`FIELDS` 是唯一真源，改这里必须同步）
     verb            英文动词名，与 CLI 第一位置参数一致
     zh              中文名
     params          接受的参数键，**用 CLI 原拼写**（不带 `--`；`--` 由 CLI 层加）。
@@ -41,6 +41,13 @@
     note            一句话说明，含「温和模式」与危险上限的差别。
                     代码指针一律写「函数名 + 引号里的字面量」，不写行号——行号会随插入漂移，
                     这个文件已经被行号坑过一次（review-1 m4）。
+    args            `_fill_signature()` 从 `_VERB_ARGS` 补进来的参数字面量（签名镜像）。
+                    **`default` 是 `_arg_default()` 的占位猜测（0/""），不是 CLI 真默认值**——
+                    真默认值在 `脊髓统.py` 的 `arg()` 调用处，消费者不许把这里当事实
+                    （2026-12-14 ability-selftest-narration-drift；原来这句缺失，docstring 只列了 9 个键）。
+    examples        从 `_VERB_ARGS`/`用法()` 生成的示例命令（可照抄执行）。
+    receipt_keys    回执键清单：`receipt_fields` 顶层键推导 + `_MEASURED_RECEIPT_KEYS` 实测覆盖；
+                    实测为空时 note 带 `_UNMEASURED_NOTE` 前缀说明「未逐动词采键」。
 
 danger 四级定义（判定依据，改级必须改这段注释）
     read          不改变系统状态，只读窗口/控件/像素/进程/文件内容。可无限重复。
@@ -492,7 +499,9 @@ _ROWS = [
 # 12-11 那版把这批字段（args/examples/receipt_keys/_UNIVERSAL/_EXAMPLES）做齐过，12-12 13:08
 # 看门按「换版同源」整文件回滚时被吃掉了（回滚点里所有 能力表.py 副本都只剩 12-10 的 44 行），
 # 于是 `测试_动词自描述.py` 从 12 红涨到 414 红——红的是字段缺失，不是判据放宽。这里按测试的
-# 判据把字段补回来（只加派生，不改 44 条原文；新 8 条见 _ROWS 末尾）。
+# 判据把字段补回来（只加派生，不改当时 44 条原文；此后又补 8 条见 _ROWS 末尾）。
+# 2026-12-14（ability-selftest-narration-drift）：条数别在本文件里写死——以 `len(_ROWS)` 为准
+# （`_测试_能力表_20261208.py` 也只断言「与 _VERB_TABLE 的 dispatch 全集相等」，不写数字）。
 _UNIVERSAL = frozenset({
     "allow-now", "budget-ms", "cap", "careful", "dismiss",
     "dry", "fast", "full", "handle", "help",
@@ -531,7 +540,7 @@ _EXAMPLES = {
     "msg": ["--hwnd", "0", "--act", "close", "--dry"],
     "observe": ["--seconds", "0"],
     "ops": ["--ops", "[{\"verb\": \"status\"}]"],
-    "os": ["--op", "status"],
+    "os": ["--op", "status", "--table", "--danger", "state"],
     "pixel": ["--rect", "0,0,100,100"],
     "pixeldiff": ["--rect", "0,0,100,100"],
     "plan": ["--name", "__schema_probe__", "--dry"],
@@ -572,7 +581,7 @@ _PARAM_OVERRIDE = {
     'click': ['x', 'y', 'window', 'dry', 'rel', 'name', 'selector', 'by', 'nth', 'fuzzy', 'force', 'guard-same', 'allow-covering', 'expect', 'lite', 'settle', 'handle', 'refind', 'elem-state', 'no-snap', 'full', 'owner', 'interface', 'allow-repeat', 'expect-build', 'expect-instance', 'expect-no-effect', 'expect-nonce', 'no-change-frames', 'repeat-cap', 'repeat-window'],
     'dbl': ['x', 'y', 'window', 'dry', 'rel', 'allow-covering', 'handle', 'owner', 'wait-effect-ms'],
     'drag': ['from', 'to', 'x', 'y', 'x2', 'y2', 'window', 'dry', 'rel', 'allow-covering', 'handle'],
-    'elements': ['window', 'timeout-ms', 'depth'],
+    'elements': ['window', 'hwnd', 'timeout-ms', 'depth'],
     'find': ['name', 'text', 'window', 'by', 'type', 'cls', 'nth', 'dry', 'no-write', 'fuzzy', 'uia-timeout', 'text-timeout', 'careful', 'fast', 'tpl', 'min-score', 'no-snap', 'full', 'pick', 'deadline-ms', 'timeout-find'],
     'focus': ['window', 'name'],
     'gate': [],

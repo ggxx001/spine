@@ -47,37 +47,34 @@ TABLE = os.path.join(HERE, "界面.json")
 LOG = os.environ.get("SPINE_LOG_FILE") or os.path.join(HERE, "反射日志.txt")
 DATA = os.path.join(BASE, "训练", "ui-detect", "实验数据.jsonl")
 
+def _opt_import(modname):
+    """可选依赖的导入口：失败不拖垮服务，返回 `(模块|None, 错误摘要)`。
+
+    2026-12-14（core-optional-import-five-templates）：原来 指标/感官/租约/模块指纹/_spawn_pinned
+    五处各抄一遍 `try: sys.path.insert(0,HERE); import X as _X; _X_ERR="" / except: _X=None;
+    _X_ERR=repr(e)[:300]`，截断长度和变量命名全靠人肉对齐，加第六个依赖就要再抄一遍，
+    拼写不齐时降级状态会被静默丢掉。现在只有这一个模板，报错截断也在这里统一。
+    """
+    try:
+        sys.path.insert(0, HERE)
+        return __import__(modname), ""
+    except Exception as e:
+        return None, repr(e)[:300]
+
+
 # ==== 可观测指标（2026-12-05）：/metrics 的注册表在 指标.py ====
 # 导入失败不拖垮服务：任务照跑，只让 /metrics 报 500 并说明原因（绝不静默假绿）。
-try:
-    sys.path.insert(0, HERE)
-    import 指标 as _METRICS
-    _METRICS_ERR = ""
-except Exception as _e:
-    _METRICS = None
-    _METRICS_ERR = repr(_e)[:300]
+_METRICS, _METRICS_ERR = _opt_import("指标")
 
 # ==== 感官总线（2026-12-08 节点 e4bdc0d8）：/sense 的只读增量感知 ====
 # 导入失败不拖垮服务：/sense 报 500 说明原因；采样线程只在 serve 前 start()（见 main）。
 # 它自己的状态全在 感官.py（事件历史 + 五类源快照），服务这边只做「起线程 + 转发查询」。
-try:
-    sys.path.insert(0, HERE)
-    import 感官 as _SENSE
-    _SENSE_ERR = ""
-except Exception as _e:
-    _SENSE = None
-    _SENSE_ERR = repr(_e)[:300]
+_SENSE, _SENSE_ERR = _opt_import("感官")
 
 # ==== 会话租约（2026-12-09 节点 1b13efe7）：/lease 四路由 + /metrics 两条（spine_lease_active / _denied_total）====
 # 真值全在 租约.py（单文件 运行\租约.json，写临时文件再 os.replace）。导入失败不拖垮服务：
 # /lease 回 500 说明原因；动作侧（序列/脊髓统）自己 import 失败时按「无租约」继续，动作不会全挂。
-try:
-    sys.path.insert(0, HERE)
-    import 租约 as _LEASE
-    _LEASE_ERR = ""
-except Exception as _e:
-    _LEASE = None
-    _LEASE_ERR = repr(_e)[:300]
+_LEASE, _LEASE_ERR = _opt_import("租约")
 
 
 def _lease_metrics_state():
@@ -93,13 +90,7 @@ def _lease_metrics_state():
 # ==== 关键模块指纹（2026-12-07 节点 ec8afb28）：/version 要能回答「跑着的是不是磁盘上这份代码」====
 # 口径在 模块指纹.py；这里只负责「启动时登记一次 + 起后台线程补登记」。导入失败不拖垮服务，
 # 但 /version 会带 modules.error 说明原因（不静默假绿：对账脚本看见 error 就当不一致）。
-try:
-    sys.path.insert(0, HERE)
-    import 模块指纹 as _MODFP
-    _MODFP_ERR = ""
-except Exception as _e:
-    _MODFP = None
-    _MODFP_ERR = repr(_e)[:300]
+_MODFP, _MODFP_ERR = _opt_import("模块指纹")
 
 # ==== 绑核/绑核拉起这两个模块改成模块级导入（2026-12-08 fix-8）====
 # 为什么：看门.ps1 的换版预检要求「影子登记的模块集合 ⊇ 换版前主进程」，影子以 SPINE_VISION_PORT=0
@@ -108,12 +99,7 @@ except Exception as _e:
 # 绑核是核心侧能力、与端口配置无关；而且视觉 worker 是懒起的，主进程的登记集合还会随 uptime
 # 从 9 变 11（基线读数不稳定）。模块级导入一次，两边在任何配置/任何时刻都一致。
 # 导入失败不拖垮服务：拉起路径本来就有回退（见 _VW spawn 那段的 try/except）。
-try:
-    import _spawn_pinned as _SPAWN_PINNED_MOD  # noqa: F401  （连带 load _cpu_affinity）
-    _SPAWN_PINNED_ERR = ""
-except Exception as _e:
-    _SPAWN_PINNED_MOD = None
-    _SPAWN_PINNED_ERR = repr(_e)[:300]
+_SPAWN_PINNED_MOD, _SPAWN_PINNED_ERR = _opt_import("_spawn_pinned")  # 连带 load _cpu_affinity
 
 # ==== 2026-12-01 t1：py-uia 兜底层被 1000ms 硬超时误杀（详见 交接\团队\spine-hardening-svc.md）====
 # 病灶链：Win11 新版记事本这类 WinUI 壳窗口，L1 的 .NET helper（uia_helper.exe）只数得到 8 个壳节点
@@ -3503,9 +3489,33 @@ def _policy_report():
     return out
 
 
+def _caps_row(row, src):
+    """把一行能力归一成同一种形状（2026-12-14 core-capabilities-two-row-shapes）。
+
+    两种来源字段名并不一致：`能力清单.json`（脊髓统.py `verbs --json --write` 的 ast 扫描行）
+    带 danger/danger_level/reads/writes/zh/source；`能力表.py` 的登记行只有 verb/danger/zh。
+    以前退化路径在字典字面量里**手工改名**（`"danger": r["danger"] != "read"`），等于第三条
+    换算规则。现在「危险与否」只有一条真源：`danger_level`——由它派生 danger/writes，
+    两条路径读同一个动词必须得到同一个结论。
+    """
+    r = dict(row or {})
+    lvl = r.get("danger_level")
+    if not isinstance(lvl, str) or not lvl:
+        # 缺 level 的来源：用布尔反推（read=只读，其余一律按不可逆算，宁可多拦）
+        lvl = "irreversible" if r.get("danger") else "read"
+    r["danger_level"] = lvl
+    r["danger"] = lvl != "read"
+    r["writes"] = r["danger"]
+    r.setdefault("reads", True)
+    r.setdefault("zh", "")
+    r.setdefault("source", src)
+    return r
+
+
 def _caps_rows():
     """能力清单：优先读 工具\\界面反射\\能力清单.json（脊髓统.py verbs --json --write 生成）；
-    缺失/坏掉 → 退到 能力表.py 的登记表（44 条，缺未登记动词），并在 src 里写清楚退到了什么。"""
+    缺失/坏掉 → 退到 能力表.py 的登记表（条数以登记表自身为准，别在这里写死数字），
+    并在 src 里写清楚退到了什么。两条路径的行都过 `_caps_row()` 归一，形状一致。"""
     path = os.path.join(SPINE_DIR, "能力清单.json")
     if os.path.exists(path):
         try:
@@ -3513,7 +3523,7 @@ def _caps_rows():
                 d = json.load(f)
             vs = d.get("verbs") if isinstance(d, dict) else d
             if isinstance(vs, list) and vs:
-                return vs, "file:能力清单.json"
+                return [_caps_row(x, "能力清单.json") for x in vs], "file:能力清单.json"
             return [], "file:能力清单.json（空表）"
         except Exception as e:
             err = repr(e)[:120]
@@ -3521,9 +3531,9 @@ def _caps_rows():
         err = "文件不存在"
     try:
         import 能力表 as _CAP
-        rows = [{"name": r["verb"], "danger": r["danger"] != "read", "danger_level": r["danger"],
-                 "reads": True, "writes": r["danger"] != "read", "zh": r.get("zh") or "",
-                 "source": "能力表.py", "note": "能力清单.json 不可用，退到能力表登记"}
+        rows = [_caps_row({"name": r["verb"], "danger_level": r["danger"],
+                           "zh": r.get("zh") or "", "source": "能力表.py",
+                           "note": "能力清单.json 不可用，退到能力表登记"}, "能力表.py")
                 for r in _CAP.rows()]
         return rows, "fallback:能力表.py（%s）" % err
     except Exception as e2:

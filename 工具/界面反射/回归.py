@@ -162,6 +162,15 @@ def _case_ran(j):
 # 由用例自己前后取证。--mode static 的老行为原样保留，谁写 `--mode static` 还是只有静态面。
 CASE_ARGS = {"测试_闸门结构.py": ["--mode", "headless"]}
 
+# 2026-12-13 债 tst-static-gates-mutation-selftest-optin：两份档的「判据自证」（把闸改坏，
+# 判定必须变红）默认不在常规回归里——单次约 105s。但**不许静默**：
+#   · 常规跑：结论区固定印一行「[自证] 未验 …」，谁看回归都知道判据这次没被验；
+#   · --with-selftest：真跑这两条，结果作为独立行进表，红就计入 bad。
+SELFTEST_CASES = (
+    ("测试_闸门结构.py", ["--mode", "static", "--mutate-static"]),
+    ("测试_动作通道收口.py", ["--selftest-matrix"]),
+)
+
 
 def run_one(path, args=None):
     # 2026-12-12（fix-batch1 C3）：一个用例一个子进程，全部走 子进程_无窗 —— 从无控制台的宿主
@@ -392,6 +401,7 @@ def main():
     ci = "--ci" in sys.argv
     verbose = ("--verbose" in sys.argv) and not ci
     want_list = "--list" in sys.argv
+    with_selftest = "--with-selftest" in sys.argv
     t0 = time.perf_counter()
     raw_only, err = parse_only(sys.argv[1:])
     if err:
@@ -473,6 +483,27 @@ def main():
         add_row(name, status, passed, total, note, out)
         if status == "FAIL":
             bad += 1
+    # 2026-12-13 债 tst-static-gates-mutation-selftest-optin：判据自证（把闸改坏 → 判定必须红）。
+    # 默认不跑（约 105s），但结论里一定会有 [自证] 那一行；--with-selftest 才真跑。
+    if with_selftest:
+        for _s_name, _s_args in SELFTEST_CASES:
+            _t_s = time.perf_counter()
+            try:
+                _sp = 子进程.跑([sys.executable, os.path.join(HERE, _s_name)] + list(_s_args),
+                               cwd=HERE, timeout=900)
+                _s_rc = _sp.returncode
+                _s_tail = ((_sp.stdout or "") + (_sp.stderr or "")).strip().splitlines()
+                _s_note = (_s_tail[-1] if _s_tail else "")[:200]
+            except subprocess.TimeoutExpired:
+                _s_rc, _s_note = 1, "超时 900s"
+            _s_row = "[自证] " + _s_name
+            rows.append((_s_row, "PASS" if _s_rc == 0 else "FAIL", None, None, _s_note))
+            ms_by_name[_s_row] = int(round((time.perf_counter() - _t_s) * 1000))
+            if _s_rc != 0:
+                bad += 1
+    _selftest_line = ("[自证] 变异自证：本次已验（上表 [自证] 两行）" if with_selftest else
+                      "[自证] 判据自证**未验**（加 --with-selftest 才跑：把闸改坏，判定会不会红）")
+
     if os.path.exists(doc) and (rx is None or doc_selected):
         _t_doc = time.perf_counter()
         p = 子进程.跑([sys.executable, doc], cwd=HERE, timeout=300)
@@ -522,6 +553,7 @@ def main():
             cases.append(item)
         print(json.dumps({"ok": bad == 0, "total": len(rows), "passed": npass,
                           "failed": bad, "skipped": nskip, "duration_ms": duration_ms,
+                          "selftest": "ran" if with_selftest else "unverified",
                           "warn_n": len(warnings), "warnings": warnings,
                           "cases": cases}, ensure_ascii=False))
         return 0 if bad == 0 else 1
@@ -533,6 +565,7 @@ def main():
         print("%-46s %-5s %s" % (name[:46], status, cnt))
     print("")
     print("合计 %d 条：PASS %d / FAIL %d / SKIP %d" % (len(rows), npass, bad, nskip))
+    print(_selftest_line)
     return 0 if bad == 0 else 1
 
 
