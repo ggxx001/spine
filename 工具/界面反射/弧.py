@@ -1,6 +1,6 @@
 # 弧.py —— 反射弧注册与执行：一条弧 = 触发条件 + 步骤链 + 成功判据（数据在 弧.json）
 # 用法: python 弧.py --list | python 弧.py <弧名> [--dry]
-import sys, os, json, time, subprocess
+import sys, os, json, time, subprocess, threading, contextlib
 
 # ==== DPI 感知（2026-11-20 知鱼知乐补）：保证坐标与截图同坐标系 ====
 try:
@@ -25,6 +25,271 @@ NO_WIN = 0x08000000
 NON_IDEMPOTENT = ("click", "type", "drag", "rclick", "dbl", "key", "scroll", "seq", "arc")
 
 def log(m): print(m, flush=True)
+
+# ═══ 弧.json / 弧学习.json 的安全读写（2026-12-13 债 arc-learn-rewrites-arcjson）═══
+# 改前：wait_process 学回真实标题后 open(弧.json) 读整份 → 改 title → open(...,'w') 整份 dump。
+#   四个问题：没锁（并发后写覆盖先写）、没 tmp+replace（写一半被杀＝半截 JSON，整份弧表读不出来）、
+#   没备份、`_learned` 标记写进数据本身（事后分不清「人工写的」与「某次跑出来的」）。
+# 改后：学到的东西落独立 sidecar `运行\弧学习.json`（键＝弧名|步号|exe），执行时合并读取，
+#   弧.json 原文一个字节不动；确实要回写 弧.json 时走 edit_arcs（持锁读-改-写 → 校验 → .bak →
+#   唯一临时名 → os.replace）。
+# 锁复用 租约.py 的 _file_lock_acquire/_file_lock_release（照 元素库.py 的做法，不另造一套）；
+#   落盘复用 租约.write_bytes_atomic（唯一临时名 + fsync + os.replace 的唯一实现）。
+#   sidecar 与 弧.json 共用**同一把锁**（锁文件 弧.json.lock），两个文件的读-改-写因此不交叉。
+LEARN = os.path.join(BASE, "运行", "弧学习.json")
+_LEARN_WARNED = set()           # 坏 sidecar 的告警只打一行（按路径去重）
+DEFAULT_ARC_LOCK_WAIT_S = 8.0
+ARC_LOCK_WAIT_ENV = "SPINE_ARC_LOCK_WAIT_S"
+_RLOCK = threading.RLock()      # 进程内重入（同进程多线程/嵌套调用不死锁）
+_TLS = threading.local()
+_LOCK_MOD = None
+
+
+class _ArcLockBusy(Exception):
+    """等锁超时：别的进程正攥着 弧.json.lock。**fail-closed**——拿不到锁就不写，不降级成无锁读-改-写。"""
+    kind = "lock_timeout"
+
+    def __init__(self, path, waited=0.0):
+        self.path = path
+        self.lock_file = path + ".lock"
+        self.waited = float(waited or 0.0)
+        Exception.__init__(self, "弧.json 被占着：等满 %.2fs 没拿到 %s" % (self.waited, self.lock_file))
+
+
+def _arc_lock_wait_s():
+    """等锁上限：env 只认 (0, 300] 内的有限数，其余一律回落 8s（NaN/inf/负数/0/非数字都不放行）。"""
+    raw = os.environ.get(ARC_LOCK_WAIT_ENV)
+    if raw is None or str(raw).strip() == "":
+        return DEFAULT_ARC_LOCK_WAIT_S
+    try:
+        v = float(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_ARC_LOCK_WAIT_S
+    if v != v or v in (float("inf"), float("-inf")) or v <= 0 or v > 300:
+        return DEFAULT_ARC_LOCK_WAIT_S
+    return v
+
+
+def _lock_mod():
+    """按文件路径加载 租约.py，不依赖 sys.path（弧.py 会被 spec_from_file_location 加载）。"""
+    global _LOCK_MOD
+    if _LOCK_MOD is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("spine_arc_lease_lock", os.path.join(HERE, "租约.py"))
+        m = importlib.util.module_from_spec(spec)
+        added = HERE not in sys.path
+        if added:
+            sys.path.insert(0, HERE)
+        try:
+            spec.loader.exec_module(m)
+        finally:
+            if added:
+                try:
+                    sys.path.remove(HERE)
+                except ValueError:
+                    pass
+        _LOCK_MOD = m
+    return _LOCK_MOD
+
+
+@contextlib.contextmanager
+def _arc_lock(lock_on=None):
+    """弧.json 与 弧学习.json 的唯一写锁（默认锁在 弧.json 上，两文件共用一把）。
+
+    进入：进程内 RLock → 深度 0 时抢跨进程锁 <arcs>.lock（租约._file_lock_acquire，阻塞等待 + 超时）。
+    拿不到锁抛 _ArcLockBusy（绝不无锁写）；退出时只释放自己那把（token 由 租约 比对）。
+    """
+    p = lock_on or ARCS
+    _RLOCK.acquire()
+    depth = int(getattr(_TLS, "depth", 0) or 0)
+    _TLS.depth = depth + 1
+    token = ""
+    try:
+        if depth == 0:
+            wait = _arc_lock_wait_s()
+            token = _lock_mod()._file_lock_acquire(wait, p)
+            if not token:
+                raise _ArcLockBusy(p, wait)
+        yield
+    finally:
+        _TLS.depth = depth
+        if depth == 0 and token:
+            try:
+                _lock_mod()._file_lock_release(token, p)
+            except Exception:
+                pass
+        _RLOCK.release()
+
+
+def _json_blob(data):
+    """写盘前校验：先序列化、再解析一遍——这份数据写得出来、也读得回来，才允许覆盖原文件。"""
+    blob = json.dumps(data, ensure_ascii=False, indent=1)
+    json.loads(blob)
+    return blob
+
+
+def _backup_once(path, suffix=".bak"):
+    """覆盖写之前留一份原件 `<name>.bak`；已存在就不再覆盖（第一次的写前快照才是要留的）。
+    备份失败只记一行日志、不阻断写——宁可这次没备份，也别把整条弧卡死在备份上。"""
+    if not os.path.exists(path) or os.path.exists(path + suffix):
+        return None
+    try:
+        with open(path, "rb") as src, open(path + suffix, "wb") as dst:
+            dst.write(src.read())
+        return path + suffix
+    except Exception as e:
+        log("  [warn] 备份 %s 失败（继续写）：%s" % (path, str(e)[:80]))
+        return None
+
+
+def _write_json_locked(data, path):
+    """持锁前提下的一次整份替换：校验 → .bak → 唯一临时名 → fsync → os.replace。
+    自己不加锁（调用方必须在 _arc_lock 里），避免和 edit_arcs 抢同一把锁。"""
+    blob = _json_blob(data).encode("utf-8")
+    _backup_once(path)
+    return _lock_mod().write_bytes_atomic(path, blob)
+
+
+def load_arcs(path=None):
+    """读整份 弧.json。不加锁：写侧只有 os.replace，读者看到的一定是某一份**完整**文件。"""
+    with open(path or ARCS, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def edit_arcs(writer, path=None):
+    """「取锁 → 读 → 改 → 校验 → 原子替换」的唯一入口：回写 弧.json 一律走这里。
+
+    writer(data) 在锁内被调用；读也在锁内，所以并发两个写者不会互相丢更新（改前就是这样丢的）。
+    内容没变不落盘；校验不过直接抛，原文件保持不动。
+    """
+    p = path or ARCS
+    with _arc_lock(p):
+        data = load_arcs(p)
+        before = json.dumps(data, ensure_ascii=False, sort_keys=True)
+        writer(data)
+        if json.dumps(data, ensure_ascii=False, sort_keys=True) != before:
+            _write_json_locked(data, p)
+    return p
+
+
+def _learn_key(arc, step, exe):
+    """sidecar 键：弧名 + 步号 + exe。"""
+    try:
+        n = int(step)
+    except Exception:
+        n = 0
+    return "%s|%d|%s" % (arc, n, exe or "")
+
+
+def learn_load(path=None):
+    """读 sidecar，返回 (entries, healthy)。
+
+    - 文件不存在＝正常（还没学过）→ ({}, True)
+    - 坏 JSON / 顶层不是 dict / learned 不是 dict → ({}, False) 并打**一行**可读告警：
+      执行器拿 healthy=False 照常跑（只用 弧.json），而且绝不覆盖这份坏文件（留给人看）。
+    """
+    p = path or LEARN
+    if not os.path.exists(p):
+        return {}, True
+    try:
+        with open(p, encoding="utf-8") as f:
+            d = json.load(f)
+        if not isinstance(d, dict):
+            raise ValueError("顶层不是对象（%s）" % type(d).__name__)
+        got = d.get("learned")
+        if got is None:
+            got = {}
+        if not isinstance(got, dict):
+            raise ValueError("learned 不是对象（%s）" % type(got).__name__)
+        return got, True
+    except Exception as e:
+        if p not in _LEARN_WARNED:      # 一条弧跑一次只提醒一行，不刷屏
+            _LEARN_WARNED.add(p)
+            log("  [warn] 弧学习.json 读不出来（%s）：本次只用 弧.json（%s）" % (str(e)[:90], p))
+        return {}, False
+
+
+def _arc_steps_with_learned(arc_name, steps, entries=None):
+    """执行前把 sidecar 的学习值叠加到 steps 的**内存副本**上（弧.json 原文不动），返回新列表。
+
+    只改 wait_window 步的 title；同一 target_step 有多条时，人工值（没有 learned_at/learned_by）
+    压过学习值。坏 sidecar 已在 learn_load 里告警并返回 {}，这里就是原样返回。
+    """
+    if not steps:
+        return steps
+    if entries is None:
+        entries, _ok = learn_load()
+    picked = {}
+    for k, e in (entries or {}).items():
+        if not isinstance(e, dict) or (e.get("arc") or "") != arc_name:
+            continue
+        try:
+            ts = int(e.get("target_step") or 0)
+        except Exception:
+            ts = 0
+        if not ts:
+            continue
+        manual = not (e.get("learned_at") or e.get("learned_by"))
+        cur = picked.get(ts)
+        if cur is None or (manual and not cur[0]):
+            picked[ts] = (manual, e)
+    if not picked:
+        return steps
+    out = []
+    for i, s in enumerate(steps, 1):
+        hit = picked.get(i)
+        if hit and isinstance(s, dict) and s.get("do") == "wait_window":
+            s = dict(s)
+            s["title"] = hit[1].get("title")
+            src = "人工值" if hit[0] else "learned_by=%s" % (hit[1].get("learned_by") or "?")
+            log("  [learn] 第%d步 wait_window 的标题取自 弧学习.json（%s）：%r" % (i, src, hit[1].get("title")))
+        out.append(s)
+    return out
+
+
+def _learn_record(arc_name, step_no, exe, title, arcs_path=None, learn_path=None):
+    """学到真实窗口标题 → **只写 sidecar** 运行\弧学习.json，不碰 弧.json。
+
+    target_step＝这份标题该盖到哪条 wait_window 上：本步之后的第一条；本步之后没有就退回这条弧的
+    第一条（与改前「第一条 wait_window」的口径一致）；整条弧没有 wait_window 就记 target_step=0
+    （照记不误，合并时自然不生效，留痕可查）。
+    来源：learned_by = run:<SPINE_RUN_ID>（弧运行中）/ "learn"（手动或没有 run_id）；learned_at = 写入时刻。
+    人工值不写这两个键 —— 靠它们区分「学来的」与「人写的」。
+    """
+    ap = arcs_path or ARCS
+    lp = learn_path or LEARN
+    target = 0
+    try:
+        data = load_arcs(ap)
+        arc = next((a for a in data.get("arcs", []) if a.get("name") == arc_name), None)
+        if arc:
+            ww = [i for i, s in enumerate(arc.get("steps", []), 1)
+                  if isinstance(s, dict) and s.get("do") == "wait_window"]
+            if ww:
+                after = [i for i in ww if i > int(step_no)]
+                target = after[0] if after else ww[0]
+    except Exception as e:
+        log("  [warn] 学回标题时不回读 弧.json（%s），本条只记 sidecar" % str(e)[:80])
+    run_id = os.environ.get("SPINE_RUN_ID") or ""
+    key = _learn_key(arc_name, step_no, exe)
+    entry = {"arc": arc_name, "step": int(step_no), "exe": exe or "", "target_step": int(target),
+             "title": title, "learned_at": time.strftime("%Y-%m-%dT%H:%M:%S+08:00"),
+             "learned_by": ("run:" + run_id) if run_id else "learn"}
+    try:
+        with _arc_lock(ap):                      # 与 弧.json 回写同一把锁
+            entries, healthy = learn_load(lp)
+            if not healthy:
+                log("  [warn] 弧学习.json 是坏的，这次不学也不覆盖它（先手工看一眼）：%s" % lp)
+                return None
+            entries[key] = entry
+            _write_json_locked({"version": 1, "learned": entries}, lp)
+    except Exception as e:
+        log("  [warn] 学到的标题没写进 sidecar（不影响弧本身）：%s" % str(e)[:100])
+        return None
+    log("  [learn] 记下 %s → %r（盖到第 %d 步 wait_window；learned_by=%s）"
+        % (key, title, target, entry["learned_by"]))
+    return entry
+
 
 # ==== 恢复链（2026-11-28 recovery）：失败分类→策略→放弃，失败路径接上 恢复.py ====
 try:
@@ -527,6 +792,9 @@ def _arc_body_pass(name, dry=False, start=1):
     if not arc: log("没有这条弧：" + name); return {"rc": 2, "step": 0}
     log("弧：%s（%s）%s" % (name, arc.get("trigger", ""), "  [careful]" if arc.get("careful") else ""))
     steps = arc.get("steps", [])
+    # 2026-12-13（债 arc-learn-rewrites-arcjson）：学到的真实标题在 运行\弧学习.json（sidecar），
+    # 这里读完 弧.json 后叠加到内存副本上——弧.json 原文一个字节不动；sidecar 坏了只告警、照常跑。
+    steps = _arc_steps_with_learned(name, steps)
     # 2026-11-24：给整条弧一个 seq id，并逐步告诉子进程「第几步/共几步/上一步成不成」。
     # 这样 训练\ui-detect\真实事件 里的每个点击都能按序列聚合：失败在第几步、链断后还能不能续。
     SEQ_ID = "%s#%s" % (name, time.strftime("%Y%m%d-%H%M%S"))
@@ -690,7 +958,7 @@ def _arc_body_pass(name, dry=False, start=1):
                 except Exception:
                     pass
         elif kind == "wait_process":
-            # 按 exe 名等「有可见窗口」的进程，并把真实标题学回来（写回 弧.json）
+            # 按 exe 名等「有可见窗口」的进程，并把真实标题学回来（记进 运行\弧学习.json，不写 弧.json）
             exe = st["exe"]
             proc_ps = (
                 "$p = Get-Process -Name '" + exe + "' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 }; "
@@ -712,16 +980,14 @@ def _arc_body_pass(name, dry=False, start=1):
             ok = bool(title)
             note = "process " + exe + " -> " + str(title)[:50]
             if ok and st.get("learn", True) and arc:
+                # 2026-12-13（债 arc-learn-rewrites-arcjson）：改前这里是
+                #   open(弧.json) 读整份 → 改第一条 wait_window 的 title → open(...,'w') 整份 dump，
+                # 没锁 / 没 tmp+replace / 没备份，还把 _learned 标记写进数据本身。
+                # 现在只写 sidecar（键 弧名|步号|exe），回写 弧.json 的能力收在 edit_arcs 里不再顺手用。
                 try:
-                    with open(ARCS, encoding="utf-8") as f: d = json.load(f)
-                    for a in d.get("arcs", []):
-                        if a.get("name") == name:
-                            for s2 in a.get("steps", []):
-                                if s2.get("do") == "wait_window" and not s2.get("_learned"):
-                                    s2["title"] = title; s2["_learned"] = True
-                    with open(ARCS, "w", encoding="utf-8") as f: json.dump(d, f, ensure_ascii=False, indent=1)
-                except Exception:
-                    pass
+                    _learn_record(name, i, st.get("exe"), title)
+                except Exception as e:
+                    log("  [warn] 学回标题失败（不影响本步结果）：%s" % str(e)[:100])
         elif kind == "window":
             # 窗口级动作走语义（按名字点），不靠坐标：maximize / restore / close / focus
             win = st.get("window"); act0 = st.get("action", "maximize")
