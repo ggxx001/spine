@@ -237,10 +237,35 @@ def _条(名, 绿, why, 级别="同绿", 判据id=None):
     2026-12-13（sense-judge-name-as-contract-key）：`判据id` 是契约键（见 判据键），
     关卡只按 id 查表；`名` 只是显示用中文文案，改文案不影响匹配。"""
     级别 = 绿 if 级别 == "同绿" else 级别
+    # 债 sense-judge-check-shape-two（2026-12-14）：条只有一种形状，且 `判据` 必须是非空串——
+    # 下游按 判据 做前缀匹配/去重（判据验收.py:1451-1530、脊髓统.py:8998），空串既进不了
+    # 必需表也不会被识别，只会在回执里当一行噪音。这里兜底，防以后新增的条又变成无名条。
+    if not str(名 or "").strip():
+        名 = "（未命名判据）"
     c = {"判据": 名, "绿": 绿, "级别": 级别, "why": why}
     if 判据id:
         c["id"] = 判据id
     return c
+
+
+def 条形状自检(条):
+    """检查一批 check 条的形状：每条必须有非空「判据」，且「绿」∈{True,False,None}。
+
+    返回违规列表 [{i, 名, 缺}]；空列表＝形状合规。给测试与离线核对用，不参与关卡判定。
+    """
+    bad = []
+    for i, c in enumerate(条 or []):
+        if not isinstance(c, dict):
+            bad.append({"i": i, "名": None, "缺": ["不是 dict"]})
+            continue
+        lack = []
+        if not str(c.get("判据") or "").strip():
+            lack.append("判据")
+        if c.get("绿") not in (True, False, None):
+            lack.append("绿不是三态")
+        if lack:
+            bad.append({"i": i, "名": c.get("判据"), "缺": lack})
+    return bad
 
 
 def _待(名, why, 判据id=None):
