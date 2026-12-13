@@ -12,11 +12,15 @@ BASE = _os_spine.environ.get("SPINE_HOME") or _os_spine.path.join(_os_spine.path
 #      全局单调 epoch：每个改状态的活干完 +1，GET /epoch 可读；手眼.py 点击前后对比 epoch，变了就判「环境已变」
 #   ② STOP 前置检查：/input /run 在入队时和真正 spawn 前各查一次 STOP，命中直接返回 {"stopped": true}，不动鼠标
 #   ③ 启动生成随机 token → SPINE_DIR/token.txt；/input 和 /run 在 SPINE_AUTH=on 时强制
-#      Authorization: Bearer <token>（默认 auto：生成+上报但先不拦，等插件改了、DSH 重启过一次再切 on）
+#      Authorization: Bearer <token>（默认 on，配置缺失也拦；auto 只能被显式点名——SPINE_AUTH=auto
+#      或 spine-auth.txt 写 auto——点名后视为未拦截并打 ESCAPE 标记；代码里没有「读不到配置就 auto」这条路）
 #      兼容旧 legacy-token.txt（X-Spine-Token 头也认）；SPINE_AUTH=off 可整体关掉校验（逃生开关）
 #      所有响应带 X-Spine-Version / X-Spine-Epoch / X-Spine-Pid 头
-import argparse, hashlib, hmac, io, itertools, json, os, queue, secrets, socket, subprocess, sys, threading, time
-import urllib.error, urllib.request
+# 2026-12-12（P0 service-auth-default-weakened-in-tree / service-unauth-response-leaks-secret）：
+#   ① 默认值回到 on（spine-auth.txt 缺失时也拦），文档里「默认 auto」的说法一并改掉；
+#   ② 回执出口统一脱敏：没凭证的请求拿不到凭据值，/panel 的活 token 只发给认证通过的一方。
+import argparse, hashlib, hmac, io, itertools, json, os, queue, re, secrets, socket, subprocess, sys, threading, time
+import urllib.error, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # ==== DPI 感知（2026-11-20 知鱼知乐补）：保证坐标与截图同坐标系 ====
@@ -165,15 +169,17 @@ STOPF_ALT = os.path.join(BASE, "STOP")            # 动作_本地.py 的 STOPF �
 TOKEN_FILE = os.path.join(SPINE_DIR, "token.txt")
 TOKEN_META = os.path.join(SPINE_DIR, "token.json")
 LEGACY_TOKEN_FILE = os.path.join(BASE, "legacy-token.txt")
-# AUTH_MODE：auto（默认）/ on / off
-#   auto —— token 照样生成、/health 照样带版本头，但**不拦**请求。理由：DSH 插件 dsh-spine-console 的
-#           Host 代理只转发 content-type，不带 Authorization；本轮不改插件、不重启 DSH 的话，
-#           一上来就 on 会让 reflex_status/reflex_run 直接 401。
-#           → 插件 index.js 的 call() 已在 2026-11-24 改成带 Bearer（由 lead 手工补，engineer 那版没落盘）；
-#             DSH 重启加载新插件后，把 spine-auth.txt 写成 on（或设 SPINE_AUTH=on）才真正强制校验。
+# AUTH_MODE：on（默认）/ auto / off
+#   默认 on，配置缺失也拦：代码里没有「读不到配置就 auto」这条路（文件空 / 读不到都回落 on）。
 #   on  —— 强制 Authorization: Bearer <token>（token 在 SPINE_DIR/token.txt），不通过 401
-#   off —— 谁都不拦（逃生开关，调试用）
-# 取值顺序：环境变量 SPINE_AUTH > SPINE_DIR/spine-auth.txt > auto。
+#   auto —— token 照样生成、版本头照带，但**不拦**请求。auto 只能被**显式点名**：
+#           SPINE_AUTH=auto，或 spine-auth.txt 写 auto。点名后视为未拦截，横幅 / `/healthz` /
+#           `/version` 一律打 ESCAPE 标记（escape ≡ 模式 ∈ {off,auto}）——「现在没拦」必须看得见。
+#           历史：DSH 插件 dsh-spine-console 的 Host 代理早期只转发 content-type、不带 Authorization，
+#           一上来就 on 会让 reflex_status/reflex_run 直接 401；插件 index.js 的 call() 2026-11-24
+#           起已带 Bearer。
+#   off  —— 谁都不拦（逃生开关，调试用），同样打 ESCAPE 标记
+# 取值顺序：环境变量 SPINE_AUTH > SPINE_DIR/spine-auth.txt > on。
 # 为什么多一个文件：反射服务-重启.ps1 用 WMI Win32_Process.Create 起进程，不继承调用方环境变量，
 # 所以「改脚本里的 $env:」不会生效；落文件才可靠（看门.ps1 / 她手动重启 / 自愈都能读到）。
 def _auth_setting():
@@ -182,12 +188,55 @@ def _auth_setting():
         return v
     try:
         with open(os.path.join(SPINE_DIR, "spine-auth.txt"), "r", encoding="utf-8") as f:
-            return (f.read().strip().lower() or "auto")
+            return (f.read().strip().lower() or "on")
     except Exception:
-        return "auto"
+        return "on"
 
 
-_AUTH_CACHE = {"t": 0.0, "v": "auto", "p": ""}
+_AUTH_CACHE = {"t": 0.0, "v": "on", "p": ""}
+
+
+def _auth_read():
+    """一次读齐 (模式, 来源)：env → SPINE_DIR/spine-auth.txt → on / default。
+
+    为什么要合成一次读（review-1 m1）：原来 `auth` 走 auth_mode() 的 2 秒缓存、`auth_source`
+    每次都另开一次文件，同一份 /healthz 回执里两个字段可能一真一旧（`auth=auto source=file` 与
+    `auth=on source=file` 并存），而且每请求一次 open()。这里模式与来源出自同一次 open，值照旧
+    写回 `_AUTH_CACHE`（`auth_mode()` 的结构钉钉住、body 不动，它命中缓存读到的就是这份值），
+    来源记在 `_auth_read._t/_auth_read._src` 上——与缓存同一批写入，时间戳对不上就重读 2 字节，
+    不让两个字段互相打架。
+    """
+    env = (os.environ.get("SPINE_AUTH") or "").strip().lower()
+    if env:
+        return env, "env"
+    p = os.path.join(SPINE_DIR, "spine-auth.txt")
+    now = time.time()
+    if (now - _AUTH_CACHE["t"] < 2.0 and _AUTH_CACHE["p"] == p
+            and getattr(_auth_read, "_t", 0.0) == _AUTH_CACHE["t"]):
+        return _AUTH_CACHE["v"], _auth_read._src
+    raw, src = "", "default"
+    try:
+        with open(p, "r", encoding="utf-8") as f:
+            raw = f.read().strip().lower()
+        if raw:
+            src = "file"
+    except Exception:
+        raw, src = "", "default"
+    v = raw or "on"                 # 文件空 / 读不到 → on（配置缺失也拦）
+    _AUTH_CACHE.update({"t": now, "v": v, "p": p})
+    _auth_read._t, _auth_read._src = now, src
+    return v, src
+
+
+def _auth_state():
+    """(模式, 来源, 是否逃生) 三元组：/healthz、/version、启动横幅同一口径。
+
+    escape ≡ 模式 ∈ {off, auto}（2026-12-13 指挥者裁定 C1）：这两个值**都不拦**请求，所以都必须
+    打 ESCAPE 标记。`auto` 只能被显式点名（SPINE_AUTH=auto 或 spine-auth.txt 写 auto），点名后
+    就不在拦截——运维面必须看得出「现在没拦、是因为点名了 auto」。
+    """
+    m, src = _auth_read()
+    return m, src, (m in ("off", "auto"))
 
 
 def auth_mode():
@@ -300,111 +349,154 @@ def _token_ok_str(got):
     return False
 
 
+def _token_matches(headers):
+    """只看「这次请求有没有带对 token」，**不看 auth_mode**。
+
+    为什么单开一个：_token_ok 在 auto/off 下恒 True（放行用），拿它当「是否认证过」的判据，
+    auto 模式下无凭证的请求也会被当成已认证 —— 那正是 P0 里「auto 下拿到真密钥」的成因。
+    回执脱敏和 /panel 发页面都用这个，模式再怎么降级，凭据也不会发给没凭证的人。
+    """
+    got = (headers.get("Authorization") or "").strip()
+    if got[:7].lower() == "bearer ":
+        got = got[7:].strip()
+    if not got:
+        got = (headers.get("X-Spine-Token") or "").strip()
+    return _token_ok_str_raw(got)
+
+
+def _token_ok_str_raw(got):
+    """纯比对（不看 auth_mode）：_token_ok_str 和 _token_matches 共用这一份。"""
+    got = str(got or "").strip()
+    if not got:
+        return False
+    for want in (TOKEN, _legacy_token()):
+        if want and hmac.compare_digest(got, want):
+            return True
+    return False
+
+
+# ── 回执脱敏（2026-12-12，P0 service-unauth-response-leaks-secret）────────────────────────────
+# 为什么要有这一层：鉴权只管「进门」，管不住「出门」。原来 /panel 把活 token 直接写进 HTML，
+# 任何本机进程一条 GET 就拿到写接口凭据；别处只要哪天顺手把 token 放进回执，同一个洞就再开一次。
+# 所以出口统一过一次：凭据类字段换占位符、真值在字符串里被抹掉、没认证的请求连 ok 都翻 0。
+#
+# 白名单口径（不是黑名单）：_SECRET_KEY_OK 里的键是**元信息**（路径/模式/布尔），照常出现；
+# 只有其余命中 _SECRET_KEY_RE 的键才脱。加字段时先问一句「这是凭据还是元信息」，凭据别进白名单。
+_SECRET_KEY_OK = frozenset({
+    "token_file", "token_meta", "token_path", "legacy_token_file", "token_hint",
+    "auth", "auth_mode", "token_seen", "has_token", "has_legacy_token", "token_ok",
+})
+_SECRET_KEY_RE = re.compile(
+    r"(token|secret|passwd|password|passphrase|pwd|api[_-]?key|apikey|credential|"
+    r"authorization|cookie|session[_-]?key|private[_-]?key)", re.I)
+_SECRET_MASK = "<redacted>"
+
+
+def _scrub_secrets(obj, secret_values=(), mask_keys=True):
+    """把回执里像凭据的东西换掉。返回 (新对象, 命中次数)；不改原对象（调用方可能还要用）。
+
+    - mask_keys=True：键名命中 _SECRET_KEY_RE 且不在 _SECRET_KEY_OK 里 → 值换成 "<redacted>"。
+    - 任何字符串里出现 secret_values 的真值 → 一律替换（这条不看键名、不看 auth 状态：
+      回执本来就不需要 token，能抹就抹）。
+    """
+    secrets_ = tuple(s for s in (secret_values or ()) if isinstance(s, str) and s)
+    hits = [0]
+
+    def walk(node):
+        if isinstance(node, dict):
+            out = {}
+            for k, v in node.items():
+                ks = str(k)
+                if (mask_keys and ks not in _SECRET_KEY_OK
+                        and _SECRET_KEY_RE.search(ks) and v not in (None, "", [], {})):
+                    out[k] = _SECRET_MASK
+                    hits[0] += 1
+                    continue
+                out[k] = walk(v)
+            return out
+        if isinstance(node, list):
+            return [walk(x) for x in node]
+        if isinstance(node, tuple):
+            return tuple(walk(x) for x in node)
+        if isinstance(node, str):
+            s = node
+            for sec in secrets_:
+                if sec in s:
+                    s = s.replace(sec, _SECRET_MASK)
+                    hits[0] += 1
+            return s
+        return node
+
+    return walk(obj), hits[0]
+
+
 
 # ==== t30：窗口归属表（谁的窗口谁在用）====
 # 为什么单独一张表：单 worker 队列只保证「不并发」，不能保证 «B 不去点 A 正在看的窗口»。
 # 文件：工具\界面反射\脊髓归属.json
 #   {"windows": {"<hwnd>": {"owner": "<会话名>", "task": "<任务号>", "at": <epoch秒>, "ttl": 180, "pid": <int>}}}
 # 容错：半写坏/空文件一律当空表（宁放行不崩）；写入走 tmp + os.replace 原子替换。
-OWNF = os.path.join(BASE, "脊髓归属.json")
-OWN_TTL = 120          # t30：默认 120s（她 2026-11-24 定：越方便越好，动作自动续期）
-# t31（剪辑师实测 P4）：死条目阈值按条目自己的 ttl 算——max(ttl*2, 300)s。
-# 原来固定 3600s 太宽：文件里留着一堆早就不算数的条目，/tasks 的 total 和 live 对不上。
+# 2026-12-13 修 core-owner-table-two-impls：唯一实现搬到 归属.py（叶子模块：跨进程锁 + 唯一临时名 + 原子替换）。
+# 本段只留薄包装，函数名/签名/返回形状不变，调用点与 HTTP 回执不用动。
+#   {"windows": {"<hwnd>": {"owner": "<会话名>", "task": "<任务号>", "at": <epoch秒>, "ttl": 120, "pid": <int>}}}
+# 改前这里自带一份读-改-写、共享临时名 OWNF+".tmp"、异常只 log —— 与 脊髓统 那份互相覆盖。
+import 归属 as _OWN  # noqa: E402
+# 2026-12-13（core-lock-blocked-receipt-clones）：锁被占回执的唯一构造器（叶子模块，只 import 标准库）。
+import 锁回执 as _锁  # noqa: E402
+# 2026-12-13（act-four-lock-and-pid-impls）：判活的唯一实现（叶子模块，只 import 标准库）。
+import 锁 as _文件锁  # noqa: E402
+
+OWNF = _OWN.OWNER_FILE
+OWN_TTL = _OWN.TTL_DEFAULT_S   # 120s，唯一定义在 归属.TTL_DEFAULT_S
+
+
 def _own_dead_keep(e):
-    try:
-        return max(float((e or {}).get("ttl") or OWN_TTL) * 2.0, 300.0)
-    except Exception:
-        return 300.0
-_OWN_LOCK = threading.RLock()
+    return _OWN.dead_keep(e)
 
 
 def _own_load():
-    try:
-        with open(OWNF, encoding="utf-8") as f:
-            d = json.load(f)
-        w = d.get("windows") if isinstance(d, dict) else None
-        if not isinstance(w, dict):
-            return {"windows": {}}
-        now = time.time()
-        keep, dead = {}, 0
-        for k, v in w.items():
-            if not isinstance(v, dict):
-                continue
-            try:
-                if now - float(v.get("at") or 0) > _own_dead_keep(v):
-                    dead += 1
-                    continue
-            except Exception:
-                dead += 1
-                continue
-            keep[str(k)] = v
-        if dead:
-            try:
-                _own_save({"windows": keep})
-                log("归属表清理死条目 %d 条（按条目 ttl：max(ttl*2,300)s）" % dead)
-            except Exception:
-                pass
-        return {"windows": keep}
-    except Exception:
-        return {"windows": {}}
+    """兼容旧调用：永远给 {"windows": {...}}（读不出给空表）。要三态用 _own_load_ex。"""
+    return _OWN.load(OWNF)
+
+
+def _own_load_ex():
+    """-> (obj|None, state)，state ∈ ok/missing/bad。坏表不再被当成空表。"""
+    return _OWN.load_ex(OWNF)
 
 
 def _own_save(t):
-    try:
-        tmp = OWNF + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(t, f, ensure_ascii=False, indent=1)
-        os.replace(tmp, OWNF)
-    except Exception as e:
-        log("归属表写盘失败：" + str(e))
+    """-> (ok, why)。改前是静默吞异常，写不进也当成功。"""
+    ok, why = _OWN.save(t, OWNF)
+    if not ok:
+        log("归属表写盘失败：" + why)
+    return ok, why
 
 
 def _own_live(e, now=None):
     """归属是否还活着：now - at <= ttl；过期=空闲，谁都能抢"""
-    if not isinstance(e, dict) or not e.get("owner"):
-        return False
-    now = time.time() if now is None else now
-    try:
-        return (now - float(e.get("at") or 0)) <= float(e.get("ttl") or OWN_TTL)
-    except Exception:
-        return False
+    return _OWN.live(e, now)
 
 
 def _own_claim(owner, hwnd, task="", ttl=OWN_TTL):
-    """成功 -> (True, entry)；被别人占着 -> (False, {code:owner_busy, owner, remaining_s})"""
-    hwnd = int(hwnd)
-    now = time.time()
-    with _OWN_LOCK:
-        t = _own_load()
-        e = t["windows"].get(str(hwnd))
-        was_live = _own_live(e, now)
-        if was_live and str(e.get("owner")) != owner:
-            remain = max(0, int(float(e.get("ttl") or OWN_TTL) - (now - float(e.get("at") or 0))))
-            return False, {"ok": False, "code": "owner_busy", "hwnd": hwnd, "owner": e.get("owner"),
-                           "task": e.get("task", ""), "remaining_s": remain,
-                           "why": "窗口被 %s 占用（剩 %ds）；要排队请用 POST /task"
-                                  % (e.get("owner"), remain)}
-        t["windows"][str(hwnd)] = {"owner": owner, "task": task, "at": now,
-                                   "ttl": int(ttl), "pid": os.getpid()}
-        _own_save(t)
-        return True, {"ok": True, "hwnd": hwnd, "owner": owner, "task": task, "ttl": int(ttl),
-                      "refreshed": bool(was_live and str(e.get("owner")) == owner), "at": now}
+    """成功 -> (True, entry)；被别人占着 -> (False, {code:owner_busy, owner, remaining_s})；
+    表不可用 -> (False, {code:owner_degraded / owner_store_bad / owner_store_error, why})"""
+    return _OWN.claim(owner, hwnd, task=task, ttl=ttl, file=OWNF)
 
 
 def _own_release(hwnd=None, owner=None):
-    with _OWN_LOCK:
-        t = _own_load()
-        n = 0
-        for k, e in list(t["windows"].items()):
-            if hwnd is not None and str(int(hwnd)) != k:
-                continue
-            if owner and str(e.get("owner")) != owner:
-                continue
-            t["windows"].pop(k, None)
-            n += 1
-        if n:
-            _own_save(t)
-        return n
+    """-> 删除条数（失败 -1）。带原因用 _own_release_ex。"""
+    return _OWN.release(hwnd=hwnd, owner=owner, file=OWNF)
+
+
+def _own_release_ex(hwnd=None, owner=None):
+    """-> (n, ok, why)"""
+    return _OWN.release(hwnd=hwnd, owner=owner, file=OWNF, detail=True)
+
+
+def _own_peek(hwnd, owner=None, now=None):
+    """-> (entry|None, state)：entry 非空 = 被别人占着且还活着。"""
+    return _OWN.peek(hwnd, owner=owner, now=now, file=OWNF)
+
 
 
 def _own_stats(windows=None):
@@ -472,33 +564,53 @@ def _win_title(hwnd):
         return ""
 
 
-def _find_hwnd(title):
-    """按标题片段找第一个可见窗口（包含匹配），找不到返回 0"""
+def _enum_windows():
+    """所有可见、有标题的顶层窗口 -> [(hwnd, title)]。**不过滤**。
+
+    2026-12-13（core-window-identity-three-ways）：这里只负责列表，不负责判定。
+    以前 _find_hwnd 在回调里直接 `want in b.value.lower()`（裸 substring），
+    于是 `abcabc` 会命中 `abcabcabc - Notepad` 这扇**别的**窗，而租约那边判它不是同一扇——
+    归属与租约互相不认。判定统一交给 租约.resolve_window（归一化 + 词边界 + 歧义不猜）。
+
+    2026-12-13（core-window-enum-clones）：枚举本身也收口到 `窗口表.列举(过滤="有标题")`，
+    失败仍吞成 []（本模块是服务，枚举坏一轮不该让 /claim 抛 500）。
+    """
+    import 窗口表
+    return [(int(w["hwnd"]), w["title"])
+            for w in 窗口表.安全列举(过滤="有标题", 排序="z")]
+
+
+_LAST_FIND = ("none", 0)          # 最近一次认窗的 (how, hwnd)——排障用，不改任何既有字段
+
+
+def _find_hwnd_ex(title, windows=None):
+    """标题 -> (hwnd, how)。how ∈ exact/norm/bounded/ambiguous/none/hwnd/error。
+
+    单一实现：租约.resolve_window。窗口表 route 成参数是为了可测（测试塞假窗口表进来，
+    走的就是 /claim 同一条代码），正常调用传 None 就现枚举一次整张表。
+    """
+    global _LAST_FIND
+    if _LEASE is None:
+        _LAST_FIND = ("no_lease", 0)
+        return 0, "no_lease"
+    if windows is None:
+        windows = _enum_windows()
     try:
-        import ctypes
-        u = ctypes.windll.user32
-        want = str(title or "").lower().strip()
-        if not want:
-            return 0
-        hit = {"h": 0}
-        EP = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
-        def cb(h, l):
-            try:
-                if u.IsWindowVisible(h):
-                    n = u.GetWindowTextLengthW(h)
-                    if n:
-                        b = ctypes.create_unicode_buffer(n + 1)
-                        u.GetWindowTextW(h, b, n + 1)
-                        if want in b.value.lower():
-                            hit["h"] = int(h)
-                            return False
-            except Exception:
-                pass
-            return True
-        u.EnumWindows(EP(cb), 0)
-        return hit["h"]
-    except Exception:
-        return 0
+        hwnd, how = _LEASE.resolve_window(title, windows)
+    except Exception as e:
+        _LAST_FIND = ("error", 0)
+        log("WINDOW-RESOLVE 失败：%r（window=%r）" % (e, title))
+        return 0, "error"
+    _LAST_FIND = (how, int(hwnd or 0))
+    return int(hwnd or 0), how
+
+
+def _find_hwnd(title, windows=None):
+    """按标题找**唯一**窗口；找不到或多扇都对得上（ambiguous）返回 0。
+
+    2026-12-13：删掉裸 substring，判定走 租约.resolve_window —— 与租约 / 脊髓统同一份。
+    """
+    return _find_hwnd_ex(title, windows)[0]
 
 
 # ==== t30：任务队列（提交即返回，单 worker 串行跑）====
@@ -749,7 +861,12 @@ def _task_run(tid):
     # t30：不传 window 就认「执行这一刻的前台窗口」当目标（调用方不用先查 hwnd、先 claim）；
     # 只读动词（status/probe）不占窗口，免得白占一阵挡住别人。
     _is_move = str(rec.get("verb") or "").split("/")[0] in MOVING
-    hwnd = _find_hwnd(rec.get("window")) if rec.get("window") else (_fg_hwnd() if _is_move else 0)
+    # 2026-12-13（core-window-identity-three-ways）：认窗走 租约.resolve_window 的唯一实现，
+    # 多扇窗都对得上时 how=ambiguous —— 不猜，直接失败给调用方看。
+    if rec.get("window"):
+        hwnd, _win_how = _find_hwnd_ex(rec.get("window"))
+    else:
+        hwnd, _win_how = ((_fg_hwnd(), "fg") if _is_move else (0, "none"))
     _t0 = float(rec.get("t0") or time.time())
 
     def _v_done(ok, ms=None):
@@ -762,9 +879,12 @@ def _task_run(tid):
                                exec_seconds=(None if ms is None else float(ms) / 1000.0))
     if rec.get("window") and not hwnd:
         # t31（P3）：失败也带 ms/rc/out_tail/err_tail，调用方不用再猜「跑了多久、卡在哪」
-        _task_fail(tid, "找不到窗口：" + str(rec.get("window")), rc=4,
+        # 2026-12-13：ambiguous 与 not_found 分开报——前者是「多扇窗都对得上」，不该让调用方以为窗不在。
+        _why = ("窗口标题有歧义（多扇窗都对得上，未取第一条）：" if _win_how == "ambiguous"
+                else "找不到窗口：") + str(rec.get("window"))
+        _task_fail(tid, _why, rc=4,
                    ms=int((time.time() - _t0) * 1000),
-                   extra={"window": rec.get("window"), "stage": "resolve_window"})
+                   extra={"window": rec.get("window"), "stage": "resolve_window", "how": _win_how})
         _v_done(False)
         return
     if hwnd:
@@ -852,21 +972,222 @@ def log(m):
         except Exception:
             pass
 
-def record(kind, name, ok, ms, extra=None):
-    """实验数据：每跑一次记一行 JSONL（论文用）。字段固定，别乱加。"""
+# ==== 事件流：服务侧动作也要进 运行\事件流.jsonl ====
+# 2026-12-13（P1 债 service-events-no-emit-on-service-paths）：本服务自己动键鼠/读屏的端点
+# （/input /run /icons /locate /locate2 /perceive /vision /claim /release）原来只往
+# 训练\ui-detect\实验数据.jsonl 记一行自拼 JSON —— 运行\事件流.jsonl 里一行都没有，HUD
+# （hud真流.py tail 那个文件）看不见「谁动了机器」。现在统一走 事件流.emit()，字段与
+# 脊髓统.py 那条路一致（ts/phase/verb/target/at/gate/state/ms/why/pid/trace/target_hwnd/
+# target_rect），pid 恒为本服务进程 pid —— start 与 end 才配得上。
+# 三条纪律：
+#   ① 只有 _ev_put() 一个 emit 出口，本文件不许再手拼事件行；
+#   ② ok ↔ state 的换算只有 _ev_state_of() 一处（训练账本与事件流共用它）；
+#   ③ 事件流是旁路：加载失败/写不进只丢一行并落日志，绝不影响动作本身。
+_EVS = {"mod": None, "down": False, "n": 0}
+# 2026-12-13（自证实测）：本服务是**多线程**写事件流（/input 的 start 由各自的 HTTP 线程写），
+# 而 事件流.py 的续号/落盘在单进程多线程下会把同一行写两次（10 并发实测出现 seq 重复，见
+# .tmp\svcev\事件流.jsonl 20:05:55 那一批）。事件流.py 的 seq 逻辑今天刚修过、不改它，
+# 所以在**服务侧**把 emit 串成一条线：进程内同一时刻只允许一个 emit 进 事件流。
+# RLock 而非 Lock：_ev_trace_id() 也用这把锁，将来有人在持锁路径里再拿一次不至于自锁。
+_EVS_LOCK = threading.RLock()
+
+
+def _ev_mod():
+    """懒加载 事件流.py。落盘路径由 事件流.py 自己决定（SPINE_EV_PATH 可隔离，副本/自证用）。"""
+    if _EVS["mod"] is not None:
+        return _EVS["mod"]
+    if _EVS["down"]:
+        return None
+    try:
+        if HERE not in sys.path:
+            sys.path.insert(0, HERE)
+        import 事件流 as _m
+        _EVS["mod"] = _m
+        return _m
+    except Exception as e:
+        _EVS["down"] = True
+        try:
+            log("EVENT 加载失败（服务照常跑，只是没有事件行）：%s: %s"
+                % (type(e).__name__, str(e)[:160]))
+        except Exception:
+            pass
+        return None
+
+
+def _ev_trace_id():
+    """与 脊髓统._trace_id() 同格式（t<YYYYmmdd-HHMMSS>-<毫秒3位>），尾部加进程内序号。
+
+    为什么要序号：/input 这类端点的 start 是**各自的 HTTP 线程**写的，10 个并发请求完全可能
+    落在同一毫秒 —— trace 撞了就等于两条动作被并成一条，HUD 与 测试_事件流 都配不上对。
+    """
+    with _EVS_LOCK:
+        _EVS["n"] = int(_EVS["n"]) + 1
+        _n = int(_EVS["n"])
+    return ("t" + time.strftime("%Y%m%d-%H%M%S") + "-"
+            + str(int((time.time() % 1) * 1000)).zfill(3) + "-s%d" % _n)
+
+
+def _ev_put(phase, verb, trace=None, target=None, at=None, gate=None, state=None, ms=None,
+            why="", target_hwnd=None, target_rect=None):
+    """唯一的 emit 出口。pid 恒为本服务进程；trace 由 _ev_open/_svc_span 给，start/end 共用。"""
+    m = _ev_mod()
+    if m is None:
+        return None
+    try:
+        # 串行化交给 _EVS_LOCK：事件流.py 的写锁在单进程多线程下不够用（实测 seq 撞号/重复行），
+        # 这里保证同进程内 start/end 一行一行进文件，seq 单调。
+        with _EVS_LOCK:
+            return m.emit(phase, verb, target=target, at=at, gate=gate, state=state, ms=ms,
+                          why=why or "", pid=os.getpid(), trace=trace,
+                          target_hwnd=target_hwnd, target_rect=target_rect)
+    except Exception as e:
+        try:
+            log("EVENT 写不进（%s %s）：%r" % (phase, verb, e))
+        except Exception:
+            pass
+        return None
+
+
+def _ev_state_of(ok=None, r=None):
+    """三态换算的唯一出处（与 脊髓统._ev_state_of 同口径）：
+
+    · 回执 state=refused、或 stopped/refused 标记 → "unknown"（没做，既不算成也不算败）
+    · 回执 state=no_effect → False
+    · 回执里明确 ok → 按它；只知道 ok 布尔 → 按它；两样都没有 → "unknown"
+    """
+    if isinstance(r, dict):
+        st = str(r.get("state") or "")
+        if st == "no_effect":
+            return False
+        if st == "refused" or r.get("stopped") or r.get("refused"):
+            return "unknown"
+        if "ok" in r:
+            return True if r.get("ok") else False
+    if ok is True:
+        return True
+    if ok is False:
+        return False
+    return "unknown"
+
+
+def _ev_ok_of(ok=None, r=None):
+    """动作层成没成的唯一出处 —— 与 _ev_state_of 分开算，两件事各说一句。
+
+    · 账本 ok（训练/ui-detect/实验数据.jsonl）：被拒（refused/stopped）、崩（error/err）、
+      超时/忙（timeout/busy）→ False；其余一律 True —— 含 no_effect（点了，界面只是说没变化）、
+      含「没查到底」（state=unknown）。训练管道按它算成功率，口径不能跟着界面变化走。
+    · 事件流 state（运行/事件流.jsonl）：三态，见 _ev_state_of()，本函数不碰。
+    · 调用方显式给 ok 时以显式为准（「排队超时」「异常」这类没有回执的出口自己说清了）。
+    """
+    if ok is not None:
+        return bool(ok)
+    if isinstance(r, dict):
+        st = str(r.get("state") or "")
+        if st == "refused" or r.get("stopped") or r.get("refused"):
+            return False
+        for k in ("timeout", "timed_out", "timeout_ms", "超时"):
+            if r.get(k):
+                return False
+        if r.get("busy"):
+            return False
+        if r.get("error") or r.get("err") or r.get("exception"):
+            return False
+        if st == "no_effect":
+            return True          # 点了、界面明确说没变化 = 动作成功（只是没效果）
+        if "ok" in r:
+            return bool(r.get("ok"))
+    return True                  # 「没查到底」不算失败
+
+
+def _ev_open(verb, target=None, at=None, target_hwnd=None, target_rect=None, extra=None):
+    """动作开始：写 start 行，返回句柄（带 trace/t0）。end 行由 record() 收口。"""
+    h = {"verb": str(verb), "trace": _ev_trace_id(), "t0": time.time(), "target": target,
+         "at": at, "target_hwnd": target_hwnd, "target_rect": target_rect,
+         "extra": extra or {}, "gate": None, "closed": False, "state": None, "ms": None}
+    if h["target"] is None and target_hwnd:
+        h["target"] = target_hwnd
+    _ev_put("start", h["verb"], trace=h["trace"], target=h["target"], at=h["at"],
+            target_hwnd=h["target_hwnd"], target_rect=h["target_rect"])
+    return h
+
+
+def _svc_span(verb, body=None, window=None, at=None):
+    """服务端点的开口：目标窗/落点只**从参数**推（与 脊髓统 的 start 口径一致，不猜、不倒填）。
+
+    · body.hwnd / body.window → 经 租约.resolve_window（_find_hwnd_ex）认窗；歧义当没有。
+      认出来的 hwnd 交给 事件流 的 target 补齐算 rect（HUD 才有框可画）。
+    · body.x/body.y → 落点，交给 事件流 按 WindowFromPoint 算 hwnd（真耦合，不是我猜的窗）。
+    """
+    b = body if isinstance(body, dict) else {}
+    hw = 0
+    try:
+        hw = int(b.get("hwnd") or 0)
+    except Exception:
+        hw = 0
+    _win = window if window is not None else b.get("window")
+    if not hw and _win:
+        try:
+            _h2, _how2 = _find_hwnd_ex(str(_win))
+            if _how2 != "ambiguous":
+                hw = int(_h2 or 0)
+        except Exception:
+            hw = 0
+    if at is None and b.get("x") is not None and b.get("y") is not None:
+        try:
+            at = {"physical": [int(b.get("x")), int(b.get("y"))]}
+        except Exception:
+            at = None
+    return _ev_open(verb, at=at, target_hwnd=(hw or None))
+
+
+def record(kind, name, ok=None, ms=None, extra=None, ev=None, why="", r=None, gate=None,
+           state=None):
+    """实验数据 + 事件流的**唯一薄封装**（2026-12-13 service-events-no-emit-on-service-paths）。
+
+    · 事件流（运行\事件流.jsonl）：ev 是 _ev_open/_svc_span 给的句柄时，用同一个 trace 写 end
+      行 —— 和动作开头那条 start 配对；没句柄就自己补一对 start+end，绝不只写半条
+      （半条配不上对，HUD 与 测试_事件流 都当脏数据）。
+    · 训练账本（训练/ui-detect/实验数据.jsonl）：kind 非空才写，形状一个不动
+      （ts/kind/name/ok/ms/extra）—— 训练管道在读它，别改字段。
+    · 两件事各一个换算处：state（界面变没变）在 _ev_state_of()，ok（动作成没成）在 _ev_ok_of()，
+      本函数只搬运，不再 `ok = (st is True)` 那样把两者压成一个。
+    · 句柄已收口（closed）时再调是空操作：端点里的兜底 record 不会写出第二对行。
+    """
+    st = _ev_state_of(ok, r)
+    if state is not None:
+        st = state
+    _ok = _ev_ok_of(ok, r)       # 账本 ok：动作层；与上面的 st（界面变没变）互不依赖
+    _ms = ms
+    if _ms is None:
+        if isinstance(ev, dict) and ev.get("t0"):
+            _ms = max(0, int((time.time() - float(ev["t0"])) * 1000))
+        else:
+            _ms = 0
+    h = ev if isinstance(ev, dict) else _ev_open(str(name))
+    if not h.get("closed"):
+        h["closed"] = True
+        h["state"], h["ms"] = st, int(_ms)
+        _g = gate or h.get("gate") or {"verdict": "n/a", "ms": None, "target": "none"}
+        _ev_put("end", h["verb"], trace=h["trace"], target=h.get("target"), at=h.get("at"),
+                gate=_g, state=st, ms=int(_ms), why=(why or ""),
+                target_hwnd=h.get("target_hwnd"), target_rect=h.get("target_rect"))
+    if not kind:
+        return st
     rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S+08:00"), "kind": kind, "name": name,
-           "ok": bool(ok), "ms": int(ms), "extra": extra or {}}
+           "ok": _ok, "ms": int(_ms), "extra": extra or {}}
     try:
         os.makedirs(os.path.dirname(DATA), exist_ok=True)
         with open(DATA, "a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
     except Exception:
         pass
+    return st
 
 def table():
     with open(TABLE, encoding="utf-8") as f: return json.load(f)
 
-def run(iface, action, params, dry):
+def run(iface, action, params, dry, ev=None):
+    """跑一个界面脚本。ev：服务端点开的动作句柄（没给就自己开一对，见 record()）。"""
     t = table()["interfaces"].get(iface)
     if not t: return {"ok": False, "error": "没有这个界面：" + iface}
     script = os.path.join(HERE, t.get("script", ""))
@@ -879,7 +1200,9 @@ def run(iface, action, params, dry):
     log("RUN " + iface + "/" + action + (" [dry]" if dry else "") + " " + json.dumps(params, ensure_ascii=False))
     t0 = time.time()
     p = subprocess.run(cmd, capture_output=True, creationflags=0x08000000, text=True, encoding="utf-8", errors="replace", timeout=180)
-    record("run", iface + "/" + action, p.returncode == 0, (time.time() - t0) * 1000, {"dry": dry})
+    record("run", iface + "/" + action, p.returncode == 0, (time.time() - t0) * 1000,
+           {"dry": dry}, ev=ev,
+           why=("dry" if dry else "") + (("rc=%d" % p.returncode) if p.returncode else ""))
     out = ((p.stdout or "") + (p.stderr or "")).strip()
     ok = (p.returncode == 0)
     log(("OK  " if ok else "FAIL ") + iface + "/" + action + " rc=" + str(p.returncode))
@@ -897,7 +1220,10 @@ _QEXTRA = {"other": 0}
 # 排空原来一律数不到——/shutdown 0.05s 就退，正在动的界面动作被 os._exit 砍断且一行记录都没有。
 # 这里按 seq 在册：入队即登记（state=queued），worker 取出时置 running + started_at，finally 里删。
 # 排空靠它数「在飞的界面动作」，到点没跑完的照样子写一行 kind=request（见 _request_drain_record）。
-_QLIVE = {}   # seq -> {seq, tag, tid, state, t_in, started_at}（读写都要持 _QLOCK）
+_QLIVE = {}   # seq -> {seq, tag, tid, state, t_in, started_at, age}（读写都要持 _QLOCK）
+# 2026-12-12 fix-batch3b S1：age（秒）= 现在 - t_in，读取时由 _qlive_rows() 刷新并写回册子。
+#   为什么要它：worker 一旦死/卡，这条假 running 会一直挂在册子里，而原来册子只记 t_in、没有任何
+#   输出把「挂了多久」算出来——看板只看到「有一条在跑」，看不出它已经挂了两分钟还是两小时。
 # m7（review-3）：判「被砍断」原来只看「记录这一刻还在不在册」——worker 在记录前后的几毫秒里跑完，
 # 就会被记成 cut_by_exit，而实际上它是排空等到了的。这里让 worker 出册时盖一个**结束时刻**戳，
 # 排空按「结束时刻 ≤ 退出时刻」判 finished，其余才按在册状态判 cut/没轮到。
@@ -1028,7 +1354,7 @@ def serial(fn, tag, mut=False, tid=None, maxtime=None):
     depth = _Q.qsize()
     with _QLOCK:
         _QLIVE[job["seq"]] = {"seq": job["seq"], "tag": tag, "tid": tid, "state": "queued",
-                              "t_in": job["t_in"], "started_at": None}
+                              "t_in": job["t_in"], "started_at": None, "age": 0.0}
         if not tid:
             _QEXTRA["other"] = int(_QEXTRA["other"]) + 1
     _spawn_worker()          # 线程已经死了就补一个（只补死的，不并存）
@@ -1037,12 +1363,18 @@ def serial(fn, tag, mut=False, tid=None, maxtime=None):
         log("SER 入队 seq=%d %s 前面 %d 个（串行等待）" % (job["seq"], tag, depth))
     wait_s = SER_WAIT_S if maxtime is None else float(maxtime)
     if not job["ev"].wait(wait_s):
+        # 2026-12-12 fix-batch3b S1：超时＝放弃（abandon），并且**必须留一条能查的账**——
+        # 原来只写「SER 超时」，读日志的人看不出是哪个 job、挂了多久、什么时候进的队。
+        # 三个读数固定带上：job 名、已等秒数、入册时刻（队列剩多少 / worker 活没活是附注）。
         job["abandon"] = True
         job["ev"].set()
+        _aged = max(0.0, time.time() - float(job["t_in"]))
+        _in_at = time.strftime("%H:%M:%S", time.localtime(job["t_in"]))
         with _QLOCK:
             _QLIVE.pop(job["seq"], None)
-        log("SER 超时 seq=%d %s %.0fs 没回执（队列剩 %d，worker alive=%s；调用方放弃 -> no_response）"
-            % (job["seq"], tag, wait_s, _Q.qsize(),
+        log("LATE-TIMEOUT seq=%d %s 等了 %.1fs（入册 %s，age=%.1fs；队列剩 %d，worker alive=%s）"
+            "—— 已出册并标 abandon，调用方拿到 no_response，不再继续等"
+            % (job["seq"], tag, wait_s, _in_at, _aged, _Q.qsize(),
                bool(_WORKER.get("t") is not None and _WORKER["t"].is_alive())))
         raise SerialTimeout(tag, wait_s)
     box = job["box"]
@@ -2022,17 +2354,26 @@ def _vision_metrics_state():
         _la = "alert"          # 旧 worker 没有这个字段 / 未来新增值：归到 alert，不发明新标签
     # 判据值优先；取不到 /metrics 时退回 /health 的 rss_bytes（= worker 自己算的 max(ws,private)），
     # 只有旧版 worker（既无 /metrics 又无 rss_bytes）才退回工作集 rss。
+    # 2026-12-12 fix-batch3b S2：三个字节字段统一过 _sample_int —— 原来 int(x or 0) 把
+    # None/非数折成 0（未知被显示成「真的没占用」）；现在未知原样 -1 并带 *_ok=0。
     if "rss_bytes" in m:
-        _rss, _src = int(m["rss_bytes"]), "metrics"
+        _rss_raw, _src = m.get("rss_bytes"), "metrics"
     elif j.get("rss_bytes") is not None:
-        _rss, _src = int(j.get("rss_bytes") or 0), "health.rss_bytes"
+        _rss_raw, _src = j.get("rss_bytes"), "health.rss_bytes"
     else:
-        _rss, _src = int(j.get("rss") or 0), "health.rss"
-    _peak = int(m.get("peak_bytes") or 0) if "peak_bytes" in m else int(j.get("peak") or 0)
-    return {"mode": "worker", "up": 1, "rss_bytes": _rss,
-            "peak_bytes": _peak, "ws_bytes": int(j.get("rss") or 0),
+        _rss_raw, _src = j.get("rss"), "health.rss"
+    _rss, _rss_ok = _sample_int(_rss_raw)
+    _peak, _peak_ok = _sample_int(m.get("peak_bytes") if "peak_bytes" in m else j.get("peak"))
+    _ws, _ws_ok = _sample_int(j.get("rss"))
+    return {"mode": "worker", "up": 1, "rss_bytes": _rss, "rss_ok": _rss_ok,
+            "peak_bytes": _peak, "peak_ok": _peak_ok,
+            "ws_bytes": _ws, "ws_ok": _ws_ok,
             "dev": j.get("dev") or _VW.get("dev"), "src": _src,
             "restarts": int(_VW.get("restarts") or 0),
+            # 2026-12-13 备注（issue observability-unknown-folded-to-zero）：这两条**故意不动**。
+            # 口径文档 交接\脊髓-指标口径.md 第 193/195 行写明 peak/restarts/budget/over_budget
+            # 「探不到也是 0，核心里没有 -1 通路，判未知看 spine_vision_probe_ok」；而且
+            # `int(-1 or 0)` 得 -1（-1 是真值），本条不是把 -1 折成 0 的那种折叠点。
             "budget_bytes": int(m.get("budget_bytes") or j.get("budget_bytes") or 0),
             "over_budget_total": int(m.get("over_budget_total") or j.get("over_budget_total") or 0),
             "last_action": _la,
@@ -2138,13 +2479,58 @@ def _start_vision_prewarm():
     threading.Thread(target=_run, name="spine-vision-prewarm", daemon=True).start()
 
 
-def _input_job(body):
-    """真正调 动作.ps1 的活：spawn 前最后一刻再查一次 STOP（加固②）"""
+def _yield_gate():
+    """让位闸：问她是不是在动键鼠。返回 (ok, why)。
+
+    为什么在 Python 里自己判、不看 动作.ps1 的退出码：Assert-Gate 是 throw（退出码 1），
+    和「动作本身就失败」分不开；rc==3 又只留给 STOP。硬凑退出码会让两个语义互相污染，
+    所以 spawn 之前在这里问一次，拒了就不 spawn、回执自己写 refused（零字节输入）。
+    判据只有一份：还是 闸门.py check()，这里不重写任何阈值。
+    为什么 in-process（import 闸门）而不是 subprocess：省一次起进程（sync 路径上 ~120ms），
+    而且打桩测试可以直接把 闸门.IDLE_FILE / SELFTEST_FILE / PERM / MINE 指到临时目录，
+    不必起真窗口、发真键鼠。异常一律 fail-closed——闸判不了就当她在动。
+    """
+    try:
+        if HERE not in sys.path:
+            sys.path.insert(0, HERE)
+        import 闸门 as _gate_mod
+        rc, why = _gate_mod.check()
+        return (rc == 0), (why or "")
+    except Exception as e:
+        return False, "让位闸不可用（fail-closed）：%s" % e
+
+
+def _input_job(body, ev=None):
+    """真正调 动作.ps1 的活：spawn 前最后一刻再查一次 STOP（加固②）
+
+    ev：端点（/input）开的动作句柄 —— 本函数在自己的每条出口上用 record(..., ev=ev) 收口，
+    这样 start/end 同 trace、state 三态来自同一次判断（2026-12-13 service-events-*）。
+    """
     act_name = str(body.get("action", "probe"))
     if act_name in MOVING and _stop_exists():
         log("INPUT-STOP 拦下 " + json.dumps(body, ensure_ascii=False) + "（STOP=" + STOPF + "）")
-        record("input", act_name, False, 0, {"stopped": True, "why": "STOP 存在（注入前最后一次检查）"})
+        record("input", act_name, False, 0, {"stopped": True, "why": "STOP 存在（注入前最后一次检查）"},
+               ev=ev, why="STOP 存在（注入前最后一次检查）",
+               gate={"verdict": "refused", "ms": 0, "target": "none"})
         return {"ok": False, "stopped": True, "why": "STOP 存在（注入前最后一次检查），没有产生任何动作"}
+    # 2026-12-11（节点 c75e1c31，spec 第 1 条）：让位闸。只拦会动键鼠的动作——probe/ping 不发字节。
+    if act_name in MOVING:
+        _gt0 = time.time()
+        _gok, _gwhy = _yield_gate()
+        _gms = max(0, int((time.time() - _gt0) * 1000))
+        _ghw = "none"
+        if isinstance(ev, dict) and ev.get("target_hwnd"):
+            _ghw = "hwnd:%d" % int(ev["target_hwnd"])
+        if not _gok:
+            log("INPUT-YIELD 让开 " + json.dumps(body, ensure_ascii=False) + "（" + _gwhy + "）")
+            record("input", act_name, False, 0, {"refused": True, "why": _gwhy}, ev=ev,
+                   why=_gwhy, gate={"verdict": "refused", "ms": _gms, "target": _ghw})
+            return {"ok": False, "contract": "spine-receipt/1", "state": "refused",
+                    "gate_target": "yield", "need_user": True, "used_gate": "yield",
+                    "gate_reason": _gwhy, "reason": "yield_gate", "why": _gwhy,
+                    "moved": False, "sent_bytes": 0, "stopped": False}
+        if isinstance(ev, dict):
+            ev["gate"] = {"verdict": "pass", "ms": _gms, "target": _ghw}
     act = [PWSH, "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", os.path.join(HERE, "动作.ps1"), "-Action", act_name]
     for k, flag in (("x", "-X"), ("y", "-Y"), ("count", "-Count"), ("amount", "-Amount")):
         if body.get(k) is not None: act += [flag, str(body[k])]
@@ -2163,6 +2549,16 @@ def _input_job(body):
         return {"ok": False, "error": "动作超时"}
     out = ((p.stdout or "") + (p.stderr or "")).strip()
     stopped = (p.returncode == 3) or ('"stopped":true' in out.replace(" ", "").replace("\n", ""))
+    # 2026-12-11：spawn 前判过一次闸，但闸是时变的（她可能正好在这 200ms 里碰了键鼠）。
+    # 动作.ps1 最前面那行 Assert-Gate 会在这种情况下 throw，退出码 1 ——这里把它的输出翻回
+    # refused，别让「让开」伪装成「动作失败」，否则上层会当成 bug 重试。
+    # 2026-12-11 fix-2（m1）：判据不认原因文本。输入序列.ps1 的 Assert-Gate 已在 throw 前打
+    # 固定标签 YIELD-GATE:，闸门.py 给的真实原因（「她 0.5 秒前还在动键鼠…」）跟在标签后面，
+    # 靠四个旧关键字匹配会漏——那种情况下 rc=1 会被当成普通失败，回执缺 state/sent_bytes。
+    # 三条并行认：固定标签、rc=1 + 闸关键字（兼容未带标签的旧副本）、Log-I 的 SKIP 行。
+    _GATE_WORDS = ("让位闸拒绝", "允许操作已关闭", "闸门.py 调不通", "让位闸不可用")
+    _gate_refused = ("YIELD-GATE:" in out) or (
+        p.returncode == 1 and (any(s in out for s in _GATE_WORDS) or "SKIP  " in out))
     _el = body.get("element")
     if _el:
         try:
@@ -2173,15 +2569,32 @@ def _input_job(body):
         except Exception:
             pass
     record("input", str(body.get("action", "probe")), p.returncode == 0, (time.time() - t0) * 1000,
-           {"stopped": bool(stopped), "why": (out[-120:] if p.returncode else "")})
+           {"stopped": bool(stopped), "why": (out[-120:] if p.returncode else "")}, ev=ev,
+           why=("STOP 存在（ps1 内）" if stopped else ("" if p.returncode == 0 else "rc=%d" % p.returncode)))
     r = {"ok": p.returncode == 0, "rc": p.returncode, "out": out[-2000:]}
     if stopped:
         r["stopped"] = True
+    if _gate_refused:
+        r["contract"] = "spine-receipt/1"
+        r["state"] = "refused"
+        r["gate_target"] = "yield"
+        r["need_user"] = True
+        r["used_gate"] = "yield"
+        r["reason"] = "yield_gate"
+        r["gate_reason"] = out[-400:]
+        r["moved"] = False
+        # 2026-12-11 fix-2（m1）：与 spawn 前那条 refused 回执同口径——拒绝就是零字节。
+        # ps1 在 switch 之前 throw，Human-* 一个都没进；这里把读数写出来，别让上层去猜。
+        r["sent_bytes"] = 0
     return r
 
 
-def _run_job(body):
-    """界面脚本的活（careful 先 dry）：spawn 前也查 STOP，理由同 _input_job"""
+def _run_job(body, ev=None):
+    """界面脚本的活（careful 先 dry）：spawn 前也查 STOP，理由同 _input_job
+
+    ev：端点开的动作句柄。careful 的 dry 预检**自己开一对**（它是一次真实的脚本调用），
+    真跑那次用端点给的 ev 收口 —— 两条动作各自配对，不会出现「一对 start 两个 end」。
+    """
     if _stop_exists():
         log("RUN-STOP 拦下 " + json.dumps(body, ensure_ascii=False)[:200])
         return {"ok": False, "stopped": True, "why": "STOP 存在（派活前检查），没有调任何界面脚本"}
@@ -2193,10 +2606,12 @@ def _run_job(body):
             pre = run(body.get("interface", ""), body.get("action", ""), body.get("params") or {}, True)
             if not pre.get("ok"):
                 return {"ok": False, "why": "careful：dry 检查没过，没真做", "dry": pre}
-            r = run(body.get("interface", ""), body.get("action", ""), body.get("params") or {}, False)
+            r = run(body.get("interface", ""), body.get("action", ""), body.get("params") or {}, False,
+                    ev=ev)
             r["careful_dry_ok"] = True
         else:
-            r = run(body.get("interface", ""), body.get("action", ""), body.get("params") or {}, bool(body.get("dry")))
+            r = run(body.get("interface", ""), body.get("action", ""), body.get("params") or {},
+                    bool(body.get("dry")), ev=ev)
         if r is not None: r["mode"] = os.environ.get("SHRE_MODE", "fast")
     except subprocess.TimeoutExpired:
         r = {"ok": False, "error": "脚本超过 180 秒没结束"}
@@ -2335,6 +2750,50 @@ except Exception:      # 非 Windows / 结构建不起来：退化成「没有 r
     _psapi = None
 
 
+# ==== 2026-12-12 fix-batch3b S2：采样值「未知不折叠」的唯一格式化入口 ====
+# 指标口径（指标.py，batch2）：采不到 = -1（未知），不是 0。但本文件里有几处把采样值
+# 又做了一次数值运算/格式化（/1048576、round、int(x or 0)），-1 被折成 -0.0 / 0 ——
+# 看板与告警看到的是「内存几乎为 0」，而不是「采样失败」。改法：所有这类输出都过这两个
+# 函数，未知原样输出 -1 并同时给出 *_ok=0，不在每个调用点各写一遍 if。
+UNKNOWN = -1          # 采样未知的哨兵值（与 指标.py 的 -1 同口径；0 是「真的没有」）
+
+
+def _sample_mb(v, digits=1, nonzero=False):
+    """字节采样 → MB，**未知不许折叠**。返回 (值, ok)。
+
+    已知 → (round(v/1048576, digits), 1)；未知（None / 非数 / <0）→ (-1, 0)。
+    旧写法 round(float(v or 0) / 1048576.0, 1) 把 -1 折成 -0.0。
+
+    nonzero=True：<=0 也算未知。只给「本进程 RSS」这种物理上不可能为 0 的字段用——
+    2026-12-13 追加：指标.py 盘上这份（_sample_process 里 except: pass、初值 0）字段读失败
+    会留 rss_bytes=0 且 ok 仍 1，服务侧光看 ok 分不出「0 字节」和「没读到」。活着的进程
+    RSS 不可能是 0，所以 0 只能是没采到，按 -1（未知）+ ok=0 报，不再折成 0.0 MB。
+    指标.py 若恢复成 -1 口径，这条判断自然仍然成立（-1 走 <0 分支）。
+    """
+    try:
+        n = None if v is None else float(v)
+    except Exception:
+        n = None
+    if n is None or n < 0 or (nonzero and n <= 0):
+        return UNKNOWN, 0
+    return round(n / 1048576.0, digits), 1
+
+
+def _sample_int(v):
+    """整数采样值原样透传，未知不许折成 0。返回 (值, ok)。
+
+    已知 → (int(v), 1)；未知（None / 非数 / <0）→ (-1, 0)。
+    旧写法 int(x or 0) 把 None 折成 0（-1 因为是真值反而不折，两套语义混在一起）。
+    """
+    try:
+        n = None if v is None else int(v)
+    except Exception:
+        n = None
+    if n is None or n < 0:
+        return UNKNOWN, 0
+    return n, 1
+
+
 def _proc_rss_mb():
     """当前进程 RSS（MB）。一次 Win32 调用（GetProcessMemoryInfo），失败回 None。
 
@@ -2352,7 +2811,10 @@ def _proc_rss_mb():
 
 
 def _healthz_snap():
-    """GET /healthz 的全部取数：只碰 TASKS 与 _Q 的两个计数，无文件 IO、无子进程（<5ms）。
+    """GET /healthz 的全部取数：只碰 TASKS 与 _Q 的两个计数，无子进程（<5ms）。
+    唯一的一处读文件是 auth_state → _auth_read() 的 2 秒缓存（切 on/auto/off 不用重启），
+    命中缓存时不开文件；首次/过期那一次读的是 2 字节的 spine-auth.txt。
+    模式与来源出自同一次读（review-1 m1），所以 auth=… 与 auth_source=… 不会一真一旧。
 
     `sense` 块（2026-12-08 review-2 m2）由 感官.healthz_block() 给：只读标量、非阻塞取锁
     （锁被采样/压实占着时回上一份 + `stale:true`），所以这条口径不含它也不会被它拖慢。
@@ -2385,6 +2847,11 @@ def _healthz_snap():
             oldest = t
     with _QLOCK:
         extra = int(_QEXTRA["other"])
+    # 2026-12-12 fix-batch3b S1：串行队列里在册 job 的 age（秒）从这里看得到。
+    #   live=在册条数（含带 tid 的），oldest_age_s=最老那条挂了多久（没活时为 null）。
+    #   worker 卡死时 live>0 且 oldest_age_s 只增不减——这就是「有假 running 挂着」的读数。
+    _live = _qlive_rows()
+    _ages = [r["age"] for r in _live if isinstance(r.get("age"), float)]
     # 2026-12-08（review-2 m2）：`sense` 块就这一处取（感官.py::healthz_block 只读标量，
     # 拿不到锁回上一份并标 stale，所以 /healthz 仍是毫秒级、不阻塞）。
     if _SENSE is not None:
@@ -2394,11 +2861,25 @@ def _healthz_snap():
             sense = {"state": "error", "error": repr(e)[:200]}
     else:
         sense = {"state": "unavailable", "error": _SENSE_ERR}
+    # 2026-12-12 fix-batch3b S2：rss 取不到时 rss_mb 仍是 null（不折成 0），另给 rss_ok=0——
+    #   看门/告警看 rss_ok 就知道「这一格是没采到」而不是「进程内存真的很小」。
+    _rss_mb = _proc_rss_mb()
+    # 2026-12-13（节点 f0bda03d）：鉴权状态要在免 token 的探针上直接读得到——
+    #   auth=模式、auth_source=env|file|default（default＝没有配置、按 on 兜底）、
+    #   auth_escape=true 表示这次**没在拦**：auth ∈ {off, auto}（指挥者裁定 C1：auto 也是放行态，
+    #   只能被显式点名，点名后同样打 ESCAPE）。三者出自 _auth_read() 的同一次读，不会互相打架；
+    #   代价只有 2 秒缓存读（不是每次请求都开文件），毫秒级口径不变。
+    _am, _asrc, _aesc = _auth_state()
     return {"ok": True, "pid": os.getpid(), "version": VERSION,
+            "auth": _am, "auth_source": _asrc, "auth_escape": _aesc,
+            "auth_banner": ("auth=%s%s" % (_am, " ESCAPE" if _aesc else "")),
             "uptime_s": round(now - T_START, 3),
             "queue": active + extra, "active": active,
             "oldest_task_age_s": (None if oldest is None else round(now - oldest, 3)),
-            "rss_mb": _proc_rss_mb(),
+            "serial": {"live": len(_live),
+                       "oldest_age_s": (max(_ages) if _ages else None)},
+            "rss_mb": _rss_mb,
+            "rss_ok": (0 if _rss_mb is None else 1),
             "draining": bool(DRAINING), "ts": now,
             # fix-5（E）：预算与实测分开（实测在排空结束那一刻才填，未结束为 null）
             "drain_budget_s": _DRAIN_S,
@@ -2429,6 +2910,9 @@ def _version_snap():
     else:
         mods = {"ok": False, "error": "模块指纹 导入失败：" + (_MODFP_ERR or "?"),
                 "count": 0, "match": 0, "mismatch": 0, "items": []}
+    # 2026-12-13（节点 f0bda03d）：/version 与 /healthz 报同一组鉴权字段（含来源）。
+    _am, _asrc, _aesc = _auth_state()
+    _ver_auth = {"mode": _am, "source": _asrc, "escape": _aesc}
     return {
         "ok": True,
         "api_version": "spine-version/1",
@@ -2437,7 +2921,8 @@ def _version_snap():
         "version_file": _ver_probe(),
         "started_at": STARTED_ISO, "uptime_s": up,
         "draining": bool(DRAINING),
-        "auth": AUTH_MODE,
+        "auth": _ver_auth["mode"], "auth_source": _ver_auth["source"],
+        "auth_escape": _ver_auth["escape"],
         # M3：三处都只给相对路径/目录名（免 token 接口不交绝对路径）
         "spine_dir": _pub_path(SPINE_DIR),
         "source_root": (os.path.basename(_MODFP.ROOT) if _MODFP is not None else ""),
@@ -2520,14 +3005,37 @@ def _drain_active():
                    if str(v.get("status") or "") not in ("done", "failed"))
 
 
+def _qlive_rows(only_direct=False):
+    """_QLIVE 的可观测视图：每条副本都带 age（秒，= 现在 - t_in），并写回册子。
+
+    2026-12-12 fix-batch3b S1：册子原来只存 t_in，没有任何输出把「挂了多久」算出来。
+    worker 死了/卡死时那条假 running 会一直挂在册子里，age 就是唯一能看出「它已经挂了两分钟」
+    的读数（正常 job 的 age 是毫秒级，异常 job 的 age 只增不减）。
+    only_direct=True 只回不带 tid 的（与 /healthz、排空同一口径：带 tid 的已算进 TASKS）。
+    """
+    now = time.time()
+    out = []
+    with _QLOCK:
+        for v in _QLIVE.values():
+            if only_direct and v.get("tid"):
+                continue
+            row = dict(v)
+            try:
+                row["age"] = round(max(0.0, now - float(v.get("t_in") or now)), 3)
+            except Exception:
+                row["age"] = None
+            v["age"] = row["age"]
+            out.append(row)
+    return out
+
+
 def _serial_inflight():
-    """在飞的界面动作（serial 队列里：排队中 + worker 正在执行）。
+    """在飞的界面动作（serial 队列里：排队中 + worker 正在执行），每条带 age（秒）。
 
     只数不带 tid 的（/input /icons /locate /locate2 /启动预热…）——带 tid 的是 /task 派进来的，
     已经算进 _drain_active 的 active 里，两边都数就重复计数（与 /healthz 同一口径）。
     """
-    with _QLOCK:
-        return [dict(v) for v in _QLIVE.values() if not v.get("tid")]
+    return _qlive_rows(only_direct=True)
 
 
 def _drain_serial():
@@ -3033,7 +3541,10 @@ def _capabilities_doc():
       runtime.uptime_s    ← _core_snap()["uptime_s"]（/health.uptime_s 同源）
       runtime.sense_cursor ← _healthz_snap()["sense"]["cursor"]（/healthz.sense.cursor 同源）
       runtime.rss_mb      ← 指标.proc_sample()["rss_bytes"]/1048576 保留 1 位（/metrics 的
-                            spine_core_rss_bytes 是同一个采样点、同一份缓存）
+                            spine_core_rss_bytes 是同一个采样点、同一份缓存）；**采样未知
+                            （psutil 不可用或该字段失败）报 -1 并带 rss_ok=0**，不折成 -0.0。
+                            字段失败在指标.py 盘上这份里表现为 rss_bytes=0 且 ok=1（-1 口径被
+                            14:41 的 WIP 快照盖回去了），所以 0 也按未知报（活进程 RSS 不可能 0）
     """
     _t0 = time.time()
     try:
@@ -3044,12 +3555,22 @@ def _capabilities_doc():
         _hz = _healthz_snap()
     except Exception as e:
         _hz = {"sense": {"state": "error", "error": repr(e)[:120]}}
-    rss_mb = None
+    # 2026-12-12 fix-batch3b S2：这里原来 `round(float(... or 0)/1048576, 1)` —— psutil 采样失败时
+    # rss_bytes=-1（未知）被折成 -0.0，看 /capabilities 的内存曲线看不出「采样失败」。
+    # 现在：未知原样报 -1，并同时给 rss_ok=0（不再有「近似 0」这个中间态）。
+    # 2026-12-13（issue observability-unknown-folded-to-zero）：nonzero=True —— 指标.py 盘上这份
+    # 字段失败会留 rss_bytes=0/ok=1（39cebfa 的 -1 口径被 14:41 的 WIP 快照盖回去了），
+    # 只靠 ok 分不出「真的 0 字节」和「没读到」；活进程 RSS 不可能 0，所以 0 一律按未知报。
+    rss_mb, rss_ok = UNKNOWN, 0
     if _METRICS is not None:
         try:
-            rss_mb = round(float(_METRICS.proc_sample().get("rss_bytes") or 0) / 1048576.0, 1)
+            _ps = _METRICS.proc_sample() or {}
+            rss_mb, rss_ok = _sample_mb(_ps.get("rss_bytes"), nonzero=True)
+            if rss_ok and not int(_ps.get("ok") or 0):
+                # psutil 整体不可用：字段值不可信，按未知报（与 指标.py 的 spine_core_psutil_ok 同口径）
+                rss_mb, rss_ok = UNKNOWN, 0
         except Exception:
-            rss_mb = None
+            rss_mb, rss_ok = UNKNOWN, 0
     rows, caps_src = _caps_rows()
     return {"ok": True,
             "policy": _policy_report(),
@@ -3064,7 +3585,7 @@ def _capabilities_doc():
                         "tasks": _snap.get("jobs_running"),
                         "sense_cursor": ((_hz.get("sense") or {}).get("cursor")
                                          if isinstance(_hz, dict) else None),
-                        "rss_mb": rss_mb},
+                        "rss_mb": rss_mb, "rss_ok": rss_ok},
             "ms": int((time.time() - _t0) * 1000) % 100000}
 _JOBS = {}          # tid -> {"owner","started","pid","resume"}：本服务里在飞的 job（唯一权威）
 # 2026-12-08（review-1 m5）：启动扫描的收口结果，/health 里能看（每次启动重算）。
@@ -3142,9 +3663,14 @@ def _job_fore_owner(tid=""):
 
 
 def _task_pid_alive(pid):
-    """落盘 pid 是不是还活着（复用 任务.py 的唯一口径 _pid_alive）。"""
+    """落盘 pid 是不是还活着。
+
+    2026-12-13（act-four-lock-and-pid-impls）：判活实现只留一份（`锁.pid_alive`）。这里有壳是因为
+    别处（测试/监视器）按 `反射服务._task_pid_alive` 这个名字 monkeypatch；契约与原实现一致：
+    问不出来＝不在。
+    """
     try:
-        return bool(_job_mod()._pid_alive(int(pid)))
+        return bool(_文件锁.pid_alive(int(pid), on_error=False))
     except Exception:
         return False
 
@@ -3211,6 +3737,57 @@ def _job_retry(why):
     return {"retry_after": 5, "retry_hint": "稍后重试；GET /job/<id> 能看当前状态"}
 
 
+_LOCK_WHY = frozenset(("already_running", "another_runner", "lock_other_task"))
+
+
+def _锁坐服务(why=""):
+    """「谁在等」：本服务进程 + 拒因。只进回执的 waiter，不参与判断。"""
+    return "svc@%d/%s" % (os.getpid(), why or "")
+
+
+def _拒单锁主(why):
+    """不知道具体是谁时，尽量从运行锁里把「谁占着」读出来；读不到就留空（不编）。"""
+    try:
+        st = _job_lock_state()
+        if why == "lock_other_task":
+            return "task %s(pid=%s)" % (st.get("task_id") or "?", st.get("pid") or "?")
+        if st.get("pid"):
+            return "pid=%s" % st.get("pid")
+    except Exception:
+        pass
+    return ""
+
+
+def _job_refuse(why, *, holder="", what="", task_id="", **kw):
+    """「锁被占／我正忙」拒单的**唯一**出口。返回 (body, 409, headers)。
+
+    2026-12-13（core-lock-blocked-receipt-clones）：原来 5 处各拼 body（ok/error/why/task_id/live/
+    runner_pid…），retry_after 只埋在 _job_retry 里，字段集合各不相同，客户端没法用同一段代码判断
+    「该等还是该报错」。现在：
+      - 锁类（already_running / another_runner / lock_other_task）统一由 锁回执.锁被占 生成，
+        body 的 ok/state/kind/why/holder/retry_after_ms 与 脊髓统 / 租约 / 序列 逐字一致；
+      - 机器词仍在 error / reason / why_word（老调用方按 error=="another_runner" 分支的照旧），
+        retry_after(秒)/retry_hint/live/runner_pid/lock_task_id/evidence 全部原样保留；
+      - 容量类（max_jobs / owner_* 并发）不是「谁占着」，**不并进锁类**：body 保持原形状，另给 kind，
+        否则调用方会把「等一条跑完」和「换 owner」当成一回事。
+    """
+    retry = _job_retry(why) or {}
+    ra_s = int(retry.get("retry_after") or 5)
+    if why in _LOCK_WHY:
+        body = _锁.锁被占(
+            _锁坐服务(why), 准谁=str(holder or ""), 等多久可再试=ra_s * 1000,
+            被占的东西=what or "任务运行锁",
+            error=why, reason=why, why_word=why, retry_after=ra_s,
+            task_id=task_id, **kw)
+        body.update(retry)
+        return body, 409, {"Retry-After": str(ra_s)}
+    body = {"ok": False, "state": "failed", "kind": "capacity_blocked",
+            "error": why, "why": why, "task_id": task_id, "retry_after_ms": ra_s * 1000}
+    body.update(kw)
+    body.update(retry)
+    return body, 409, {"Retry-After": str(ra_s)}
+
+
 def _si_hide():
     """2026-12-07 fix4b（M8）：runner 子进程不许弹窗——与 序列.py:_run 的做法对齐。
     creationflags=CREATE_NO_WINDOW 只压控制台，startupinfo 的 SW_HIDE 才是「窗口别出来」那一层。"""
@@ -3263,12 +3840,16 @@ def _job_runner(tid, resume):
                                 if str(s.get("status") or "") == "failed")
                 _steps = t.get("steps") or []
                 _done_n = sum(1 for s in _steps if str(s.get("status") or "") == "done")
-                if _rc == 0 and _steps and _done_n == len(_steps):
-                    # 2026-12-08（review-1 C2 兜底）：步全 done、rc=0，只是运行时没走到
+                # 2026-12-13（P1 flow-human-required-resume 第二处）：人显式跳过的步是独立终态
+                # skipped，不算 done 但也不会再跑。收尾判据因此是「done + skipped 覆盖全部」，
+                # 否则一个跳过步就会让 rc=0 的跑被误判成 failed。
+                _skipped_n = sum(1 for s in _steps if str(s.get("status") or "") == "skipped")
+                if _rc == 0 and _steps and (_done_n + _skipped_n) == len(_steps):
+                    # 2026-12-08（review-1 C2 兜底）：步全处置完、rc=0，只是运行时没走到
                     # transition(DONE)（序列.py 里 pause 解除后早退就是这种）——补收尾，
                     # 别把做完的活判成 failed。主修在 序列.py:1597 那个分支。
-                    T.transition(t, T.DONE, "runner 退出 rc=0 且 %d/%d 步都 done（补收尾）"
-                                 % (_done_n, len(_steps)))
+                    T.transition(t, T.DONE, "runner 退出 rc=0 且 %d/%d 步已处置（done %d、人跳过 %d）（补收尾）"
+                                 % (_done_n + _skipped_n, len(_steps), _done_n, _skipped_n))
                 elif _rc != 0 and _failed_n == 0:
                     T.transition(t, T.INTERRUPTED,
                                  "runner 异常退出（rc=%s），没有步失败，可续跑（见 %s）"
@@ -3638,6 +4219,15 @@ class H(BaseHTTPRequestHandler):
         self.send_header("X-Spine-Pid", str(os.getpid()))
 
     def _send(self, obj, code=200, headers=None):
+        # 2026-12-12（P0 service-unauth-response-leaks-secret）：所有 JSON 回执出门前统一脱敏。
+        # 没带 token 的请求：凭据类键换 "<redacted>"、回执里出现的 token 真值抹掉，并且 ok 翻 0
+        # （回执本身不再能当拿凭据的通道）。带 token 的请求也只抹真值、不抹键。
+        _authed = _token_matches(self.headers)
+        if isinstance(obj, dict):
+            obj, _hits = _scrub_secrets(obj, (TOKEN, _legacy_token()), mask_keys=not _authed)
+            if _hits and not _authed:
+                obj["ok"] = 0
+                obj["redacted_fields"] = _hits
         b = json.dumps(obj, ensure_ascii=False, indent=2).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -3661,6 +4251,20 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?")[0]
         if path.startswith("/panel"):
+            # 2026-12-12（P0 service-unauth-response-leaks-secret）：原来这里无条件把**活 token**
+            # 塞进面板 HTML —— 本机任何进程（含任何用户态脚本）GET /panel 就拿到写接口凭据，
+            # 鉴权在那条路上等于没有。现在：认证通过（Bearer / X-Spine-Token / ?token=）才发页面，
+            # 没通过的只回 401 一行，既不吐 token，也不吐页面。
+            _q = self.path.split("?", 1)[1] if "?" in self.path else ""
+            _ptok = ""
+            for _kv in _q.split("&"):
+                if _kv.startswith("token="):
+                    _ptok = urllib.parse.unquote(_kv[6:])
+            if not (_token_matches(self.headers) or _token_ok_str_raw(_ptok)):
+                log("AUTH-401 /panel 来自 " + str(self.client_address))
+                self._send({"ok": False, "auth": "bearer",
+                            "error": "需要 token：/panel?token=<token>（token 在 " + TOKEN_FILE + "）"}, 401)
+                return
             b = PANEL_HTML.replace("__SPINE_TOKEN__", TOKEN).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -3954,11 +4558,17 @@ class H(BaseHTTPRequestHandler):
                                         "整轮换版按 4–5s 退避重试即可" % RELOAD_REFUSED_S)},
                        503, headers={"Retry-After": str(_ra), "Connection": "close"})
             return
+        # 2026-12-11（A1 act-auth-per-branch-drift）：鉴权从「逐分支记得调」改成「入口判一次」。
+        # 原来 _auth() 分散写在每个分支里，/perceive /vision /icons /locate2 /locate 五条直接 serial
+        # 的路由漏了调用——它们照样跑 OCR/YOLO/模板匹配、读本地文件、吃 CPU；而函数末尾那句
+        # 「其余一律当界面脚本（写操作）：要 token」排在它们 return 之后，永远兜不到。
+        # 现在：path 解析、body 读完、排空判定之后，进入任何路由分支之前统一判一次，分支内不再各自判。
+        # 免鉴权面不扩大：POST 侧本来就没有白名单（/healthz、/version 是 GET 的免 token 路由）。
+        if not self._auth():
+            return
         # /shutdown：先回 200 再排空 —— 排空跑在后台线程（spine-drain），handler 线程不被占住。
         # 重复调用幂等：已在排空中就只回 {"ok":true,"draining":true}，不再起第二条排空线程。
         if path == "/shutdown":
-            if not self._auth():
-                return
             _left0 = max(0.0, _DRAIN_S - (time.time() - (_DRAIN_T0 or time.time())))
             if _begin_drain("http_shutdown"):
                 # E（fix-5）：drain_s 原来只回 9.0，读的人会当成「实测排空 9 秒」。现在拆成
@@ -3986,8 +4596,6 @@ class H(BaseHTTPRequestHandler):
             return
         # /authcheck：只验 token、不动鼠标不打字。切 SPINE_AUTH 前后用它自检（切token.ps1 调）
         if path == "/authcheck":
-            if not self._auth():
-                return
             self._send({"ok": True, "auth": auth_mode(), "token_seen": bool(
                 (self.headers.get("Authorization") or self.headers.get("X-Spine-Token") or "").strip())})
             return
@@ -3996,8 +4604,6 @@ class H(BaseHTTPRequestHandler):
         # 首次成功 200；被占 409（reason=lease_denied，body 里带 holder/expires_at，调用方据此决定等还是问人）；
         # 参数缺 400。force:true 抢占时回执带 forced_from（被抢的那条 lease_id）。
         if path in ("/lease/acquire", "/lease/release", "/lease/renew"):
-            if not self._auth():
-                return
             if _LEASE is None:
                 self._send({"ok": False, "error": "租约模块未加载：" + _LEASE_ERR}, 500)
                 return
@@ -4023,34 +4629,55 @@ class H(BaseHTTPRequestHandler):
             self._send(out, _code)
             return
         if path == "/claim":
-            if not self._auth():
-                return
             owner = _req_owner(self, body)
             hwnd = int(body.get("hwnd") or 0)
+            _how = "hwnd" if hwnd else "fg"
             if not hwnd and body.get("window"):
-                hwnd = _find_hwnd(body.get("window"))
+                # 2026-12-13（core-window-identity-three-ways）：认窗走 租约.resolve_window。
+                # 歧义（多扇窗都对得上）**不再往下掉到前台**——以前 `_find_hwnd` 返回 0 就会
+                # 认前台窗，等于把「abcabc」静默租给「abcabcabc」那扇，别的 owner 被 409 挡住。
+                hwnd, _how = _find_hwnd_ex(body.get("window"))
+                if not hwnd:
+                    self._send({"ok": False, "code":
+                                ("window_ambiguous" if _how == "ambiguous" else "window_not_found"),
+                                "how": _how,
+                                "why": ("窗口标题有歧义（多扇窗都对得上，未取第一条）："
+                                        if _how == "ambiguous" else "没找到窗口：") + str(body.get("window"))}, 404)
+                    return
             if not hwnd:
                 hwnd = _fg_hwnd()   # t30：不传目标就认当前前台——调用方不用先查 hwnd
             if not hwnd:
                 self._send({"ok": False, "code": "window_not_found",
                             "why": "没找到窗口：" + str(body.get("window") or body.get("hwnd") or "前台")}, 404)
                 return
+            # 2026-12-13（service-events-*）：占窗是改外部状态的动作 —— 认到 hwnd 之后
+            # 开一对（认不到 hwnd 的两条 404 只是查表，什么都没改，不写）。
+            _ev = _ev_open("claim", target_hwnd=(hwnd or None))
             ok, info = _own_claim(owner, hwnd, str(body.get("task") or ""), int(body.get("ttl") or OWN_TTL))
-            log("OWN-CLAIM %s hwnd=%s by %s -> %s" % (owner, hwnd, "ok" if ok else "busy", info.get("owner")))
-            self._send(info, 200 if ok else 409)
+            _code = str(info.get("code") or "")
+            log("OWN-CLAIM %s hwnd=%s by %s -> %s" % (owner, hwnd, "ok" if ok else (_code or "busy"),
+                                                   info.get("owner")))
+            record(None, "claim", ok, None, ev=_ev, why=(_code if not ok else ""))
+            # 2026-12-13：表不可用（无锁/坏表/写不进）不是「窗口被占」，不能再回 409 让人以为排队就行
+            self._send(info, 200 if ok else (503 if _code in ("owner_degraded", "owner_store_bad",
+                                                             "owner_store_error") else 409))
             return
         if path == "/release":
-            if not self._auth():
-                return
             hwnd = body.get("hwnd")
-            n = _own_release(hwnd=int(hwnd) if hwnd else None, owner=str(body.get("owner") or "") or None)
-            log("OWN-RELEASE hwnd=%s owner=%s 释放 %d 条" % (hwnd, body.get("owner"), n))
+            _ev = _ev_open("release", target_hwnd=(int(hwnd) if hwnd else None))
+            n, _rok, _rwhy = _own_release_ex(hwnd=int(hwnd) if hwnd else None,
+                                             owner=str(body.get("owner") or "") or None)
+            log("OWN-RELEASE hwnd=%s owner=%s 释放 %d 条%s" % (hwnd, body.get("owner"), n,
+                                                             "" if _rok else "（失败：" + _rwhy + "）"))
+            record(None, "release", _rok, None, ev=_ev, why=("" if _rok else _rwhy))
+            if not _rok:
+                self._send({"ok": False, "code": "owner_store_error", "released": 0,
+                            "why": _rwhy, "owners": _own_stats()}, 503)
+                return
             self._send({"ok": True, "released": n, "owners": _own_stats()})
             return
         # /job：提交一个「多步任务对象」（落盘 + 可续跑）。/task 一字不动，两条路并存。
         if path == "/job":
-            if not self._auth():
-                return
             try:
                 T = _job_mod()
                 steps = body.get("steps")
@@ -4101,10 +4728,10 @@ class H(BaseHTTPRequestHandler):
                                          "提交被拒（%s），未进入执行" % why)
                         except Exception as _e:
                             log("拒单落 failed 失败 %s：%s" % (tid, _e))
-                    r = {"ok": False, "error": why, "why": why,
-                         "task_id": tid, "queued": False}
-                    r.update(_job_retry(why))         # C1：409 也要给 retry_after + 一句能照做的指引
-                    self._send(r, 409, headers={"Retry-After": str(r.get("retry_after") or 5)})
+                    _b, _code, _hd = _job_refuse(
+                        why, holder=_拒单锁主(why), what="任务运行锁",
+                        task_id=tid, queued=False)
+                    self._send(_b, _code, headers=_hd)
                     return
                 self._send({"ok": True, "job_id": tid, "task_id": tid, "created": created,
                             "status": "queued", "poll": "/job/" + tid})
@@ -4113,8 +4740,6 @@ class H(BaseHTTPRequestHandler):
             return
         # 2026-12-08（节点 4ebc9ba6）：POST /job/<id>/signal —— 控制面投信号（pause|kill|degrade）
         if path.startswith("/job/") and path.rstrip("/").endswith("/signal"):
-            if not self._auth():
-                return
             rest = path[len("/job/"):].strip("/")
             tid = rest[:-len("/signal")].strip("/") if rest.endswith("/signal") else ""
             try:
@@ -4151,8 +4776,6 @@ class H(BaseHTTPRequestHandler):
             return
         # /job/<id>/resume：从断点续跑。回答三件事：从第几步开始、跳过了几步、还剩几步。
         if path.startswith("/job/") and path.rstrip("/").endswith("/resume"):
-            if not self._auth():
-                return
             rest = path[len("/job/"):].strip("/")
             tid = rest[:-len("/resume")].strip("/") if rest.endswith("/resume") else ""
             if not tid:
@@ -4173,11 +4796,11 @@ class H(BaseHTTPRequestHandler):
                     # 并发 2-4 时单槽只记最后启动的那条，对别的 running 任务发 resume 会
                     # 掉到下面那条 transition(INTERRUPTED)，把还在跑的活任务判死。
                     if tid in _JOBS:
-                        r = {"ok": False, "error": "正在跑，别重复续", "why": "already_running",
-                             "task_id": tid, "live": True,
-                             "runner_pid": int((_JOBS.get(tid) or {}).get("pid") or 0)}
-                        r.update(_job_retry("already_running"))
-                        self._send(r, 409, headers={"Retry-After": str(r.get("retry_after") or 5)})
+                        _rp = int((_JOBS.get(tid) or {}).get("pid") or 0)
+                        _b, _code, _hd = _job_refuse(
+                            "already_running", holder="task %s(pid=%d)" % (tid, _rp),
+                            what="任务运行锁", task_id=tid, live=True, runner_pid=_rp)
+                        self._send(_b, _code, headers=_hd)
                         return
                     # C1/M3：运行锁还有活锁主，且锁里记的就是这条任务 ＝ runner 在别的进程里真跑着，
                     # 别在这儿把它判成 interrupted。锁属于**别的任务**时是另一回事：这条没有执行者，
@@ -4186,27 +4809,27 @@ class H(BaseHTTPRequestHandler):
                     _lt = str(_st.get("task_id") or "")
                     _fore = _job_fore_owner(tid)
                     if _fore:
-                        r = {"ok": False, "error": "runner 正在另一个进程里跑", "why": "another_runner",
-                             "task_id": tid, "live": True, "runner_pid": _fore}
-                        r.update(_job_retry("another_runner"))
-                        self._send(r, 409, headers={"Retry-After": str(r.get("retry_after") or 10)})
+                        _b, _code, _hd = _job_refuse(
+                            "another_runner", holder="task %s(pid=%s)" % (tid, _fore),
+                            what="任务运行锁", task_id=tid, live=True, runner_pid=_fore)
+                        self._send(_b, _code, headers=_hd)
                         return
                     if _st.get("alive") and _lt and _lt != tid:
-                        r = {"ok": False, "error": "运行锁在别的任务手上", "why": "lock_other_task",
-                             "task_id": tid, "live": False, "runner_pid": int(_st.get("pid") or 0),
-                             "lock_task_id": _lt}
-                        r.update(_job_retry("lock_other_task"))
-                        self._send(r, 409, headers={"Retry-After": str(r.get("retry_after") or 10)})
+                        _b, _code, _hd = _job_refuse(
+                            "lock_other_task", holder="task %s(pid=%s)" % (_lt, _st.get("pid")),
+                            what="任务运行锁", task_id=tid, live=False,
+                            runner_pid=int(_st.get("pid") or 0), lock_task_id=_lt)
+                        self._send(_b, _code, headers=_hd)
                         return
                     # C5（review-1）：落盘 pid 还活着就不是中断。只读任务（wait/read）的 runner
                     # 不握运行锁，服务重启后 fore 恒 0、live 恒 False，光靠上面两条会把它判死。
                     _tpid = int(t.get("pid") or 0)
                     if _tpid and _task_pid_alive(_tpid):
-                        r = {"ok": False, "error": "runner 进程还活着（pid=%d），不是中断" % _tpid,
-                             "why": "another_runner", "task_id": tid, "live": True,
-                             "runner_pid": _tpid, "evidence": "pid_alive"}
-                        r.update(_job_retry("another_runner"))
-                        self._send(r, 409, headers={"Retry-After": str(r.get("retry_after") or 10)})
+                        _b, _code, _hd = _job_refuse(
+                            "another_runner", holder="task %s(pid=%d)" % (tid, _tpid),
+                            what="任务运行锁", task_id=tid, live=True,
+                            runner_pid=_tpid, evidence="pid_alive")
+                        self._send(_b, _code, headers=_hd)
                         return
                     t = T.transition(t, T.INTERRUPTED,
                                      "续跑前：落盘 running 但没有活线程、没有活锁主、落盘 pid 也已不在")
@@ -4234,9 +4857,9 @@ class H(BaseHTTPRequestHandler):
                     return
                 ok, why = _job_start(tid, resume=True, owner=_rown, explicit_owner=bool(_rown))
                 if not ok:
-                    r = {"ok": False, "error": why, "why": why, "task_id": tid}
-                    r.update(_job_retry(why))
-                    self._send(r, 409, headers={"Retry-After": str(r.get("retry_after") or 5)})
+                    _b, _code, _hd = _job_refuse(why, holder=_拒单锁主(why), what="任务运行锁",
+                                              task_id=tid)
+                    self._send(_b, _code, headers=_hd)
                     return
                 self._send({"ok": True, "task_id": tid, "resumed": True,
                             "from_step": plan["from_step"], "skipped": plan["skip_n"],
@@ -4246,8 +4869,6 @@ class H(BaseHTTPRequestHandler):
                 self._send({"ok": False, "error": str(e)}, 500)
             return
         if path == "/task":
-            if not self._auth():
-                return
             owner = _req_owner(self, body)   # t30：不传 owner 自动认（header / 会话端口）
             verb = str(body.get("verb") or "").strip()
             if not verb:
@@ -4267,8 +4888,6 @@ class H(BaseHTTPRequestHandler):
         # /do：一次 HTTP 串起一串动作（25.24）。原来 N 个动作 = N 次提交 + N 次轮询，
         # 现在是 1 个 task（verb=ops），逐步回执在 result.steps 里；每步仍各自过 STOP/归属/让位闸。
         if path == "/do":
-            if not self._auth():
-                return
             ops = body.get("ops")
             if not isinstance(ops, list) or not ops:
                 self._send({"ok": False, "error": "需要 ops 数组，形如 [{\"do\":\"click\",\"window\":\"计算器\",\"name\":\"7\"}]"}, 400)
@@ -4281,76 +4900,110 @@ class H(BaseHTTPRequestHandler):
                         "poll": "/task/" + snap["task_id"]})
             return
         if path.startswith("/input"):
-            if not self._auth():
-                return
             act = str(body.get("action", "probe"))
+            # 2026-12-13（service-events-no-emit-on-service-paths）：动作开口。start 行在入队前
+            # 就落盘（pid=本服务进程），end 由 _input_job 里的 record(…, ev=_ev) 收口；
+            # 下面每条出口都留一条兜底 record —— 句柄已收口时它是空操作，不会写出第二对行。
+            _ev = _svc_span(act, body)
             # 两道 STOP：入队前早退 + _input_job 里 spawn 前最后一次
             if act in MOVING and _stop_exists():
                 log("INPUT-STOP(early) 拦下 " + json.dumps(body, ensure_ascii=False))
-                self._send({"ok": False, "stopped": True, "epoch": EPOCH["n"],
-                            "why": "STOP 存在（入队前检查），没有产生任何动作"})
+                _r = {"ok": False, "stopped": True, "epoch": EPOCH["n"],
+                      "why": "STOP 存在（入队前检查），没有产生任何动作"}
+                record(None, act, False, None, None, ev=_ev, r=_r, why=_r["why"],
+                       gate={"verdict": "refused", "ms": 0, "target": "none"})
+                self._send(_r)
                 return
             try:
-                r, ep = serial(lambda: _input_job(body), "input/" + act, mut=True)
+                r, ep = serial(lambda: _input_job(body, ev=_ev), "input/" + act, mut=True)
             except SerialTimeout as e:
+                record(None, act, ok=False, ev=_ev, why="排队超时（没有产生任何动作）")
                 self._send(e.receipt()); return
             except Exception as e:
+                record(None, act, ok=False, ev=_ev, why="异常：%s" % str(e)[:120])
                 self._send({"ok": False, "error": str(e)}, 500)
                 return
             if isinstance(r, dict):
                 r["epoch"] = ep
+            record(None, act, ev=_ev, r=(r if isinstance(r, dict) else None))
             self._send(r)
             return
         if path.startswith("/perceive"):
+            _ev = _svc_span("perceive", body)
             try: r, ep = serial(lambda: _perceive_job(body), "perceive", mut=False)
             except SerialTimeout as e:
+                record(None, "perceive", ok=False, ev=_ev, why="排队超时")
                 self._send(e.receipt()); return
             except Exception as e:
+                record(None, "perceive", ok=False, ev=_ev, why="异常：%s" % str(e)[:120])
                 self._send({"ok": False, "error": str(e)}); return
+            record(None, "perceive", ev=_ev, r=(r if isinstance(r, dict) else None))
             self._send(r); return
         # /vision（2026-11-29 T5）：视觉定位（YOLO 候选框 + 框内 OCR）。只读、不进队列——
         # 它要的正是「别排在一个 mut 任务后面」；并发由 _VISION_LOCK 兜着（第二个直接回 busy）。
         if path.startswith("/vision"):
+            _ev = _svc_span("vision", body)
             try:
-                self._send(_vision_job(body))
+                _vr = _vision_job(body)
             except Exception as e:
+                record(None, "vision", ok=False, ev=_ev, why="异常：%s" % repr(e)[:120])
                 self._send({"ok": False, "err": repr(e)[:200]}, 500)
+                return
+            record(None, "vision", ev=_ev, r=(_vr if isinstance(_vr, dict) else None))
+            self._send(_vr)
             return
         if path.startswith("/icons"):
+            _ev = _svc_span("icons", body)
             try: r, ep = serial(lambda: _icons_job(body), "icons", mut=False)
             except SerialTimeout as e:
+                record(None, "icons", ok=False, ev=_ev, why="排队超时")
                 self._send(e.receipt()); return
             except Exception as e:
+                record(None, "icons", ok=False, ev=_ev, why="异常：%s" % str(e)[:120])
                 self._send({"ok": False, "error": str(e)}); return
+            record(None, "icons", ev=_ev, r=(r if isinstance(r, dict) else None))
             self._send(r); return
         if path.startswith("/locate2"):
+            _ev = _svc_span("locate2", body)
             try: r, ep = serial(lambda: _locate2_job(body), "locate2", mut=False)
             except SerialTimeout as e:
+                record(None, "locate2", ok=False, ev=_ev, why="排队超时")
                 self._send(e.receipt()); return
             except Exception as e:
+                record(None, "locate2", ok=False, ev=_ev, why="异常：%s" % str(e)[:120])
                 self._send({"ok": False, "error": str(e)}); return
+            record(None, "locate2", ev=_ev, r=(r if isinstance(r, dict) else None))
             self._send(r); return
         if path.startswith("/locate"):
             if not body.get("shot") or not body.get("template"):
                 self._send({"ok": False, "error": "要 shot 和 template 两个路径"}); return
+            _ev = _svc_span("locate", body)
             try: r, ep = serial(lambda: _locate_job(body), "locate", mut=False)
             except SerialTimeout as e:
+                record(None, "locate", ok=False, ev=_ev, why="排队超时")
                 self._send(e.receipt()); return
             except Exception as e:
+                record(None, "locate", ok=False, ev=_ev, why="异常：%s" % str(e)[:120])
                 self._send({"ok": False, "error": str(e)}); return
+            record(None, "locate", ev=_ev, r=(r if isinstance(r, dict) else None))
             self._send(r); return
         # 其余一律当界面脚本（写操作）：要 token，进队列
-        if not self._auth():
-            return
+        # 2026-12-13：/run 的动作名 = 「界面/动作」（与训练账本里的 name 同口径）。
+        _ifn = str(body.get("interface", "?"))
+        _actn = str(body.get("action", ""))
+        _ev = _svc_span(_ifn + "/" + _actn, body)
         try:
-            r, ep = serial(lambda: _run_job(body), "run/" + str(body.get("interface", "?")), mut=True)
+            r, ep = serial(lambda: _run_job(body, ev=_ev), "run/" + _ifn, mut=True)
         except SerialTimeout as e:
+            record(None, _ifn + "/" + _actn, ok=False, ev=_ev, why="排队超时")
             self._send(e.receipt(), 500); return
         except Exception as e:
+            record(None, _ifn + "/" + _actn, ok=False, ev=_ev, why="异常：%s" % str(e)[:120])
             self._send({"ok": False, "error": str(e)}, 500)
             return
         if isinstance(r, dict):
             r["epoch"] = ep
+        record(None, _ifn + "/" + _actn, ev=_ev, r=(r if isinstance(r, dict) else None))
         self._send(r)
 
     def log_message(self, *a): pass
@@ -4755,9 +5408,46 @@ def main(argv=None):
     except Exception as e:
         log("SIGBREAK 钩子装不上（不影响启动）：%r" % (e,))
 
-    log("反射服务启动 :%d version=%s epoch=%d auth=%s spine_dir=%s token=%s metrics=%s"
-        % (PORT, VERSION, EPOCH["n"], AUTH_MODE, SPINE_DIR, TOKEN_FILE,
+    # 2026-12-13（节点 f0bda03d）：横幅要能回答「这次到底拦不拦、这个值谁给的」。
+    # auth=off 是逃生开关，生效时必须是一眼能看见的两个词（auth=off ESCAPE），不是夹在别的字段里。
+    _bm, _bsrc, _besc = _auth_state()
+    log("反射服务启动 :%d version=%s epoch=%d auth=%s%s source=%s spine_dir=%s token=%s metrics=%s"
+        % (PORT, VERSION, EPOCH["n"], _bm, " ESCAPE" if _besc else "", _bsrc,
+           SPINE_DIR, TOKEN_FILE,
            "on" if _METRICS is not None else ("off:" + _METRICS_ERR)))
+    # 2026-12-13（节点 f0bda03d，review-1 m3）：旧块用启动期 AUTH_MODE 判 auto、文案还写着
+    # 「默认值是否改 on 待她拍板」——默认值早已是 on，而且运行中切模式它一点都看不见。现在两件事分开：
+    #   ① 启动这一刻只报事实：auto 是被点名的、本轮不拦、横幅已打 ESCAPE；
+    #   ② 之后每次模式/来源变化由 _auth_watch 打一行 AUTH-ESCAPE（off 与 auto 同等留痕）。
+    # 结构约定（测试_服务鉴权.py E 项）：auto 的显式告警必须绑在 `AUTH_MODE == "auto"` 这个判定上。
+    # AUTH_MODE 是导入期读到的值、_bm 是 main() 里现读的值，启动这一瞬同源；取「或」是为了
+    # 既满足该判据，又不在两者万一不同（导入到 main 之间文件被改）时漏喊。
+    if AUTH_MODE == "auto" or _bm == "auto":
+        log("AUTH-ESCAPE at start: auth auto 由 %s 点名 —— 本轮不拦 token，横幅/healthz 已标 ESCAPE"
+            % (_bsrc,))
+
+    def _auth_watch():
+        """运行中每 2s 看一眼（与 auth_mode 的缓存同一个窗口）：模式/来源一变就留一行。
+
+        为什么要常驻看：/healthz 是拉取式的，没人看的时候她把文件写成 off/auto 这件事
+        就一点痕迹都没有；intention 要的是每次逃生生效都留痕（review-1 m3）。
+        """
+        _last = (_bm, _bsrc, _besc)
+        while True:
+            time.sleep(2.0)
+            try:
+                _cur = _auth_state()
+            except Exception:
+                continue
+            if _cur == _last:
+                continue
+            _last = _cur
+            if _cur[2]:
+                log("AUTH-ESCAPE mode=%s source=%s —— 不拦 token（POST/GET 全放行）" % (_cur[0], _cur[1]))
+            else:
+                log("AUTH-ENFORCE mode=%s source=%s —— 恢复强制校验" % (_cur[0], _cur[1]))
+
+    threading.Thread(target=_auth_watch, name="spine-auth-watch", daemon=True).start()
     log("健康探针 /healthz 就绪；状态文件 %s（每 5s 心跳）；test_verbs=%s inject_hang=%ss"
         % (STATE_FILE, TEST_VERBS, INJECT_HANG))
     log("同源校验 /version 就绪（免 token）：对账用 python 工具\\界面反射\\版本对账.py")

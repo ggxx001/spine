@@ -35,21 +35,19 @@ ACTIONS = {"最大化": "maximize", "还原": "restore", "最小化": "minimize"
            "maximize": "maximize", "restore": "restore", "minimize": "minimize", "close": "close"}
 
 def _win32_windows(pid=0, pattern=""):
-    """EnumWindows 找可见顶层窗（pid 与 pattern 都是可选过滤）"""
-    hits = []
-    def _cb(h, l):
-        if not user32.IsWindowVisible(h): return True
-        n = user32.GetWindowTextLengthW(h)
-        if n <= 0: return True
-        buf = ctypes.create_unicode_buffer(n + 1)
-        user32.GetWindowTextW(h, buf, n + 1)
-        pidv = wintypes.DWORD(); user32.GetWindowThreadProcessId(h, ctypes.byref(pidv))
-        if pid and pidv.value != pid: return True
-        if pattern and pattern.lower() not in buf.value.lower(): return True
-        hits.append({"hwnd": int(h), "title": buf.value, "pid": pidv.value})
-        return True
-    user32.EnumWindows(_ENUMPROC(_cb), 0)
-    return hits
+    """EnumWindows 找可见顶层窗（pid 与 pattern 都是可选过滤）。
+
+    2026-12-13（core-window-enum-clones）：枚举收口到 `窗口表.列举(过滤="有标题")`，
+    pid / pattern 变成显式过滤。字段形态（hwnd/title/pid）不变。
+    """
+    import 窗口表
+    flt = [{"visible": True, "title": True}]
+    if pid:
+        flt.append({"pid": int(pid)})
+    if pattern:
+        flt.append({"title_in": pattern})
+    return [{"hwnd": int(w["hwnd"]), "title": w["title"], "pid": int(w["pid"])}
+            for w in 窗口表.安全列举(过滤=flt, 排序="z")]
 
 def _hwnd_for(window="", pid=0):
     """先 pid+标题，再只按标题，最后只按 pid（Win11 记事本会另起进程，launched_pid 常过期）"""
@@ -128,25 +126,20 @@ def _proc_name(pid):
         return ""
 
 def _win32_pick(pattern="", cls="", proc=""):
-    """EnumWindows 按标题/类名/进程名筛顶层可见窗，返回 [{hwnd,title,cls,pid}]（不碰 UIA）"""
-    hits = []
-    def _cb(h, l):
-        if not user32.IsWindowVisible(h): return True
-        n = user32.GetWindowTextLengthW(h)
-        if n <= 0: return True
-        b = ctypes.create_unicode_buffer(n + 1)
-        user32.GetWindowTextW(h, b, n + 1)
-        cb = ctypes.create_unicode_buffer(256)
-        user32.GetClassNameW(h, cb, 256)
-        pidv = wintypes.DWORD()
-        user32.GetWindowThreadProcessId(h, ctypes.byref(pidv))
-        if pattern and pattern.lower() not in b.value.lower(): return True
-        if cls and cls.lower() not in cb.value.lower(): return True
-        if proc and proc.lower() not in _proc_name(pidv.value).lower(): return True
-        hits.append({"hwnd": int(h), "title": b.value, "cls": cb.value, "pid": pidv.value})
-        return True
-    user32.EnumWindows(_ENUMPROC(_cb), 0)
-    return hits
+    """EnumWindows 按标题/类名/进程名筛顶层可见窗，返回 [{hwnd,title,cls,pid}]（不碰 UIA）
+
+    2026-12-13（core-window-enum-clones）：枚举收口到 `窗口表`；pattern/cls/proc
+    三条过滤仍是本函数的判据（proc 要查进程名，窗口表不提供，留在循环里）。
+    """
+    import 窗口表
+    flt = [{"visible": True, "title": True}]
+    if pattern:
+        flt.append({"title_in": pattern})
+    return [{"hwnd": int(w["hwnd"]), "title": w["title"], "cls": w["cls"],
+             "pid": int(w["pid"])}
+            for w in 窗口表.安全列举(过滤=flt, 排序="z")
+            if (not cls or cls.lower() in w["cls"].lower())
+            and (not proc or proc.lower() in _proc_name(w["pid"]).lower())]
 
 def top_windows():
     root = auto.GetRootControl()

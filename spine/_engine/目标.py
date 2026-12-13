@@ -18,6 +18,8 @@ BASE = _os_spine.environ.get("SPINE_HOME") or _os_spine.path.join(_os_spine.path
   python 目标.py probe    --window 记事本
   python 目标.py point    --x 100 --y 200
   python 目标.py batch    --window 记事本        # stdin 每行一个名字，逐行输出 JSON（测 p50 用）
+  python 目标.py l0invalidate [--key K|--hwnd N]  # 显式废掉 L0 缓存条目（不给=全清，内存+文件）
+  python 目标.py l0clear                          # 全清 L0（= l0invalidate()）
 
 rc：0 命中；1 没找到（why 里逐级写问过谁、为什么没成）；2 用法拒绝；3 STOP 存在。
 """
@@ -49,6 +51,10 @@ try:
 except Exception:
     _XY = None
 try:
+    import 租约 as _LEASE_WIN  # 2026-12-13：窗口标题归一化只认这一份口径（租约.norm_window）
+except Exception:
+    _LEASE_WIN = None
+try:
     if _XY is not None:
         # 2026-12-06：原来这里是 shcore v1（per-monitor v1）。本模块常比 脊髓统 先被导入，
         # 一旦 v1 先设上，后面再设 pmv2 会失败——档位就永远停在 v1。统一走 pmv2。
@@ -60,6 +66,15 @@ except Exception:
         u32.SetProcessDPIAware()
     except Exception:
         pass
+
+# 2026-12-13（locate-token-policy-divergent P1）：服务凭据的文件名/读法统一在 凭据.py。
+# 这里只 import，不改本模块对外行为——_svc_token 仍然返回字符串，_svc_vision 仍然只发 Bearer。
+try:
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    import 凭据 as _凭据
+except Exception:
+    _凭据 = None
 
 EnumProc = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
 ACTIONS = {"最大化": "maximize", "还原": "restore", "最小化": "minimize", "关闭": "close",
@@ -135,8 +150,107 @@ def _route_of(d):
     return out
 
 
+# ==== 回执三态（P0 locate-receipt-no-tristate，2026-12-13）====
+# 项目判据：true=确实定位到 / false=确实没有 / null=没查到底。可回执里原先只有 ok（布尔），
+# 于是「这棵树里真没有」和「我只扫了 3000 个节点就放弃了」在机器可读层面长得一模一样。
+# 这里只做加法：contract 标识 + state 三态，各条扫描路径的 truncated / timed_out / blocked /
+# failed 统一收进 scan_evidence，why 里必须带数字（nodes_scanned / candidates_total）。
+# 2026-12-13 C1b：另加正交布尔 complete（扫完且候选唯一）——found 回答「有没有答案」，
+# complete 回答「这答案是不是唯一答案」（--nth / 同名多候选 / rect best 都靠它才机读得到）。
+RECEIPT_CONTRACT = "spine-receipt/1"
+
+
+def _scan_row(layer, nodes_scanned=None, candidates_total=None,
+              truncated=False, timed_out=False, blocked=False, failed=False, note=None):
+    """一条「这层扫了多少、有没有扫完」的证据。None 表示「这层没走树 / 没数出来」。
+    failed（2026-12-13 C1b）：这层跑了但读不出来（COM 抛错、子进程没吐结果）。
+    与 timed_out 分开记：一个是被杀，一个是读崩了，why 里要能分开看（修法也不同）。"""
+    return {"layer": layer, "nodes_scanned": nodes_scanned,
+            "candidates_total": candidates_total,
+            "truncated": bool(truncated), "timed_out": bool(timed_out),
+            "blocked": bool(blocked), "failed": bool(failed), "note": note}
+
+
+def _scan_unfinished(rows):
+    """挑出没查到底的那几行（扫到上限 / 超时 / AX 打不开 / 读失败）。"""
+    return [r for r in (rows or []) if isinstance(r, dict)
+            and (r.get("truncated") or r.get("timed_out")
+                 or r.get("blocked") or r.get("failed"))]
+
+
+def _scan_numbers(rows):
+    """证据里第一组可用的 (nodes_scanned, candidates_total)；None 不当数。"""
+    nodes = cand = None
+    for r in _scan_unfinished(rows):
+        if nodes is None and r.get("nodes_scanned") is not None:
+            nodes = r.get("nodes_scanned")
+        if cand is None and r.get("candidates_total") is not None:
+            cand = r.get("candidates_total")
+    return nodes, cand
+
+
+def _scan_why(rows):
+    """把「没查到底」写成一行 why：哪层、为什么、扫了多少节点、候选多少。
+    没有未完成行就返回空串——不往 why 里塞噪音。
+    2026-12-13 C1b：note 带 `kind=xxx`（文本层的原始失败类型）时一并写进括号，
+    人读 why 就能分出「硬超时被杀」和「GetText 抛 COMError」。"""
+    bad = _scan_unfinished(rows)
+    if not bad:
+        return ""
+    nodes, cand = _scan_numbers(bad)
+    kinds = []          # [(词, kind 细节)]：同一个词只留一次，带 kind 的替换掉不带细节的
+    for r in bad:
+        for flag, word in (("blocked", "AX打不开"), ("failed", "读失败"),
+                           ("truncated", "扫到上限"), ("timed_out", "超时")):
+            if not r.get(flag):
+                continue
+            n = str(r.get("note") or "")
+            detail = n if n.startswith("kind=") else ""
+            hit = next((i for i, (w, _d) in enumerate(kinds) if w == word), None)
+            if hit is None:
+                kinds.append((word, detail))
+            elif detail and not kinds[hit][1]:
+                kinds[hit] = (word, detail)
+    labels = ["%s(%s)" % (w, d) if d else w for w, d in kinds]
+    layers = "、".join(sorted({str(r.get("layer") or "?") for r in bad}))
+    return ("扫描证据: %s %s，nodes_scanned=%s，candidates_total=%s"
+            "——不是「没有」，是「没查到底」" % (layers, "/".join(labels), nodes, cand))
+
+
+def _state_of(d):
+    """三态：found=确实定位到 / absent=确实没有 / unknown=没查到底。
+    只看证据不看 rc：ok 保留原语义（现有调用方都按它判），state 是给机器读的契约字段。
+    命中（ok=True）一律 found——中间某层被截断也算，因为答案已经拿到了；
+    「这答案是不是唯一答案」由 complete 单独回答（_complete_of）。"""
+    if d.get("ok") is True:
+        return "found"
+    if _scan_unfinished(d.get("scan_evidence")) or d.get("incomplete") is True:
+        return "unknown"
+    if d.get("truncated") is True or d.get("timed_out") is True or d.get("ax_blocked") is True:
+        return "unknown"
+    return "absent"
+
+
+def _complete_of(d):
+    """complete=True：扫完了，且这次答的是唯一候选。False：有截断/超时/读失败，或候选多于 1。
+    与 state 正交——state 答「有没有答案」，complete 答「这答案是不是全集里的唯一一个」。
+    为什么另起一个布尔而不加 partial 状态：脊髓统 RECEIPT_STATES 里的 partial 是
+    「发了但没验证」（t6 审 H3 那批），同名不同义，塞进 state 必然引出消费者歧义。"""
+    if _scan_unfinished(d.get("scan_evidence")) or d.get("incomplete") is True:
+        return False
+    if d.get("truncated") is True or d.get("timed_out") is True or d.get("ax_blocked") is True:
+        return False
+    cand = d.get("candidates_total")
+    if cand is None:
+        cand = next((r.get("candidates_total") for r in (d.get("scan_evidence") or [])
+                     if isinstance(r, dict) and r.get("candidates_total") is not None), None)
+    if isinstance(cand, int) and cand > 1:
+        return False
+    return True
+
+
 def _ensure_receipt(d):
-    """回执必须看得见：layer（哪一层答的）/ source / ms / 降级原因。
+    """回执必须看得见：layer（哪一层答的）/ source / ms / 降级原因 / contract+state（三态）。
     只补字段不改语义；ms 缺失就如实留 None，不编一个数。"""
     if not isinstance(d, dict):
         return d
@@ -157,6 +271,16 @@ def _ensure_receipt(d):
         cand = [s for s, l in _ROUTE_ORDER
                 if l == d.get("layer") or (s == "vision" and d.get("layer") in ("L3v", "L3"))]
         d["layer_ms"] = next((tiers[s] for s in cand if s in tiers), None)
+    if "contract" not in d:
+        d["contract"] = RECEIPT_CONTRACT
+    if "scan_evidence" in d and not d.get("scan_evidence"):
+        d.pop("scan_evidence", None)     # 没有证据行就不留空壳，回执别长噪音
+    _st = _state_of(d)
+    if d.get("state") not in (None, "", _st) and "state_raw" not in d:
+        # 旧字段留档（OCR/轨迹路手写过 state="ok"）：三态字段一律归一，原值放 state_raw。
+        d["state_raw"] = d.get("state")
+    d["state"] = _st
+    d["complete"] = _complete_of(d)
     return d
 
 
@@ -169,103 +293,19 @@ def _json(d, rc=0):
 
 
 # ==== 窗口 ====
-def _pid_of(hwnd):
-    pid = wt.DWORD()
-    u32.GetWindowThreadProcessId(int(hwnd), ctypes.byref(pid))
-    return int(pid.value)
+# 2026-12-13（locate-vision-layer-imports-upper P1）：_pid_of / enum_windows / pick_window
+# 的实现整体下沉到 窗口.py（L1 叶子）。识屏.py / 视觉定位.py 不再为了取一个 rect 反向
+# import 本模块（本模块带 UIA/helper，4479 行）。这里保留同名入口，返回形状与文案不变。
+# pick_window 把本模块当前的 enum_windows 传下去，让 `目标.enum_windows = 假表`
+# 这类旧测试桩继续生效。
+from 窗口 import _pid_of, enum_windows  # noqa: E402
+import 窗口 as _窗口  # noqa: E402
 
 
-def enum_windows():
-    """可见、带标题的顶层窗口（EnumWindows 顺序 = 自顶向下 z 序）"""
-    out = []
+def pick_window(spec, _enum=None):
+    """空=前台；全数字=hwnd；否则标题片段（精确优先，再包含，取 z 序最上；实现见 窗口.py）"""
+    return _窗口.pick_window(spec, _enum=enum_windows if _enum is None else _enum)
 
-    def cb(h, lp):
-        if not u32.IsWindowVisible(h):
-            return True
-        ln = u32.GetWindowTextLengthW(h)
-        if ln <= 0:
-            return True
-        tb = ctypes.create_unicode_buffer(ln + 1)
-        u32.GetWindowTextW(h, tb, ln + 1)
-        c = ctypes.create_unicode_buffer(256)
-        u32.GetClassNameW(h, c, 256)
-        r = wt.RECT()
-        u32.GetWindowRect(h, ctypes.byref(r))
-        out.append({"hwnd": int(h), "title": tb.value, "cls": c.value,
-                    "pid": _pid_of(h),
-                    "rect": [r.left, r.top, r.right - r.left, r.bottom - r.top],
-                    "minimized": bool(u32.IsIconic(h)), "maximized": bool(u32.IsZoomed(h))})
-        return True
-
-    u32.EnumWindows(EnumProc(cb), 0)
-    return out
-
-
-def pick_window(spec):
-    """空=前台；全数字=hwnd；否则标题片段（精确优先，再包含，取 z 序最上）"""
-    if not spec:
-        h = u32.GetForegroundWindow()
-        for w in enum_windows():
-            if w["hwnd"] == int(h):
-                return dict(w, window_from="fg"), None
-        return None, "取不到前台窗口"
-    spec = str(spec).strip()
-    # 「桌面」不能走标题模糊匹配：桌面图标的宿主窗口叫 Program Manager，
-    # 而模糊匹配会先撞上「dsh-pet 桌宠（桌面模式）」（2026-11-26 实测）。
-    _ALIAS = {"桌面": "Program Manager", "desktop": "Program Manager", "程序管理器": "Program Manager"}
-    if spec.lower() in (k.lower() for k in _ALIAS):
-        spec = _ALIAS[[k for k in _ALIAS if k.lower() == spec.lower()][0]]
-    if spec.isdigit():
-        for w in enum_windows():
-            if w["hwnd"] == int(spec):
-                return dict(w, window_from="hwnd"), None
-        return None, "hwnd=%s 不在可见窗口列表里" % spec
-    wins = enum_windows()
-    # 2026-11-29.61：屏幕外窗口优先排除。实测 `--window DSH` 会先撞上一个 rect=(1683,-393)
-    # 的离屏窗口（标题也含 DSH），于是模板命中被判「跨窗口假阳性」、CDP 也对不上 page。
-    # 判据：与虚拟屏幕有交集才算候选；全部离屏时才退回原列表（不改变原来的 z 序取舍）。
-    def _on_screen(w):
-        try:
-            l, t, ww, hh = [int(v) for v in w["rect"]]
-            vx, vy = u32.GetSystemMetrics(76), u32.GetSystemMetrics(77)
-            vw, vh = u32.GetSystemMetrics(78), u32.GetSystemMetrics(79)
-            return (min(l + ww, vx + vw) - max(l, vx) > 0) and (min(t + hh, vy + vh) - max(t, vy) > 0)
-        except Exception:
-            return True
-    # 标题匹配不够用：Windows 11 记事本在本机叫「无标题 - 记事本」，写成 --window Notepad 会一个都找不到
-    # （验收与交接文档里的例子全是英文名）。所以标题不中时再按「进程名 / 窗口类名」认一次。
-    def _by_proc_or_class(w):
-        try:
-            exe = (w.get("exe") or "").lower()
-            if exe and exe == spec.lower().replace(".exe", "") + ".exe":
-                return True
-            if (w.get("cls") or "").lower() == spec.lower():
-                return True
-            return spec.lower() in (w.get("exe") or "").lower()
-        except Exception:
-            return False
-    _all = ([w for w in wins if w["title"] == spec]
-            or [w for w in wins if spec.lower() in w["title"].lower()]
-            or [w for w in wins if _by_proc_or_class(w)])
-
-    def _vis_area(w):
-        try:
-            l, t, ww, hh = [int(v) for v in w["rect"]]
-            vx, vy = u32.GetSystemMetrics(76), u32.GetSystemMetrics(77)
-            vw, vh = u32.GetSystemMetrics(78), u32.GetSystemMetrics(79)
-            return max(0, min(l + ww, vx + vw) - max(l, vx)) * max(0, min(t + hh, vy + vh) - max(t, vy))
-        except Exception:
-            return 0
-    # 2026-11-29.61：屏幕外/大半在屏外的窗口会抢先命中。实测 `--window DSH` 先撞上
-    # dsh-pet 桌宠（rect=1683,-393,1386x1232，屏幕内只露出一角），于是模板命中被判
-    # 「跨窗口假阳性」、CDP 也对不上 page。判据：按「露在屏幕内的面积」从大到小取，
-    # 面积相同才保留原来的 z 序（稳定排序）。
-    hit = [w for w in _all if _vis_area(w) > 0] or _all
-    hit.sort(key=lambda w: -_vis_area(w))
-    if not hit:
-        return None, "没有标题包含「%s」的可见窗口；当前可见：%s" % (
-            spec, "、".join((w["title"][:24] or w["cls"]) for w in wins[:8]))
-    return dict(hit[0], window_from="title"), None
 
 
 # ==== 能力注册表（2026-11-25 卡 task_mww5xtxwizjrnw）====
@@ -411,11 +451,21 @@ _HELP = _get_helper()
 atexit.register(_HELP.kill)
 
 
-def uia_find(win, name, type_=None, cls=None, fuzzy=False, limit=12, budget_ms=150, nth=None):
+# 2026-12-13（batchB2 C1）：uia_find 的 python 兜底预算。只在「helper 本来就要失败」时付这 400ms，
+# 成功路径一次也不会进那个分支，所以 L1 的 150ms 预算不受影响。
+UIA_PY_FALLBACK_BUDGET_MS = 400
+
+
+def uia_find(win, name, type_=None, cls=None, fuzzy=False, limit=12, budget_ms=150, nth=None,
+             py_fallback=True):
     """helper find：默认 FindFirst（服务端过滤，命中即退，不扫全树）；
     只有 --nth 指定第 k 个时才走走树计数（带节点上限）——t3 实测 FindAll(Name) 76ms/节点。
     --fuzzy 才允许「包含」回退（更慢，回执里会带走过的元素数）。
-    budget_ms：单次 UIA 查询硬上限，超了就杀进程降级到视觉（Lead 2026-11-25 要求）。"""
+    budget_ms：单次 UIA 查询硬上限，超了就杀进程降级到视觉（Lead 2026-11-25 要求）。
+    py_fallback：helper 0 命中（或后置过滤把候选剔空）时，用同一 want、同一 exact 语义问一次
+    python 客户端兜底（py_uia_find_guarded，自带 hard_ms 护栏）。命中时 diag["found_by"]=
+    "py_fallback"（否则 "helper"）——调用方据此知道是谁找到的。默认开；调用方紧接着自己会用
+    更大预算问 py 的（_text_anchor、resolve 的 L1）传 False，免得同一趟问两遍。"""
     lim = limit
     if nth is not None:
         lim = max(lim, int(nth) + 1)   # 要第 k 个，返回数组至少得有 k 个
@@ -453,7 +503,44 @@ def uia_find(win, name, type_=None, cls=None, fuzzy=False, limit=12, budget_ms=1
     ax = j.get("ax")
     if isinstance(ax, dict):
         diag["ax"] = ax          # Chromium 类窗口：激活失败时这里带 before/after/verdict/why
-    return j.get("nodes") or [], diag, None
+    nodes = j.get("nodes") or []
+    _raw_n = len(nodes)
+    # 2026-12-13（P0 locate-name-hit-four-engines）：助手 exe 的比对发生在 C# 树遍历里
+    # （.NET UIA PropertyCondition(Name, s) 按 ordinal 全等），python 侧不复现它的扫树方式，
+    # 只把「引擎交回的节点算不算命中」用同一份 match_name 过一遍。exact 判据是 nm==want 的
+    # 超集（多认剥助记键后相等），所以不会把引擎的真命中删掉；fuzzy 判据在引擎里（--fuzzy 走
+    # 包含回退），match_name(mode='fuzzy') 一律放行，交给引擎交回的结果。
+    diag["found_by"] = "helper"
+    _fb_mode = "fuzzy" if fuzzy else "exact"
+    if name:
+        nodes = [n for n in nodes if match_name(n.get("n"), name, mnemonic=True, mode=_fb_mode)]
+    # 2026-12-13（batchB2 C1）：后置过滤只做减法，补不回引擎没交回的候选——helper 按 ordinal 全等
+    # 比较，want='文件' 对真名「文件(F)」直接返回**空候选**，所以 find --by uia 会 rc=1，而同一棵树
+    # --by py 能中。这里在「本来就要失败」的两种情况（helper 空 / 后置过滤剔空）下，用同一 want、
+    # 同一 exact 语义问一次 python 客户端（py_uia_find_guarded 自带 hard_ms 护栏，Chromium 上也杀得掉）。
+    # 三个门都别随手放宽：
+    #   · 只在 miss 分支里跑，成功路径一次也不进——L1 的 150ms 预算不受影响；
+    #   · nth 给了就不兜底：第 k 个的计数语义在 helper 的走树里，换引擎等于换排序；
+    #   · ax_blocked 不兜底：Chromium 类窗口的渲染层树 helper 打不开，python 客户端在 Low IL 下问了
+    #     也 0 命中（resolve :4145 特意不问它的就是这件事）；
+    #   · helper 超时/报错那条路在上面 `if j is None: return` 就返回了，到不了这里，不存在「叠在超时上」。
+    if (not nodes) and name and py_fallback and nth is None \
+            and (diag.get("ax") or {}).get("verdict") != "blocked":
+        pnodes, pdiag, perr = py_uia_find_guarded(win, name, type_, cls,
+                                                  budget_ms=UIA_PY_FALLBACK_BUDGET_MS)
+        pnodes = [n for n in (pnodes or [])
+                  if match_name(n.get("n"), name, mnemonic=True, mode=_fb_mode)][:lim]
+        diag["fallback"] = {"engine": pdiag.get("engine") or "uia-py",
+                            "why": ("helper 返回空候选（ordinal 全等发不回助记键名）" if not _raw_n
+                                    else "后置过滤把 %d 个候选全剔了" % _raw_n),
+                            "budget_ms": UIA_PY_FALLBACK_BUDGET_MS,
+                            "hard_ms": pdiag.get("hard_ms"), "ms": pdiag.get("ms"),
+                            "wall_ms": pdiag.get("wall_ms"), "kind": pdiag.get("kind"),
+                            "err": perr, "n": len(pnodes)}
+        if pnodes:
+            nodes = pnodes
+            diag["found_by"] = "py_fallback"
+    return nodes, diag, None
 
 
 _SEM_KEEP = "_spine_sem_v1"
@@ -516,50 +603,60 @@ def _ctrl_of(win):
     return ctrl
 
 
-def name_dfs(win, needle, cap_nodes=140, budget_ms=60):
+def name_dfs(win, needle, cap_nodes=140, budget_ms=120):
     """深度优先 + 早退找精确同名控件。为什么不用 py_uia_find 的 BFS：同一棵 DSH 树，
     BFS 要遍历完上层所有节点才轮到侧栏（315–453ms / 774 节点），DFS 按文档顺序第 32 个节点就
     命中「插件」Button（31–38ms）。代价是目标在很深的列表里时早退拿不到（实测「已完成」
     200ms 上限内未命中），所以 cap 满了就返回 miss，让调用方回落到原来的 BFS 全树扫。
     不用 auto.Control(Name=...) 的原因：它 miss 时会按全局超时重试到 10s 才抛 LookupError
-    （uiautomation.py:7185），一个不存在的名字能拖死整条 find。"""
+    （uiautomation.py:7185），一个不存在的名字能拖死整条 find。
+
+    2026-12-13（P1 locate-rectcalc-second-l2）：本函数不再自带 DFS。全工程只剩一份
+    「UIA 树按名字 DFS」——矩形推算._dfs；这里只是形状适配（Control → 节点行 + diag），
+    判据仍用本模块的 match_name（剥 Win32 助记键），所以同一棵树两处不会给出相反结论。
+    已知唯一行为差异：同名控件矩形为零时旧代码会继续扫它的子节点，现在直接报 miss
+    （diag["zero_rect"]=True）——调用方本来就会回落到 BFS，结论不变。
+
+    预算 60 → 120ms（同日实测）：_dfs 每个节点经矩形推算._kids 取子（每节点一个线程 + 800ms
+    超时，防 provider 卡死），单节点约 2–3ms，直连 GetChildren 时约 1ms。60ms 在 Notepad
+    （23–31 个节点）上会在命中前截断（改后实测 hit=False/truncated=True，改前 hit=True），
+    120ms 下命中 59–70ms、整树扫完 61 节点约 104–115ms，仍远低于 BFS 315–453ms。
+    """
     t0 = time.perf_counter()
     diag = {"engine": "dfs", "ms": 0, "nodes_seen": 0, "cap_nodes": cap_nodes, "budget_ms": budget_ms}
     root = _ctrl_of(win)
     if not root:
         diag["ms"] = int((time.perf_counter() - t0) * 1000)
         return [], diag, "ControlFromHandle 拿不到 hwnd=%s" % win.get("hwnd")
-    want = (needle or "").strip()
-    stack, seen = [root], 0
-    while stack:
-        if seen >= cap_nodes or (time.perf_counter() - t0) * 1000 > budget_ms:
-            diag["truncated"] = True
-            break
-        c = stack.pop()
-        seen += 1
-        try:
-            nm = c.Name or ""
-        except Exception:
-            nm = ""
-        if nm.strip() == want:
-            try:
-                rr = c.BoundingRectangle
-                rect = [int(rr.left), int(rr.top), int(rr.right - rr.left), int(rr.bottom - rr.top)]
-                node = {"n": nm, "t": (c.ControlTypeName or "").replace("Control", ""),
-                        "c": c.ClassName or "", "r": rect, "off": False, "en": True}
-            except Exception:
-                node = None
-            if node and node["r"][2] > 0 and node["r"][3] > 0:
-                diag.update(ms=int((time.perf_counter() - t0) * 1000), nodes_seen=seen)
-                return [node], diag, None
-        try:
-            kids = c.GetChildren()
-        except Exception:
-            kids = []
-        for k in reversed(kids or []):   # 逆序压栈：弹出时仍是文档顺序
-            stack.append(k)
-    diag.update(ms=int((time.perf_counter() - t0) * 1000), nodes_seen=seen)
-    return [], diag, None
+    try:
+        m = _mod_by_path(_RECT_KEEP, "矩形推算.py")
+        hit, stat = m._dfs(root, (needle or "").strip(), exact=True, budget_ms=budget_ms,
+                           cap=cap_nodes,
+                           match=lambda nm, w: match_name(nm, w, mnemonic=True, mode="exact"))
+    except Exception as e:
+        diag["ms"] = int((time.perf_counter() - t0) * 1000)
+        return [], diag, "矩形推算._dfs 调用失败：%s: %s" % (type(e).__name__, e)
+    # diag 键沿用旧名（调用方读 ms / nodes_seen / truncated），新键是加法：
+    # limit 说明「没扫完」是预算到点(budget)还是节点上限(cap)；blocked 是哪支子树 GetChildren 不返回。
+    diag.update(ms=int((time.perf_counter() - t0) * 1000),
+                nodes_seen=stat.get("nodes") or 0,
+                truncated=bool(stat.get("truncated")),
+                limit=stat.get("limit"), blocked=stat.get("blocked"),
+                named=stat.get("named"))
+    if hit is None:
+        return [], diag, None
+    try:
+        rr = hit.BoundingRectangle
+        node = {"n": hit.Name or "", "t": (hit.ControlTypeName or "").replace("Control", ""),
+                "c": hit.ClassName or "",
+                "r": [int(rr.left), int(rr.top), int(rr.right - rr.left), int(rr.bottom - rr.top)],
+                "off": False, "en": True}
+    except Exception:
+        node = None
+    if node is None or node["r"][2] <= 0 or node["r"][3] <= 0:
+        diag["zero_rect"] = True
+        return [], diag, None
+    return [node], diag, None
 
 
 _MNEMONIC_RE = None
@@ -582,15 +679,49 @@ def strip_mnemonic(s):
     return _MNEMONIC_RE.sub("", s).strip()
 
 
-def name_hits(nm, name):
-    """名字比较：精确相等，或剥掉助记键后相等（两个方向都试，查「文件(F)」也能命中「文件」）。"""
-    if not name:
+def match_name(node_name, want, *, mnemonic=True, mode="exact"):
+    """「这个名字算不算我要找的控件」——全模块唯一判据（P0 locate-name-hit-four-engines）。
+
+    改造前同一件事有四份手写判据、三种语义：helper 的 uia_find（判据在 C# 里）、
+    py_uia_find 走 name_hits（剥助记键后全等）、name_dfs 走 nm.strip()==want（不剥）、
+    _win32_match 走 `tn in nm`（子串、不剥）。结果 want='文件'、真名「文件(F)」时
+    有的引擎认、有的不认，同一输入两次运行能给出不同答案。现在四条路径都调这里，
+    mode 由调用方显式传，不许各引擎自己定：
+
+      exact  —— 全等。mnemonic=True 时额外认「剥掉 Win32 助记键后相等」（两个方向都试）。
+                只剥一侧，不做「两边都剥再比」：那样「另存为(A)」会命中「另存为(B)」，
+                把两个不同控件判成同名，反而要人再给 --nth。
+      substr —— 包含（大小写不敏感，与 _name_controls 原有行为一致），只放一个方向
+                （want ⊂ name），不做反向包含——反向会让「文」命中「文件夹」。
+                mnemonic 在 substr 里**不额外放宽**：把 want 剥成「文件」再去做包含，
+                会让 want='文件(F)' 命中「文件夹」，同树两个不同控件被判同名，比判漏更糟；
+                而「文件 → 文件(F)」这类命中 exact 模式本来就覆盖。
+      fuzzy  —— 判不了，也不该在 python 侧判：模糊语义在 helper 的 C# 树遍历里
+                （uia_find --fuzzy「包含回退」）。这里一律返回 True，即「引擎已经判过，
+                交给引擎交回的结果」，调用方不得用它反推「这个节点一定不是目标」。
+    """
+    nm = node_name or ""
+    wn = (want or "").strip()
+    if not wn:
         return False
-    if nm == name:
+    if mode == "fuzzy":
         return True
-    if not nm:
+    if mode == "substr":
+        return wn.lower() in nm.lower()
+    if mode != "exact":
+        raise ValueError("match_name: 未知 mode=%r（只能是 exact/substr/fuzzy）" % (mode,))
+    if not mnemonic:
+        return nm.strip() == wn
+    if nm == wn:
+        return True
+    if not nm.strip():
         return False
-    return strip_mnemonic(nm) == name or nm == strip_mnemonic(name)
+    return strip_mnemonic(nm) == wn or nm.strip() == strip_mnemonic(wn)
+
+
+def name_hits(nm, name):
+    """兼容旧名：等价 match_name(nm, name, mnemonic=True, mode='exact')。"""
+    return match_name(nm, name, mnemonic=True, mode="exact")
 
 
 def py_uia_find(win, name, type_=None, cls=None, budget_ms=1500, from_desktop=False):
@@ -671,7 +802,10 @@ def py_uia_find(win, name, type_=None, cls=None, budget_ms=1500, from_desktop=Fa
                 nm = ""
             hit = False
             if name:
-                hit = name_hits(nm, name)
+                # 2026-12-13（P0）：判据收敛到 match_name（原来走 name_hits，等价，但现在只有一份实现）。
+                # batchB2 m3：exact 模式会先把 want 首尾空白 strip（旧 name_hits 不 strip）——同属
+                # 「want 归一只有一处」，生产不可达（resolve:3571 已 strip），并在报告里点名。
+                hit = match_name(nm, name, mnemonic=True, mode="exact")
             elif cls:
                 try:
                     hit = cls.lower() in (c.ClassName or "").lower()
@@ -860,6 +994,110 @@ def _scan_fields(diag):
             "truncated": diag.get("truncated")}
 
 
+# ==== 各层扫描证据 → scan_evidence 行（P0 locate-receipt-no-tristate，2026-12-13）====
+# 为什么单独成函数：四条扫描路径各自用不同的字段名报「没扫完」（helper 的 truncated/timed_out、
+# name_dfs 的 dfs_truncated、win32_children 的预算 return False、矩形推算 _dfs 的 stat.truncated），
+# 以前都只落在各自的局部 diag 里，没上抬到回执。这里统一成一行，便于自证脚本直接喂假树验证。
+def _ev_helper(diag, ax_blocked=None):
+    """L1 helper：扫了多少节点、有没有被预算截断 / 超时、AX 树是否根本没交出来。"""
+    diag = diag or {}
+    axd = diag.get("ax") or {}
+    blk = bool(ax_blocked if ax_blocked is not None else (axd.get("verdict") == "blocked"))
+    return _scan_row("L1", nodes_scanned=diag.get("nodes_scanned"),
+                     candidates_total=diag.get("candidates_total"),
+                     truncated=bool(diag.get("truncated")),
+                     timed_out=bool(diag.get("timed_out")),
+                     blocked=blk, note=diag.get("mode"))
+
+
+def _ev_pyuia(diag):
+    """L1b py-uia：截断 / 硬超时。"""
+    diag = diag or {}
+    return _scan_row("L1b", nodes_scanned=diag.get("nodes_scanned"),
+                     candidates_total=diag.get("candidates_total"),
+                     truncated=bool(diag.get("truncated")),
+                     timed_out=(diag.get("kind") == "hard_timeout"))
+
+
+def _text_fail_flags(tr):
+    """文本层这次是「超时 / 读失败」，还是「这层本来就不适用」。
+    返回 (timed_out, failed)。2026-12-13 C1b：原先只认 kind=="timeout"，于是
+    hard_timeout（子进程被杀）/ helper_error（没吐结果）/ error（GetText 抛 COMError）
+    全落成 timed_out=False、failed=False → 回执主动断言 absent，
+    而 why 自己写着「已杀进程／读取失败」——正是 P0 要消灭的同形。
+    vetoed / notfound / 「树里没有 TextPattern」是「这层不适用或确实没有」，不算失败。"""
+    tr = tr or {}
+    kind = str(tr.get("kind") or "").strip()
+    err = str(tr.get("err") or "").strip()
+    if tr.get("walk_truncated") and kind in ("", "unsupported"):
+        return False, False            # 「没扫完」由 truncated 表达，别重复归因成读失败
+    if kind in ("timeout", "hard_timeout"):
+        return True, False
+    if kind in ("helper_error", "error"):
+        return False, True
+    if kind in ("vetoed", "notfound", "unsupported"):
+        return False, False            # 白名单否决 / 整窗确实不含 / 这类窗口没有文本层
+    if kind and err:
+        return False, True             # 兜底：任何带 error 的未知 kind 都不能当「确实没有」
+    return False, False
+
+
+def _ev_text(tr, adiag=None):
+    """L1t 文本层：自身超时 / 读失败 / 走满 cap，以及名字扫描被截断。
+    2026-12-13（P1 locate-text-anchor-replays-name-search）：名字那段不再由 name_dfs /
+    _name_controls 各自扫树，而是「文本层顺手带出的证据表（可能被 CAP/MS 截）+ 锚点补扫一次」，
+    所以截断判据加认 tr.nodes_truncated / adiag.rescan_truncated；nodes_scanned 在有补扫时读
+    rescan_seen（真实扫过的节点数）。
+    note 里留原始 kind（timeout / hard_timeout / helper_error / error），why 与证据行都读得到。"""
+    tr = tr or {}
+    adiag = adiag or {}
+    walk = tr.get("walk_nodes")
+    timed_out, failed = _text_fail_flags(tr)
+    truncated = bool(adiag.get("dfs_truncated") or adiag.get("substr_truncated")
+                     or adiag.get("rescan_truncated")
+                     or tr.get("walk_truncated") or tr.get("nodes_truncated")
+                     or (walk is not None and walk > TEXT_CAP_NODES))
+    if truncated and not timed_out:
+        failed = False     # 已经用 truncated 说清「没扫完」，别再叠一个「读失败」
+    note = ("kind=%s" % tr.get("kind")) if tr.get("kind") else None
+    if tr.get("walk_stop"):
+        note = ("%s/stop=%s" % (note, tr.get("walk_stop"))) if note else ("stop=%s" % tr.get("walk_stop"))
+    seen = adiag.get("dfs_seen")
+    if seen is None:
+        seen = adiag.get("rescan_seen")     # 2026-12-13 P1：名字那段只剩「证据表 / 补扫一次」
+    return _scan_row("L1t",
+                     nodes_scanned=(seen if seen is not None else walk),
+                     candidates_total=adiag.get("exact_candidates"),
+                     truncated=truncated, timed_out=timed_out, failed=failed,
+                     note=note)
+
+
+def _ev_win32(rows, diag=None):
+    """L2 Win32 子窗口：枚举到预算上限就停时 truncated=True（见 win32_children 的 diag 参数）。"""
+    diag = diag or {}
+    return _scan_row("L2", nodes_scanned=diag.get("nodes_scanned", len(rows or [])),
+                     candidates_total=None, truncated=bool(diag.get("truncated")))
+
+
+def _ev_rect(rr):
+    """L1r 矩形推算：locate 的 _dfs 扫了多少节点、是否被预算截断、哪支子树 GetChildren 不返回。
+    2026-12-13（P1）：locate 已把 truncated/blocked/nodes_scanned 抬到顶层，优先读顶层；
+    老副本（只有 chain[0].scan）继续按原路兜底，不删任何读法。"""
+    rr = rr or {}
+    stat = rr.get("scan")
+    if not isinstance(stat, dict):
+        ch = rr.get("chain") or []
+        stat = (ch[0] or {}).get("scan") if ch and isinstance(ch[0], dict) and ch[0] else None
+    if not isinstance(stat, dict):
+        return None
+    trunc = rr.get("truncated") if isinstance(rr.get("truncated"), bool) else stat.get("truncated")
+    blk = rr.get("blocked") if rr.get("blocked") is not None else stat.get("blocked")
+    return _scan_row("L1r", nodes_scanned=rr.get("nodes_scanned", stat.get("nodes")),
+                     candidates_total=0,
+                     truncated=bool(trunc), blocked=bool(blk),
+                     note=("named=%s" % stat.get("named")) if stat.get("named") is not None else None)
+
+
 def _node_receipt(n):
     l, t, w, h = n.get("r") or [0, 0, 0, 0]
     return {"rect": [l, t, w, h], "center": [l + w // 2, t + h // 2],
@@ -868,14 +1106,21 @@ def _node_receipt(n):
 
 
 # ==== L2：Win32 结构 ====
-def win32_children(hwnd, budget_ms=None):
+def win32_children(hwnd, budget_ms=None, diag=None):
     """枚举子窗口。budget_ms 给了就到点停（返回已枚举到的部分）——
-    L2 是兜底层，不让一次枚举把整条 find 拖过预算（L2 预算 60ms）。"""
+    L2 是兜底层，不让一次枚举把整条 find 拖过预算（L2 预算 60ms）。
+
+    2026-12-13（P0 locate-receipt-no-tristate）：回调到点 `return False` 停的时候，
+    「只枚举了一部分」这个事实原先随返回值一起丢了，调用方只能按「没有」处理。
+    传 diag（dict）进来就把这件事写进去：truncated=True / nodes_scanned=已枚举数；
+    不传就与旧行为完全一致（老调用方一行都不用改）。"""
     rows = []
     t0 = time.perf_counter()
 
     def cb(h, lp):
         if budget_ms and (time.perf_counter() - t0) * 1000.0 > budget_ms:
+            if isinstance(diag, dict):
+                diag.update(truncated=True, nodes_scanned=len(rows), budget_ms=budget_ms)
             return False
         c = ctypes.create_unicode_buffer(256)
         u32.GetClassNameW(h, c, 256)
@@ -889,6 +1134,10 @@ def win32_children(hwnd, budget_ms=None):
         return True
 
     u32.EnumChildWindows(wt.HWND(hwnd), EnumProc(cb), 0)
+    if isinstance(diag, dict):
+        diag.setdefault("truncated", False)
+        diag.setdefault("nodes_scanned", len(rows))
+        diag.setdefault("budget_ms", budget_ms)
     return rows
 
 
@@ -900,7 +1149,19 @@ def _win32_match(rows, name, cls):
         if n["r"][2] <= 0 or n["r"][3] <= 0:
             continue
         # 名字与 class 各自独立判：窗口文字为空的子窗（如 Chrome 的 D3D 窗）只能凭 class 命中
-        by_name = bool(tn) and bool((n["n"] or "").strip()) and (n["n"] == tn or tn in n["n"])
+        # 2026-12-13（P0）：子串判据收敛到 match_name（原来是裸 `tn in n["n"]`）。
+        # 口径声明（batchB2 m3，复审要的结论）：substr 是**大小写不敏感**的子串——这是本次有意
+        # 带入的放宽，不是副作用。理由与代价都写在这里，别再当它是「只增」：
+        #   · 收益：英文界面 `--name file` 能找 `File`（Windows 控件名本身就是大小写敏感的字符串，
+        #     用户敲的那几个字通常不是想考大小写）；
+        #   · 代价：同一窗口真同时存在 `File` 和 `file` 时两个都会命中——但这不会变成错点：
+        #     L2 拿到 >1 个候选就走「N 个候选，不猜」（resolve 的 `len(w2) > 1` 分支），
+        #     要人给 --nth / --cls；
+        #   · 边界：exact 模式**不**做大小写折叠（uia_find / py_uia_find / name_dfs 仍是全等），
+        #     即「包含是搜索、全等是身份」，两套语义各自成立；
+        #   · 助记键在 substr 里不额外放宽（见 match_name 的 docstring）。
+        by_name = bool(tn) and bool((n["n"] or "").strip()) and \
+            match_name(n["n"], tn, mnemonic=True, mode="substr")
         by_cls = bool(cn) and cn in (n["c"] or "").lower()
         # 没给 --cls 时，名字也可能就是这个子窗的 class（Chrome 的 D3D 窗文字为空，只有 class）
         if not by_cls and tn and not (n["n"] or "").strip():
@@ -1024,15 +1285,21 @@ def _box_inside_window(box, win_rect, pad=8):
 
 
 def point_identity(x, y):
-    """落点上的 UIA 身份（给视觉命中回填名字）"""
-    j, err = _HELP.call("point --x %d --y %d" % (int(x), int(y)))
-    if j is None:
+    """落点上的 UIA 身份（给视觉命中回填名字）。
+
+    2026-12-13（repair locate-point-identity-three）：不再是第二份实现——转调
+    validate_point(sources=('net',))。**只问 net 这一层**：这条路径的语义就是
+    「helper 说这个点上是谁」，helper 答不上来就返回 None；py / refind 兜底一律不进来，
+    免得「没找到」被兜成「找到」。
+    """
+    r = {}
+    ok, _why, _val = validate_point(x, y, None, "loose", sources=("net",), receipt=r)
+    n = r.get("node")
+    if not ok or not n:
         return None
-    n = (j.get("nodes") or [None])[0]
-    if not n:
-        return None
-    return {"uia_name": n.get("n"), "type": n.get("t"), "class": n.get("c"), "rect": n.get("r"),
-            "engine": "uia-net"}
+    return {"uia_name": n.get("uia_name"), "type": n.get("type"), "class": n.get("class"),
+            "rect": n.get("rect"), "pid": n.get("pid"), "engine": "uia-net",
+            "via": r.get("via") or "net", "relax": r.get("relax") or "none"}
 
 
 # ==== 网页层（CDP，2026-11-25）====
@@ -1654,6 +1921,56 @@ def web_find_css(win, css, timeout_ms=800):
             "url": d.get("url")}
 
 
+# ================================================================ 网页动词的派发前闸（2026-12-13）
+# 债 web-cdp-no-yield-gate：web_click_selector / web_click / web_type / web_key 四个动词以前
+# 在派发前**只查 STOPF**，没有任何闸门调用——她正在打字时，脊髓照样能把字打进网页输入框、
+# 能点网页按钮，全程不触发让位闸（快读.py 的 /click 是同一根因，节点 dcab0a7f 只收口了那一半）。
+# 现在四个动词在「dry=False 且准备发 CDP 事件之前」过**同一份** 闸门.guard_common
+# （提权闸 → 让位闸 → 放行前复核），判据一个字都不在本文件里另写：
+#   · kind 只当标签（写进 闸门.LAST，排障时看是哪条路径问的闸），不参与判定；
+#   · step=1 与 动作_本地._entry_gate 同口径——程序内入口不等首步；连续动作要等就用
+#     序列.wait_gate，不在执行器里写秒数；
+#   · 目标（hwnd/point/keyboard）按 序列._gate_target 的解析链给：点击给字面落点、
+#     打字/按键给焦点窗口——CDP 是往渲染进程注入，落点由页面决定，不按窗口坐标算。
+# 名字带「闸门」是给 测试_动作通道收口 的静态扫描认的（与 动作_本地.py:164 同一约定），
+# 不是给闸门判据打补丁。
+def 闸门_guard(step=1, kind=None, point=None, keyboard=False, hwnd=0):
+    """过 闸门.guard_common，返回 (ok, why, gate_kind)。闸门本身坏了也 fail-closed。"""
+    try:
+        if HERE not in sys.path:
+            sys.path.insert(0, HERE)
+        import 闸门 as _GATE
+        return _GATE.guard_common(step=step, kind=kind, hwnd=hwnd,
+                                  point=point, keyboard=keyboard)
+    except Exception as e:
+        return False, "闸门判定抛异常（%s: %s），判不了就不发" % (type(e).__name__, str(e)[:120]), ""
+
+
+def _web_gate_refused(action, why, gate_kind, **扩展):
+    """网页动词被闸拒时的结构化回执：走 锁回执.闸门拒，与 动作_本地.闸门回执 同一口径。
+
+    kind="gate_blocked"、ok=False、why 说清是哪道闸拒的；退出码语义照 动作_本地.py:187 那套：
+    提权闸 7（确定性拒绝，等也没用）、其余闸 3。sent_events=0 是「一个 CDP 事件都没发」的自证字段。
+    """
+    _rc = 7 if gate_kind == "提权闸" else 3
+    _ext = {"state": "refused",
+            "gate_target": "elev" if _rc == 7 else "yield",
+            "gate_kind": gate_kind or "", "need_user": True,
+            "action": action, "motor": "cdp", "sent_events": 0, "source": "web"}
+    _ext.update(扩展)
+    try:
+        if HERE not in sys.path:
+            sys.path.insert(0, HERE)
+        import 锁回执 as _REC
+        return _REC.闸门拒("web-cdp@%d" % os.getpid(), 为什么=why, rc=_rc, **_ext)
+    except Exception:
+        # 锁回执 自己坏了也得给出同形回执（fail-closed）：回执模块抛异常不许变成「接着发事件」。
+        _d = {"ok": False, "why": why, "kind": "gate_blocked", "rc": _rc,
+              "holder": "", "retry_after_ms": None, "retryable": False, "waiter": ""}
+        _d.update(_ext)
+        return _d
+
+
 def web_click_selector(win, css_sel, dry=True):
     """按 CSS 选择器 CDP 直点（2026-11-28.33）。只对网页壳有效，点前 STOP 检查照旧。"""
     t0 = time.perf_counter()
@@ -1684,6 +2001,13 @@ def web_click_selector(win, css_sel, dry=True):
     if os.path.exists(STOPF):
         return {"ok": False, "source": "web", "tier": "L1s", "why": "STOP 文件存在，未点击",
                 "ms": int((time.perf_counter() - t0) * 1000)}
+    # 派发前闸：dry 分支上面已经返回（不查闸、不发事件、字段不变），这里才是真派发的那条路。
+    _gok, _gwhy, _gk = 闸门_guard(step=1, kind="web_click_selector", point=center)
+    if not _gok:
+        return _web_gate_refused("web_click_selector", _gwhy, _gk, selector=css_sel,
+                                 window=win["title"], hwnd=win["hwnd"], at=center,
+                                 css_point=[round(css[0], 1), round(css[1], 1)],
+                                 ms=int((time.perf_counter() - t0) * 1000))
     c = _cdp_mod().CDP(page["ws"], timeout=5)
     hit_after = None
     try:
@@ -1723,6 +2047,13 @@ def web_type(win, text, selector=None):
     page, perr = web_page_for_window(win)
     if not page:
         return {"ok": False, "source": "web", "why": perr}
+    # 派发前闸：在开 CDP 连接之前就问（连接后第一件事是 focus()，那也是动页面状态）。
+    _gok, _gwhy, _gk = 闸门_guard(step=1, kind="web_type", keyboard=True)
+    if not _gok:
+        return _web_gate_refused("web_type", _gwhy, _gk, chars=len(str(text)),
+                                 window=win.get("title"), hwnd=win.get("hwnd"),
+                                 selector=selector,
+                                 ms=int((time.perf_counter() - t0) * 1000))
     c = _cdp_mod().CDP(page["ws"], timeout=5)
     try:
         if selector:
@@ -1765,6 +2096,12 @@ def web_key(win, key="ENTER"):
         return {"ok": False, "source": "web", "why": "webkey 只认 ENTER/ESC/TAB/BACKSPACE",
                 "key": key}
     vk, name, txt = table[k]
+    # 派发前闸：按键的目标是焦点窗口（与 序列._gate_target 的 key/type 同一条链）。
+    _gok, _gwhy, _gk = 闸门_guard(step=1, kind="web_key", keyboard=True)
+    if not _gok:
+        return _web_gate_refused("web_key", _gwhy, _gk, key=k,
+                                 window=win.get("title"), hwnd=win.get("hwnd"),
+                                 ms=int((time.perf_counter() - t0) * 1000))
     c = _cdp_mod().CDP(page["ws"], timeout=5)
     try:
         c.send("Input.dispatchKeyEvent", type="rawKeyDown", windowsVirtualKeyCode=vk,
@@ -2206,6 +2543,13 @@ def web_click(win, name, nth=0, dry=True, fuzzy=False):
     if os.path.exists(STOPF):
         return {"ok": False, "source": "web", "tier": "L1w", "why": "STOP 文件存在，未点击",
                 "ms": int((time.perf_counter() - t0) * 1000)}
+    # 派发前闸：dry 分支上面已经返回；这里按字面落点问闸（点击的目标就是这个屏幕点）。
+    _gok, _gwhy, _gk = 闸门_guard(step=1, kind="web_click", point=pick["center"])
+    if not _gok:
+        return _web_gate_refused("web_click", _gwhy, _gk, name=name, nth=nth,
+                                 window=win["title"], hwnd=win["hwnd"], at=pick["center"],
+                                 css_point=[round(css[0], 1), round(css[1], 1)],
+                                 ms=int((time.perf_counter() - t0) * 1000))
     try:
         c = _cdp_mod().CDP(page["ws"], timeout=5)
     except Exception as e:
@@ -2247,7 +2591,11 @@ def web_click(win, name, nth=0, dry=True, fuzzy=False):
 # 缓存的是「屏幕矩形 + name/class/type 指纹」，每次命中前用坐标回点验身份，错位就立刻重查。
 # 失效策略：① 校验不过（窗口移动/控件换位/名字变了）→ 删条目重查；② TTL 30 分钟；
 #           ③ 同 key 重写（窗口标题或 hwnd 变即换 key，不会串窗口）。
-# 开关：SPINE_L0_CACHE=0 关掉；默认开。
+#           ④ 2026-12-13（修 locate-l0-cache-unfalsifiable / P1）：命中前复核**窗口实时标题**
+#              与写入时标题（同 租约.norm_window 口径）；不符/老条目没存标题/窗口没了 → 删条目 miss。
+#           ⑤ 显式失效口 l0_invalidate(hwnd=|key=) / l0_clear()：内存 + 文件一起清，CLI 为
+#              `python 目标.py l0invalidate [--hwnd N|--key K]`、`python 目标.py l0clear`。
+# 开关：SPINE_L0=off 彻底关掉（调试用，完全不读也不写）；老口径 SPINE_L0_CACHE=0 继续认；默认开。
 L0_FILE = os.path.join(BASE, "目标缓存.json")
 L0_TTL_S = 1800
 _L0_KEEP = "_spine_target_l0_v1"
@@ -2268,7 +2616,53 @@ def _l0_store():
 
 
 def _l0_enabled():
+    # 2026-12-13：SPINE_L0=off 是「彻底关掉 L0」的调试开关（不读缓存、不写缓存、不校验）；
+    # 老口径 SPINE_L0_CACHE=0 继续认，避免既有脚本/文档失效。
+    v = str(os.environ.get("SPINE_L0", "") or "").strip().lower()
+    if v in ("off", "0", "false", "no", "disable", "disabled"):
+        return False
     return os.environ.get("SPINE_L0_CACHE", "1") != "0"
+
+
+def _l0_norm_window(w):
+    """窗口标题归一化：与 租约.norm_window 同一份口径（去未保存 `*` / 压缩空白 / 小写）。
+
+    租约.py 起不来时（单文件拷出去跑）退到同款本地实现——判据不能因为少个 import 就换一套。
+    """
+    if _LEASE_WIN is not None:
+        try:
+            return _LEASE_WIN.norm_window(w)
+        except Exception:
+            pass
+    s = str(w or "").strip()
+    while s[:1] in ("*", " "):
+        s = s[1:].strip()
+    return " ".join(s.split()).lower()
+
+
+def _l0_win_title_now(hwnd):
+    """窗口 hwnd 的**当前**标题（Win32 实时读）。读不到（窗口销毁/无标题/接口失败）返回 None。
+
+    为什么不用调用方传进来的 win["title"]：条目 key 里就是它，拿它复核等于自己证明自己。
+    这条债的根因正是「陈旧 win 快照 + 内存缓存」互相背书。
+    """
+    try:
+        h = int(hwnd or 0)
+    except Exception:
+        return None
+    if not h:
+        return None
+    try:
+        if not u32.IsWindow(ctypes.c_void_p(h)):
+            return None
+        n = int(u32.GetWindowTextLengthW(ctypes.c_void_p(h)) or 0)
+        if n <= 0:
+            return None
+        buf = ctypes.create_unicode_buffer(n + 2)
+        u32.GetWindowTextW(ctypes.c_void_p(h), buf, n + 2)
+        return buf.value
+    except Exception:
+        return None
 
 
 def _l0_key(win, name, cls, type_, nth, fuzzy):
@@ -2309,7 +2703,18 @@ def _l0_save():
             pass
 
 
-def _py_point(x, y):
+# ==== 落点身份：唯一实现（2026-12-13 repair locate-point-identity-three）====
+# 背景：「这个坐标下到底是哪个控件」原来写了三遍，判据宽严不同——
+#   point_identity 只问 helper 的 point；_l0_validate 走 py→net→refind 三级链并带
+#   +same-rect / +child 两级放宽。视觉回填用第一份、L0 缓存校验用第三份，
+#   读回执看不出「identity 通过」是哪种强度。现在只有 validate_point 一份：
+#   py     = python ControlFromPoint（Medium IL 1–3ms）
+#   net    = helper ElementFromPoint（.NET；本机常被拒：「拒绝访问」）
+#   refind = 按缓存条目的 hwnd+name 再精确 FindFirst 一次（只在 py/net 都答不上来时用）
+# level='strict' 只认精确身份；'loose' 额外允许 +same-rect / +child（_l0_validate 原语义）。
+# sources 只给薄包装用：point_identity 锁 ('net',)，_py_point 锁 ('py',)——保证
+# 「原来只问 helper」的路径不会被 refind 兜底成「找到了」。
+def _point_py_raw(x, y):
     """python 客户端的落点身份（ControlFromPoint）。它在 Medium IL 桌面会话里 1–3ms，
     但 Low IL 沙箱会抛 E_ACCESSDENIED——所以只当第一选择，失败就往下走。"""
     try:
@@ -2337,108 +2742,164 @@ def _py_point(x, y):
         return None, "%s: %s" % (type(e).__name__, str(e)[:80])
 
 
-def _l0_validate(entry, center):
-    """用落点回点验身份：还是同一个控件才算缓存有效。
-    顺序：① python ControlFromPoint（Medium IL ~1–3ms）② helper point（.NET ElementFromPoint）
-          ③ 两者都被拒时，退到 helper 精确 FindFirst 复核名字+矩形（~15ms，仍是有效校验，
-             只是回执会注明 validator=refind，不冒充 ControlFromPoint）。"""
-    x, y = int(center[0]), int(center[1])
+def _point_net_raw(x, y, timeout=4.0):
+    """helper 的落点身份（.NET ElementFromPoint）。返回的节点带 pid 时一并带回来——
+    旧代码在 net 这一档把 pid 丢了，等于同一份判据在两档宽严不同。"""
+    j, err = _HELP.call("point --x %d --y %d" % (int(x), int(y)), timeout=timeout)
+    if j is None:
+        return None, err
+    n = (j.get("nodes") or [None])[0]
+    if not n:
+        return None, "落点 (x=%d,y=%d) 上没有 UIA 元素" % (int(x), int(y))
+    return {"uia_name": n.get("n"), "class": n.get("c"), "type": n.get("t"),
+            "rect": n.get("r"), "pid": n.get("pid")}, None
+
+
+def validate_point(x, y, want=None, level="strict", sources=None, receipt=None, net_timeout=4.0):
+    """落点身份的唯一实现。返回 (ok, why, validator)——与旧 _l0_validate 同形。
+
+    want:  缓存条目（_l0_put 写的 entry）或同形 dict。None = 只问「落点是谁」，不做身份比对。
+    level: 'strict' 只认精确身份；'loose' 额外允许 +same-rect / +child 两级放宽。
+    sources: None = py→net→refind 全链；('net',) / ('py',) = 只问那一层（薄包装用）。
+    receipt: 可选 dict，就地写入 via(py|net|refind|none) 与 relax(none|same-rect|child)，
+             回执据此把「identity 的强度」显示出来。
+    net_timeout: helper point 等待上限（旧 _l0_validate 用 0.35s；point_identity 用默认 4s）。
+    """
+    x, y = int(x), int(y)
+    lvl = "loose" if str(level).lower() == "loose" else "strict"
+    srcs = tuple(sources) if sources else ("py", "net", "refind")
+    box = receipt if isinstance(receipt, dict) else None
+    label = {"py": "ControlFromPoint(py)", "net": "ControlFromPoint(net)", "refind": "refind"}
+
+    def _mark(via, relax, node=None, why=None):
+        if box is not None:
+            box["via"] = via
+            box["relax"] = relax
+            box["node"] = node
+            box["level"] = lvl
+            if why is not None:
+                box["why"] = why
 
     def compare(n, how):
+        """一条落点节点 vs 缓存条目。返回 (ok, why, relax)；relax ∈ none/same-rect/child。"""
         r = n.get("rect") or n.get("r") or [0, 0, 0, 0]
         if r[2] <= 0 or r[3] <= 0:
-            return False, "落点元素没有有效矩形 %s" % (r,), how
+            return False, "落点元素没有有效矩形 %s" % (r,), "none"
         if not (r[0] <= x <= r[0] + r[2] and r[1] <= y <= r[1] + r[3]):
-            return False, "落点不在元素矩形 %s 内（落点元素 %r/%r/%r pid=%s）" \
-                % (r, _short(n.get("uia_name"), 24), n.get("class"), n.get("type"), n.get("pid")), how
+            return False, "落点不在元素矩形 %s 内（落点元素 %r/%r/%r pid=%s）"                 % (r, _short(n.get("uia_name"), 24), n.get("class"), n.get("type"), n.get("pid")), "none"
         nm, cl, ty = n.get("uia_name"), n.get("class"), n.get("type")
-        ep, np_ = int(entry.get("pid") or 0), int(n.get("pid") or 0)
+        ep, np_ = int(want.get("pid") or 0), int(n.get("pid") or 0)
         if ep and np_ and ep != np_:
             # 落点是别的进程的窗口：目标已被遮挡或挪走。这一条比名字比对更硬——
-            # 名字可以重名，进程不会（本机 2026-11-25 就是靠它发现「确定」按钮被一个
+            # 名字可以重名，进程不会（2026-11-25 就是靠它发现「确定」按钮被一个
             # explorer.exe 崩溃对话框盖住，落点其实属于 explorer.exe）。
-            return False, "落点属于另一个进程（pid %d，目标是 pid %d）——目标被遮挡或挪走" % (np_, ep), how
+            return False, "落点属于另一个进程（pid %d，目标是 pid %d）——目标被遮挡或挪走" % (np_, ep), "none"
+
         def _nn(v):
-            # UIA 名字常带装饰：落点回读可能是「/确定」而缓存是「确定」（2026-11-25 实测本机
-            # 崩溃对话框的按钮就是这种）。去掉首尾标点/空白后比较。
+            # UIA 名字常带装饰：落点回读可能是「/确定」而缓存是「确定」。
             return (v or "").strip().strip("/\\|·•-—_ ").strip()
 
         def _agree(a, b):
-            # 点出来的元素常常读不到 class/type（ControlFromPoint 返回的元素属性是空的）；
-            # 一边为空就当「不知道」，不拿它判否——名字+pid+矩形包含已经够硬。
+            # 点出来的元素常常读不到 class/type；一边为空就当「不知道」，不拿它判否。
             return (not a) or (not b) or a == b
 
-        # 2026-11-28（全面测试）：Edit/Document 的 UIA Name 就是内容本身——记事本里打几个字，
-        # name 就从「文本编辑器」变成「脊髓测试 ABC 123」，拿它做身份比对必然失效、每次都判
-        # l0_stale，然后靠 class=Edit 兜底重查（多花一次搜索）。对这两类只比 pid + 矩形 + class/type。
+        # Edit/Document 的 UIA Name 就是内容本身——只比 pid + 矩形 + class/type。
         _CONTENT_TYPES = ("EditControl", "DocumentControl")
-        _content_ident = ty in _CONTENT_TYPES and (entry.get("type") or "") in _CONTENT_TYPES
-        # 2026-12-02（t6 审 B4）：去掉 (not entry.get("name"))——缓存条目自己没名字时，
-        # 这里一律放行名字比对，等于读侧照旧认空名字条目（写入侧 2397 已治，读侧不能留口）。
-        # 与 l0_lookup 里的 name_empty 早退闸同一条件，两处一起收紧。
-        name_ok = _content_ident or (_nn(nm) == _nn(entry.get("name")))
+        _content_ident = ty in _CONTENT_TYPES and (want.get("type") or "") in _CONTENT_TYPES
+        name_ok = _content_ident or (_nn(nm) == _nn(want.get("name")))
         same = (name_ok and (_content_ident or _nn(nm) != "")
-                and _agree(entry.get("cls"), cl) and _agree(entry.get("type"), ty))
+                and _agree(want.get("cls"), cl) and _agree(want.get("type"), ty))
         if same:
             if _content_ident:
                 return (True, "落点身份一致（%s，名字是控件内容、不作比对，按 pid+矩形+类型认）"
-                        % (ty or entry.get("type")), how)
-            return True, "落点身份一致（%s/%s）" % (ty or entry.get("type"), _short(nm, 30)), how
-        # 点在树/列表/面板上时，ControlFromPoint 命中的是容器里的**子元素**（行、单元格、子窗格），
-        # 不是容器本身。只要子元素矩形完整落在缓存矩形内，就说明那个容器还在原位——
-        # 这时 validator 注明 +child，不冒充精确身份命中。
-        # 2026-11-25（复核指出的中危）：原判据只看「包含」，于是同位置同大小但换成另一个控件
-        # 也会被判命中。收紧一条：缓存矩形面积必须至少是落点元素的 4 倍，才算「容器仍在原位」；
-        # 同尺寸/近尺寸的元素不再走 +child（会重查，慢一点但不会点错）。
-        # 2026-11-28（全面测试）：UIA 对 Edit/Document 的回读不稳定——同一个编辑区
-        # 有时给 name=「文本编辑器」、type 空，有时给 name=内容（「脊髓测试 ABC 123」）、type=Pane。
-        # 名字变了但 pid 相同、矩形逐边差 ≤2px 时，就是同一个控件。标 +same-rect 说明为何放宽。
-        cr = entry.get("rect") or [0, 0, 0, 0]
+                        % (ty or want.get("type")), "none")
+            return True, "落点身份一致（%s/%s）" % (ty or want.get("type"), _short(nm, 30)), "none"
+        if lvl != "loose":
+            return False, "落点元素名字/类型变了（%r/%r ≠ 缓存 %r/%r；strict 不放宽）"                 % (_short(nm, 20), ty, _short(want.get("name"), 20), want.get("type")), "none"
+        # +same-rect：UIA 对 Edit/Document 的回读不稳定，pid 相同、矩形逐边差 ≤2px 就是同一个控件。
+        cr = want.get("rect") or [0, 0, 0, 0]
         if (ep and np_ and ep == np_ and cr[2] > 0 and cr[3] > 0 and r[2] > 0 and r[3] > 0
                 and abs(cr[0] - r[0]) <= 2 and abs(cr[1] - r[1]) <= 2
                 and abs(cr[2] - r[2]) <= 2 and abs(cr[3] - r[3]) <= 2):
             return (True, "落点矩形与缓存完全一致（%s），名字变了但仍是同一个控件"
-                    % _short(nm, 24), how + "+same-rect")
+                    % _short(nm, 24), "same-rect")
+        # +child：点在容器里的子元素上，子元素完整落在缓存矩形内且容器面积 ≥ 4 倍。
         if (cr[2] > 0 and cr[3] > 0
                 and r[0] >= cr[0] and r[1] >= cr[1]
                 and r[0] + r[2] <= cr[0] + cr[2] and r[1] + r[3] <= cr[1] + cr[3]
                 and cr[2] * cr[3] >= 4 * (r[2] * r[3])):
             return (True, "落点命中容器内的子元素（%s/%s），容器仍在原位"
-                    % (ty, _short(nm, 24)), how + "+child")
-        return False, "落点元素名字/类型变了（%r/%r ≠ 缓存 %r/%r）" \
-            % (_short(nm, 20), ty, _short(entry.get("name"), 20), entry.get("type")), how
+                    % (ty, _short(nm, 24)), "child")
+        return False, "落点元素名字/类型变了（%r/%r ≠ 缓存 %r/%r）"             % (_short(nm, 20), ty, _short(want.get("name"), 20), want.get("type")), "none"
 
-    n, err = _py_point(x, y)
-    if n:
-        return compare(n, "ControlFromPoint(py)")
-    j, jerr = _HELP.call("point --x %d --y %d" % (x, y), timeout=0.35)
-    if j:
-        nn = (j.get("nodes") or [None])[0]
-        if nn:
-            n2 = {"uia_name": nn.get("n"), "class": nn.get("c"), "type": nn.get("t"), "rect": nn.get("r")}
-            return compare(n2, "ControlFromPoint(net)")
-        err = "落点 (x=%d,y=%d) 上没有 UIA 元素" % (x, y)
-    elif jerr:
-        err = jerr
-    # ③ 两种落点查询都被拒（本机 Medium IL 下 .NET ElementFromPoint 报拒绝访问）：
-    # 退到「精确名字再 FindFirst 一次」，名字+矩形都对得上也算还在原地；
-    # validator 如实写 refind，不冒充 ControlFromPoint。
-    if entry.get("name") and entry.get("hwnd"):
-        j2, jerr2 = _HELP.call("find --hwnd %s --name %s" % (entry["hwnd"], entry["name"]), timeout=1.5)
-        if j2:
-            nodes = j2.get("nodes") or []
-            if len(nodes) == 1:
-                nn = nodes[0]
-                n3 = {"uia_name": nn.get("n"), "class": nn.get("c"), "type": nn.get("t"), "rect": nn.get("r")}
-                ok3, why3, _ = compare(n3, "refind")
-                if ok3:
-                    return True, "精确 FindFirst 复核一致（%s）" % _short(nn.get("n"), 30), "refind"
-                return False, why3, "refind"
-            if len(nodes) > 1:
-                return False, "同名 %d 个，无法用 refind 定位到原控件" % len(nodes), "refind"
-        elif jerr2:
-            err = err or jerr2
+    err = None
+    for via in srcs:
+        node, e = None, None
+        if via == "py":
+            node, e = _point_py_raw(x, y)
+        elif via == "net":
+            node, e = _point_net_raw(x, y, timeout=net_timeout)
+        elif via == "refind":
+            if not (want and want.get("name") and want.get("hwnd")):
+                continue
+            j2, e = _HELP.call("find --hwnd %s --name %s" % (want["hwnd"], want["name"]), timeout=1.5)
+            if j2:
+                nodes = j2.get("nodes") or []
+                if len(nodes) == 1:
+                    nn = nodes[0]
+                    node = {"uia_name": nn.get("n"), "class": nn.get("c"), "type": nn.get("t"),
+                            "rect": nn.get("r"), "pid": nn.get("pid")}
+                    e = None
+                elif len(nodes) > 1:
+                    _mark("refind", "none", None, "同名 %d 个" % len(nodes))
+                    return False, "同名 %d 个，无法用 refind 定位到原控件" % len(nodes), "refind"
+                else:
+                    e = "refind 没找到同名控件"
+            else:
+                e = e or "refind 查询失败"
+        else:
+            continue
+        if node is not None:
+            if want is None:
+                _mark(via, "none", node)
+                nm = _short(node.get("uia_name"), 30) or node.get("class") or node.get("type") or "无名元素"
+                return True, "落点身份：%s（%s）" % (nm, label[via]), label[via]
+            ok, why, relax = compare(node, label[via])
+            _mark(via, relax, node, why)
+            if via == "refind":
+                if ok:
+                    return True, "精确 FindFirst 复核一致（%s）" % _short(node.get("uia_name"), 30), "refind"
+                return False, why, "refind"
+            return ok, why, label[via] + ("" if relax == "none" else "+" + relax)
+        if e:
+            err = e
+    # 没有一层给出节点：py/net 都被拒、refind 也没找到。
+    _mark("none", "none", None, err)
+    if want is None:
+        return False, "落点没有 UIA 身份：%s" % (err or "没有可用的落点查询"), "none"
     return False, "落点校验不可用：%s" % (err or "两种落点查询都被拒"), "none"
+
+
+def _py_point(x, y):
+    """python 客户端的落点身份（ControlFromPoint）——薄包装，转调 validate_point(sources=('py',))。
+    保留函数名/签名/返回形状（node, err）：视觉回填、_测试_t7_b4 等旧调用点还在用。"""
+    r = {}
+    ok, why, _val = validate_point(x, y, None, "loose", sources=("py",), receipt=r)
+    n = r.get("node")
+    if not ok or not n:
+        return None, (r.get("why") or why or "ControlFromPoint 返回空")
+    n = dict(n)
+    n["via"], n["relax"] = r.get("via") or "py", r.get("relax") or "none"
+    return n, None
+
+
+def _l0_validate(entry, center, receipt=None):
+    """L0 缓存校验——薄包装，转调 validate_point(want=entry, level='loose')。
+    与原实现同语义：py→net→refind 三级链 + same-rect/child 两级放宽 + pid 判据；
+    返回 (ok, why, validator) 形状不变。receipt 非空时就地写入 via/relax。"""
+    return validate_point(int(center[0]), int(center[1]), want=entry, level="loose",
+                          net_timeout=0.35, receipt=receipt)
+
 
 
 def _l0_put(win, name, cls_opt, type_opt, nth, fuzzy, rect, center, source, ident=None):
@@ -2497,6 +2958,40 @@ def l0_lookup(win, name, cls_opt, type_opt, nth_idx, fuzzy, why, degraded):
         st.stat["miss"] += 1
         why.append("L0: 缓存过期（>%ds），重查" % L0_TTL_S)
         return None
+    # 2026-12-13（修 locate-l0-cache-unfalsifiable / P1）：命中前复核「窗口标题还是写入时那个吗」。
+    # 为什么必须做：key 里带的是**调用方传进来的** title，调用方手里若是陈旧 win 快照
+    # （感官/钩子/上一次 resolve 的结果），key 照样对得上，缓存就把旧矩形当新事实返回；
+    # 而且条目常驻 sys.modules，删文件也清不掉内存——stale 被钉死在进程里。
+    # 所以这里不信 win["title"]，只信 Win32 实时读的标题；归一化与 租约.norm_window 同一份。
+    _t_want = e.get("win")
+    if not isinstance(_t_want, str) or not _t_want.strip():
+        st.entries.pop(k, None)
+        st.stat["stale"] += 1
+        st.dirty = True
+        _l0_save()
+        degraded.append("l0_stale")
+        why.append("L0: 条目没存写入时窗口标题（2026-12-13 之前的老条目），无法复核标题是否已变——清掉重查")
+        return None
+    _t_now = _l0_win_title_now(e.get("hwnd"))
+    if _t_now is None:
+        st.entries.pop(k, None)
+        st.stat["stale"] += 1
+        st.dirty = True
+        _l0_save()
+        degraded.append("l0_stale")
+        why.append("L0: 取不到窗口 hwnd=%s 的实时标题（窗口已销毁/无标题），缓存不可复核——清掉重查"
+                   % e.get("hwnd"))
+        return None
+    if _l0_norm_window(_t_want) != _l0_norm_window(_t_now):
+        st.entries.pop(k, None)
+        st.stat["stale"] += 1
+        st.dirty = True
+        _l0_save()
+        degraded.append("l0_stale")
+        degraded.append("l0_title_changed")
+        why.append("L0: 窗口标题已变（写入时 %r → 现在 %r），条目指向的控件不再是当初那个——清掉重查"
+                   % (_short(_t_want, 40), _short(_t_now, 40)))
+        return None
     t0 = time.perf_counter()
     # 2026-12-02（t6 审 B4）：缓存条目自己没名字、而这次查询是有名字的 —— 这条缓存拿不出
     # 「同名同物」的证据，一律不采信。写入侧 2397 治的是同一个洞，读侧照旧认就等于没治：
@@ -2511,7 +3006,8 @@ def l0_lookup(win, name, cls_opt, type_opt, nth_idx, fuzzy, why, degraded):
         degraded.append("l0_stale")
         why.append("L0: 缓存条目没有名字（name_empty），拿不出「同名同物」的证据——清掉重查")
         return None
-    ok, vwhy, validator = _l0_validate(e, e["center"])
+    _vrc = {}
+    ok, vwhy, validator = _l0_validate(e, e["center"], receipt=_vrc)
     vms = int((time.perf_counter() - t0) * 1000)
     if not ok:
         st.entries.pop(k, None)
@@ -2528,7 +3024,98 @@ def l0_lookup(win, name, cls_opt, type_opt, nth_idx, fuzzy, why, degraded):
     e["last_hit"] = time.time()
     st.dirty = True
     _l0_save()
-    return {"entry": e, "vms": vms, "why": vwhy, "validator": validator}
+    return {"entry": e, "vms": vms, "why": vwhy, "validator": validator,
+            "via": _vrc.get("via"), "relax": _vrc.get("relax"), "level": _vrc.get("level"),
+            "title_recheck": {"want": _t_want, "now": _t_now, "ok": True}}
+
+
+def _l0_file_prune(key=None, hwnd=None):
+    """只动磁盘上的 目标缓存.json：按同一判据删条目；删空了直接删文件。
+
+    为什么不走 _l0_save()：那是把**本进程内存里的全量 entries** 覆盖写回，会顺手抹掉
+    别的常驻进程（反射服务）刚写进去的条目。失效只该删指定范围，不该重写整个文件。
+    返回 {"removed": n, "action": "deleted|rewritten|no_file|failed"}。
+    """
+    try:
+        with open(L0_FILE, encoding="utf-8") as f:
+            d = json.load(f) or {}
+    except FileNotFoundError:
+        return {"removed": 0, "action": "no_file"}
+    except Exception:
+        return {"removed": 0, "action": "failed"}
+    ents = d.get("entries") or {}
+    before = len(ents)
+    if key:
+        ents.pop(key, None)
+    elif hwnd is not None:
+        try:
+            h = int(hwnd or 0)
+        except Exception:
+            h = -1
+        for k in [k for k, v in list(ents.items())
+                  if int((v or {}).get("hwnd") or 0) == h]:
+            ents.pop(k, None)
+    else:
+        ents.clear()
+    d["entries"] = ents
+    try:
+        if not ents:
+            os.unlink(L0_FILE)
+            return {"removed": before, "action": "deleted"}
+        tmp = L0_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False)
+        os.replace(tmp, L0_FILE)
+        return {"removed": before - len(ents), "action": "rewritten"}
+    except Exception:
+        return {"removed": before - len(ents), "action": "failed"}
+
+
+def l0_invalidate(hwnd=None, key=None):
+    """显式失效口（2026-12-13，修 locate-l0-cache-unfalsifiable / P1）。
+
+    语义（优先级从高到低）：
+      key=…   只删这一条（_l0_put 的返回值就是 key）；
+      hwnd=…  删这扇窗的全部条目；
+      都不给  全清（等价 l0_clear()）。
+    内存与文件一起动：内存 entries 删掉、stat 记 invalidate、磁盘按同一判据裁剪
+    （删空就 unlink 目标缓存.json）。返回 {"ok","removed","file"}，removed 是内存里删条数。
+
+    跨进程边界（说清）：本函数只清**调用进程**的内存 + 共享文件。别的常驻进程
+    （反射服务）内存里那份拷贝不受影响——要它立刻认，让它调本函数（/l0invalidate），
+    或用 SPINE_L0=off 重启。这正是「删文件也清不掉内存」剩下的那一半，绕不过去，
+    只能靠每个进程各有一个失效口；而命中复核（l0_lookup）保证即使它不调，也不会报旧值。
+    """
+    st = _l0_store()
+    _l0_load()
+    removed = 0
+    if key:
+        if key in st.entries:
+            st.entries.pop(key, None)
+            removed = 1
+    elif hwnd is not None:
+        try:
+            h = int(hwnd or 0)
+        except Exception:
+            h = -1
+        for k in [k for k, v in list(st.entries.items())
+                  if int((v or {}).get("hwnd") or 0) == h]:
+            st.entries.pop(k, None)
+            removed += 1
+    else:
+        removed = len(st.entries)
+        st.entries.clear()
+    st.stat["invalidate"] = int(st.stat.get("invalidate") or 0) + 1
+    # 这里**不调 _l0_save()**：那是「本进程内存全量覆盖写回」，会顺手抹掉别的常驻进程
+    # （反射服务）刚写进文件的条目。失效只该删指定范围，磁盘交给 _l0_file_prune 按同一判据裁剪。
+    st.dirty = False
+    f = _l0_file_prune(key=key, hwnd=hwnd)
+    return {"ok": True, "removed": removed, "file": f}
+
+
+def l0_clear():
+    """彻底清空 L0（内存 + 文件）。调试/测试入口；等价 l0_invalidate() 全清。"""
+    return l0_invalidate()
 
 
 def _l0_receipt(hit0, base, tiers, nth_idx, t0, note=""):
@@ -2542,6 +3129,7 @@ def _l0_receipt(hit0, base, tiers, nth_idx, t0, note=""):
                       ms=int((time.perf_counter() - t0) * 1000), tiers=tiers, nth=nth_idx,
                       candidates=1, cache={"state": "hit", "age_ms": age_ms,
                                            "validate_ms": vms, "validated": hit0.get("validator"),
+                                           "title_recheck": hit0.get("title_recheck"),
                                            "hits": e0.get("hits")},
                       uia_identity={"uia_name": _short(e0.get("name")), "type": e0.get("type"),
                                     "class": e0.get("cls"), "engine": "l0-cache"},
@@ -2594,10 +3182,9 @@ def _lib_save(d, why):
     try:
         _elib().save(d, LEARNED)
     except Exception:
-        tmp = LEARNED + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(d, f, ensure_ascii=False, indent=1)
-        os.replace(tmp, LEARNED)
+        # 2026-12-13（element-store-bare-writes）：兜底不再自己 open(...,"w")+os.replace——
+        # 那次写会绕过 <库>.lock。这次改用元素库自己的原子写（唯一临时名 + fsync + replace）。
+        _elib().save_raw(d, LEARNED)
     return {"action": why, "items": len(d.get("items") or []), "version": d.get("version"),
             "windows": len(d.get("windows") or {}), "backup": os.path.basename(BACKFILL_BAK)}
 
@@ -2732,6 +3319,13 @@ TEXT_CAP_NODES = 400
 TEXT_TIMEOUT_MS = 300      # 软预算：COM 步骤之间检查，超了就按 text_miss 降级（单次 COM 调用没法抢占）
 TEXT_CAP_MS = 2000         # 硬天花板：文本层总耗时到这儿一定放弃
 TEXT_NEAR_PX = 40          # 字形框中点离 anchor 中点多少像素内算「指的就是它」
+# 2026-12-13（P1 locate-text-anchor-replays-name-search）：锚点不许把名字查找再跑一遍。
+# 文本层本来就要 BFS 一遍树才找到 TextPattern 节点——顺手把「带名字的节点」记下来当证据
+# （TEXT_EVIDENCE_CAP/MS 只是给这张样例表的上下限，不是全树保证），_text_anchor 先在证据里判，
+# 判不出候选才允许补扫一次（TEXT_RESCAN_BUDGET_MS，整次 find 只此一次）。
+TEXT_EVIDENCE_CAP = 160
+TEXT_EVIDENCE_MS = 120
+TEXT_RESCAN_BUDGET_MS = 220
 
 # 2026-11-25 文本层快速否决（cls 白名单）：
 # 没有 TextPattern 的窗口不值得进 UIA 遍历。本机实测 Tk 窗口（TkTopLevel）一次 _text_probe
@@ -2786,15 +3380,23 @@ def _merge_line_rects(rects):
     return [l, t, r - l, btm - t]
 
 
-def _text_probe(win, needle, timeout_ms=TEXT_TIMEOUT_MS, cap=TEXT_CAP_NODES, ignore_case=True):
+def _text_probe(win, needle, timeout_ms=TEXT_TIMEOUT_MS, cap=TEXT_CAP_NODES, ignore_case=True,
+                collect_nodes=False):
     """文本层探针（**主线程内联**跑，不起线程）。
 
     为什么不起线程：uiautomation/comtypes 的 UIA 对象在主线程建，扔进 worker 线程用会卡住
     （实测 3000ms 都不回，而内联同一窗口 50ms 出结果）——COM 套间不是跨线程随便用的。
     代价是超时只能在 COM 步骤之间检查（软预算），所以这里不做任何 500ms 级的 range 变异操作。
 
+    collect_nodes=True（2026-12-13 P1 locate-text-anchor-replays-name-search）：本探针本来
+    就要 BFS 一遍树找 TextPattern 节点，顺手把「带名字的节点」记成 evidence 交给 _text_anchor，
+    免得锚点再把名字查找从头跑 4~5 遍。证据是**样例表**不是全树：walk 时见过的都记，
+    关键路径（读文本/FindText/rect）做完后还有软预算，再用 up to TEXT_EVIDENCE_MS 继续 BFS，
+    上限 TEXT_EVIDENCE_CAP 个，超了置 nodes_truncated。env SPINE_TEXT_EVIDENCE=0 关掉。
+
     返回：{ok, kind, err, chars, text_matches, range_text, glyph_trusted, rect, glyph,
-           open_ms, walk_ms, text_ms, find_ms, ms, text_node}
+           open_ms, walk_ms, text_ms, find_ms, ms, text_node,
+           nodes(collect_nodes 时), nodes_ms, nodes_truncated}
     """
     out = {"ok": False, "kind": None, "err": None, "budget_mode": "stepwise"}
     t0 = time.perf_counter()
@@ -2845,12 +3447,24 @@ def _text_probe(win, needle, timeout_ms=TEXT_TIMEOUT_MS, cap=TEXT_CAP_NODES, ign
         return out
 
     t = time.perf_counter()
-    q, seen, root, tp = [ctrl], 0, None, None
+    _ev_on = bool(collect_nodes) and os.environ.get("SPINE_TEXT_EVIDENCE", "1") != "0"
+    if _ev_on:
+        out["nodes"] = []
+    q, seen, root, tp, walk_stop = [ctrl], 0, None, None, None
     while q:
         c = q.pop(0)
         seen += 1
         if seen > cap:
+            walk_stop = "cap"
             break
+        if _ev_on and len(out["nodes"]) < TEXT_EVIDENCE_CAP:
+            # 顺手记证据（只读 Name+Rect，不做任何 pattern 操作）；同一棵树只走这一遍
+            try:
+                _row = _node_row(c)
+            except Exception:
+                _row = None
+            if _row:
+                out["nodes"].append(_row)
         try:
             p = c.GetPattern(auto.PatternId.TextPattern)
         except Exception:
@@ -2864,12 +3478,28 @@ def _text_probe(win, needle, timeout_ms=TEXT_TIMEOUT_MS, cap=TEXT_CAP_NODES, ign
             kids = []
         q.extend(kids or [])
         if seen % 20 == 0 and spent() > min(int(timeout_ms or TEXT_TIMEOUT_MS), TEXT_CAP_MS):
+            # 2026-12-13 C1b：这里原先直接 break、不置任何标志，于是「预算到了没扫完」与
+            # 「树扫空了确实没有」在 out 里完全同形（err 还写成「树里 N 个节点内没有」）。
+            # 现在自报 walk_truncated + walk_stop，_ev_text 据此上抬 truncated。
+            walk_stop = "deadline"
             break
     out["walk_nodes"] = seen
     out["walk_ms"] = int((time.perf_counter() - t) * 1000)
+    if walk_stop:
+        out["walk_truncated"] = True
+        out["walk_stop"] = walk_stop
     if root is None:
-        out.update(kind="unsupported",
-                   err="树里 %d 个节点内没有支持 TextPattern 的控件（这类窗口没有文本层）" % seen)
+        if walk_stop == "deadline":
+            out.update(kind="unsupported",
+                       err="文本层扫了 %d 个节点就用尽预算（%dms，没扫完），按 text_miss 降级"
+                           % (seen, min(int(timeout_ms or TEXT_TIMEOUT_MS), TEXT_CAP_MS)))
+        elif walk_stop == "cap":
+            out.update(kind="unsupported",
+                       err="文本层扫到节点上限 %d 个（cap=%d，没扫完），按 text_miss 降级"
+                           % (seen, cap))
+        else:
+            out.update(kind="unsupported",
+                       err="树里 %d 个节点内没有支持 TextPattern 的控件（这类窗口没有文本层）" % seen)
         out["ms"] = spent()
         return out
     out["text_node"] = {"type": root.ControlTypeName, "name": (root.Name or "")[:60]}
@@ -2925,15 +3555,57 @@ def _text_probe(win, needle, timeout_ms=TEXT_TIMEOUT_MS, cap=TEXT_CAP_NODES, ign
     out["glyph"] = {"rect": rect, "pieces": rects[:4]} if rect else None
     if rect:
         out["center"] = [rect[0] + rect[2] // 2, rect[1] + rect[3] // 2]
+    if _ev_on:
+        # 证据补一段：关键路径（读文本 / FindText / 字形框）已经拿到了，才允许把 BFS 接着往下走，
+        # 而且只花「还剩下的软预算」里的一小截（TEXT_EVIDENCE_MS）——锚点靠这张表判，
+        # 表太短就等于没带证据。cap 到了停，标 nodes_truncated（那是「表不全」，不是探针失败）。
+        _te = time.perf_counter()
+        q2 = list(q)
+        try:
+            q2.extend(root.GetChildren() or [])       # break 时 root 的子节点还没入队
+        except Exception:
+            pass
+        _seen2 = 0
+        while q2 and len(out["nodes"]) < TEXT_EVIDENCE_CAP:
+            _lim = min(TEXT_EVIDENCE_MS,
+                       max(0, min(int(timeout_ms or TEXT_TIMEOUT_MS), TEXT_CAP_MS) - spent()))
+            if (time.perf_counter() - _te) * 1000.0 > _lim:
+                out["nodes_truncated"] = True
+                out["nodes_stop"] = "budget"
+                break
+            c = q2.pop(0)
+            _seen2 += 1
+            if _seen2 > cap:
+                out["nodes_truncated"] = True
+                out["nodes_stop"] = "cap"
+                break
+            try:
+                _row = _node_row(c)
+            except Exception:
+                _row = None
+            if _row:
+                out["nodes"].append(_row)
+            try:
+                q2.extend(c.GetChildren() or [])
+            except Exception:
+                pass
+        else:
+            if q2:
+                out["nodes_truncated"] = True
+                out["nodes_stop"] = "evidence_cap"
+        out["nodes_ms"] = int((time.perf_counter() - _te) * 1000)
     out["ok"] = True
     out["ms"] = spent()
     return out
 
 
-def text_find(win, needle, nth=0, timeout_ms=TEXT_TIMEOUT_MS, cap=TEXT_CAP_NODES, ignore_case=True):
+def text_find(win, needle, nth=0, timeout_ms=TEXT_TIMEOUT_MS, cap=TEXT_CAP_NODES, ignore_case=True,
+              collect_nodes=False):
     """文本层快路（兼容旧签名）：返回 _text_probe 的结果。
-    nth>0 不支持——Chromium 迭代一次 500ms，没有意义；回执里会说明。"""
-    tr = _text_probe(win, needle, timeout_ms=timeout_ms, cap=cap, ignore_case=ignore_case)
+    nth>0 不支持——Chromium 迭代一次 500ms，没有意义；回执里会说明。
+    collect_nodes：顺手带出「带名字的节点表」给 _text_anchor 当 evidence（2026-12-13 P1）。"""
+    tr = _text_probe(win, needle, timeout_ms=timeout_ms, cap=cap, ignore_case=ignore_case,
+                     collect_nodes=collect_nodes)
     if nth:
         tr["nth_ignored"] = "文本层不做第 k 个命中（Chromium MoveEndpointByRange 每次 ~500ms）"
     return tr
@@ -2957,7 +3629,8 @@ spec.loader.exec_module(m)
 win = {"hwnd": p["hwnd"], "cls": p.get("cls") or "", "title": p.get("title") or "",
        "rect": p.get("rect") or [0, 0, 0, 0]}
 r = m._text_probe(win, p["needle"], timeout_ms=p.get("timeout_ms") or 300,
-                  cap=p.get("cap") or 400, ignore_case=bool(p.get("ignore_case")))
+                  cap=p.get("cap") or 400, ignore_case=bool(p.get("ignore_case")),
+                  collect_nodes=bool(p.get("collect_nodes")))
 sys.stdout.write("__JSON__" + json.dumps(r, ensure_ascii=False, default=str) + "\n")
 sys.stdout.flush()
 '''
@@ -2977,7 +3650,7 @@ def _text_hard_timeout_ms():
 
 
 def text_find_guarded(win, needle, nth=0, timeout_ms=TEXT_TIMEOUT_MS, cap=TEXT_CAP_NODES,
-                      ignore_case=True, hard_ms=None):
+                      ignore_case=True, hard_ms=None, collect_nodes=False):
     """带硬超时的 text_find：子进程跑 _text_probe，主进程最多等 hard_ms。
 
     超时/子进程失败都返回 ok=False 的 miss（kind=hard_timeout / helper_error），
@@ -2990,7 +3663,8 @@ def text_find_guarded(win, needle, nth=0, timeout_ms=TEXT_TIMEOUT_MS, cap=TEXT_C
         # 「探测时长 + 启动开销」都跑不完就被杀 → 必然 hard_timeout。至少留够 timeout+launch。
         hard = max(200, int(hard_ms or 0), int(timeout_ms or 0) + BUDGET_LAUNCH_MS)
     if hard <= 0:
-        tr = text_find(win, needle, nth, timeout_ms=timeout_ms, cap=cap, ignore_case=ignore_case)
+        tr = text_find(win, needle, nth, timeout_ms=timeout_ms, cap=cap, ignore_case=ignore_case,
+                       collect_nodes=collect_nodes)
         tr["guard"] = "off"
         return tr
     t0 = time.perf_counter()
@@ -2998,7 +3672,8 @@ def text_find_guarded(win, needle, nth=0, timeout_ms=TEXT_TIMEOUT_MS, cap=TEXT_C
                           "hwnd": int(win.get("hwnd") or 0), "cls": win.get("cls"),
                           "title": win.get("title"), "rect": win.get("rect"),
                           "needle": needle, "timeout_ms": timeout_ms, "cap": cap,
-                          "ignore_case": bool(ignore_case)}, ensure_ascii=False)
+                          "ignore_case": bool(ignore_case),
+                          "collect_nodes": bool(collect_nodes)}, ensure_ascii=False)
     tr, err = None, None
     try:
         r = subprocess.run([PY, "-c", _TEXT_WORKER_SRC], input=payload.encode("utf-8"),
@@ -3026,23 +3701,57 @@ def text_find_guarded(win, needle, nth=0, timeout_ms=TEXT_TIMEOUT_MS, cap=TEXT_C
     return tr
 
 
-def _name_controls(win, needle, deadline_ms=220, cap=TEXT_CAP_NODES + 200):
-    """名字里含 needle 的控件框（anchor 的包含匹配兜底）。
-    只认控件名，不认正文——正文里的字不是控件身份。"""
-    t0 = time.perf_counter()
-    diag = {"ms": 0, "nodes_seen": 0, "truncated": False}
+def _node_row(c, nm=None):
+    """UIA Control → 全工程统一的节点行 {n,t,c,r,off,en}。读不到的字段给空值，不抛。
+    nm 传了就不重复读 Name（BFS 里刚读过）。没名字返回 None。"""
+    if nm is None:
+        try:
+            nm = c.Name or ""
+        except Exception:
+            nm = ""
+    if not nm:
+        return None
     try:
-        sem = _sem()
-        auto = sem.auto
+        r = c.BoundingRectangle
+        rect = [int(r.left), int(r.top), int(r.right - r.left), int(r.bottom - r.top)]
+    except Exception:
+        rect = [0, 0, 0, 0]
+    try:
+        t = (c.ControlTypeName or "").replace("Control", "")
+    except Exception:
+        t = ""
+    try:
+        cls_nm = c.ClassName or ""
+    except Exception:
+        cls_nm = ""
+    return {"n": nm, "t": t, "c": cls_nm, "r": rect, "off": False, "en": True}
+
+
+def _scan_named_nodes(win, *, budget_ms=TEXT_RESCAN_BUDGET_MS, cap=TEXT_CAP_NODES + 400):
+    """一遍 BFS 收「带名字的节点表」——名字层唯一的扫树原语（2026-12-13 P1
+    locate-text-anchor-replays-name-search）。
+
+    背景：旧 _text_anchor 在 resolve 已经查过名字之后，又按 name_dfs→uia_find→
+    py_uia_find_guarded→uia_find→_name_controls 串行重跑，同一棵树最多 5 遍；_name_controls
+    还自写第三套 BFS。现在扫树只剩这一份，exact / substr 两档都在这张表上判
+    （判据仍是 match_name，不新写比较语义）。
+
+    返回 (nodes, diag, err)；diag: ms / nodes_seen / named / truncated / cap / budget_ms。
+    """
+    t0 = time.perf_counter()
+    diag = {"ms": 0, "nodes_seen": 0, "named": 0, "truncated": False,
+            "cap": cap, "budget_ms": budget_ms}
+    try:
         root = _ctrl_of(win)
     except Exception as e:
         diag["ms"] = int((time.perf_counter() - t0) * 1000)
         return [], diag, "拿不到窗口控件：%s: %s" % (type(e).__name__, e)
-    nd = (needle or "").lower()
     out, q, seen = [], [root], 0
-    win_rect = win.get("rect") or [0, 0, 0, 0]
-    while q and seen < cap:
-        if (time.perf_counter() - t0) * 1000.0 > deadline_ms:
+    while q:
+        if seen >= cap:
+            diag["truncated"] = True
+            break
+        if (time.perf_counter() - t0) * 1000.0 > budget_ms:
             diag["truncated"] = True
             break
         c = q.pop(0)
@@ -3051,29 +3760,41 @@ def _name_controls(win, needle, deadline_ms=220, cap=TEXT_CAP_NODES + 200):
             nm = c.Name or ""
         except Exception:
             nm = ""
-        if nm and nd in nm.lower():
-            try:
-                r = c.BoundingRectangle
-                rect = [int(r.left), int(r.top), int(r.right - r.left), int(r.bottom - r.top)]
-            except Exception:
-                rect = [0, 0, 0, 0]
-            huge = win_rect[2] > 0 and rect[2] >= win_rect[2] - 8 and rect[3] >= win_rect[3] - 8
-            if rect[2] > 8 and rect[3] > 8 and not huge:
-                try:
-                    t = (c.ControlTypeName or "").replace("Control", "")
-                except Exception:
-                    t = ""
-                try:
-                    cls_nm = c.ClassName or ""
-                except Exception:
-                    cls_nm = ""
-                out.append({"n": nm, "t": t, "c": cls_nm, "r": rect, "off": False, "en": True})
+        row = _node_row(c, nm)
+        if row:
+            out.append(row)
         try:
             q.extend(c.GetChildren() or [])
         except Exception:
             pass
     diag["ms"] = int((time.perf_counter() - t0) * 1000)
     diag["nodes_seen"] = seen
+    diag["named"] = len(out)
+    return out, diag, None
+
+
+def _name_controls(win, needle, deadline_ms=220, cap=TEXT_CAP_NODES + 200):
+    """名字里含 needle 的控件框（包含匹配兜底）。
+    只认控件名，不认正文——正文里的字不是控件身份。
+    2026-12-13（P1 locate-text-anchor-replays-name-search）：不再自带 BFS，扫树走
+    `_scan_named_nodes` 一份；子串判据是 match_name(mode="substr")（2026-12-13 P0 起就没变）。
+    「不能包含」的三条过滤与旧实现逐条一致：尺寸 >8、非整窗大小盒子。"""
+    t0 = time.perf_counter()
+    rows, d, err = _scan_named_nodes(win, budget_ms=deadline_ms, cap=cap)
+    diag = {"ms": int((time.perf_counter() - t0) * 1000), "nodes_seen": d.get("nodes_seen", 0),
+            "named": d.get("named", 0), "truncated": bool(d.get("truncated"))}
+    if err:
+        diag["ms"] = int((time.perf_counter() - t0) * 1000)
+        return [], diag, err
+    win_rect = win.get("rect") or [0, 0, 0, 0]
+    out = []
+    for n in rows:
+        if not match_name(n.get("n"), needle, mnemonic=True, mode="substr"):
+            continue
+        r = n.get("r") or [0, 0, 0, 0]
+        huge = win_rect[2] > 0 and r[2] >= win_rect[2] - 8 and r[3] >= win_rect[3] - 8
+        if r[2] > 8 and r[3] > 8 and not huge:
+            out.append(dict(n))
     return out, diag, None
 
 
@@ -3095,11 +3816,35 @@ def _center_dist(a, b):
     return ((ax - bx) ** 2 + (ay - by) ** 2) ** 0.5
 
 
-def _text_anchor(win, needle, tr):
+def _substr_rows(rows, needle, win):
+    """在一张节点表上做「包含匹配」——_name_controls 的老口径：match_name(mode='substr')
+    + 尺寸 >8 + 非整窗大小盒子。anchor 与 _name_controls 共用，不再各扫一遍。"""
+    win_rect = win.get("rect") or [0, 0, 0, 0]
+    out = []
+    for n in rows:
+        if not match_name(n.get("n"), needle, mnemonic=True, mode="substr"):
+            continue
+        r = n.get("r") or [0, 0, 0, 0]
+        huge = win_rect[2] > 0 and r[2] >= win_rect[2] - 8 and r[3] >= win_rect[3] - 8
+        if r[2] > 8 and r[3] > 8 and not huge:
+            out.append(n)
+    return out
+
+
+def _text_anchor(win, needle, tr, evidence=None):
     """字形框 → 控件身份校验（Lead 2026-11-25 要求；实测依据见上面的 2)）。
 
     为什么必须校验：FindText 返回「文档里第一个匹配」，不是想点的那个控件。DSH 实测
     FindText("插件") 落在聊天正文 (129,573)，真正可点是侧栏 ButtonControl(96,305,381,48)。
+
+    2026-12-13（P1 locate-text-anchor-replays-name-search）：本函数不再自己发起名字查找。
+    resolve 的 L1t 分支刚为这条锚点做过文本探测，`_text_probe` 顺手带出「带名字的节点表」
+    （evidence，样例表，上限 TEXT_EVIDENCE_CAP/MS）。锚点优先在这张表上判 exact / substr，
+    判不出候选才允许补扫一次（`_scan_named_nodes`，TEXT_RESCAN_BUDGET_MS），补扫一定会写
+    `diag.fallback="text_anchor_rescan"` + `diag.rescan_why`。旧实现是
+    name_dfs(120ms) → uia_find(150ms) → py_uia_find_guarded(400ms) → uia_find(150ms) →
+    _name_controls(220ms) 串行重跑，同一棵树最多 5 遍，慢的时候把 find 拖过 4s 死线。
+    判据没动：exact / substr 都还是 match_name（唯一判据），三档 strength 与 diag 键逐项等价。
 
     判定分三档（strength 写进回执，调用方自己决定要不要信）：
       strong：glyph_trusted 且字形框在名字命中的控件框内，或离它 <TEXT_NEAR_PX；
@@ -3109,62 +3854,74 @@ def _text_anchor(win, needle, tr):
     返回 (anchor|None, diag, err)。"""
     t0 = time.perf_counter()
     diag = {"strength": None}
-    # 引擎路由：Chromium/Electron 的 helper 走 FromHandle 只看到 8–39 个原生壳节点，
-    # 名字控件在 python 客户端那头（实测 DSH「插件」helper 0 命中且白等 600ms，python 165ms 命中）。
-    cls_l = (win.get("cls") or "").lower()
-    chromium_like = cls_l.startswith("chrome_widgetwin") or cls_l.startswith("mozilla")
-    # 2026-11-25 冷启优化：先 DFS 早退（DSH 侧栏控件在文档顺序前 40 个节点内，31–38ms，
-    # 而原来等 BFS 扫完 774 节点要 315–453ms，是首个 find 245ms 的主体）。
-    # cap/预算内没找到就按原顺序回落 helper / py-BFS，深层列表的情况行为不变。
-    dfs, ddfs, edfs = name_dfs(win, needle)
-    diag["dfs_ms"] = ddfs.get("ms")
-    diag["dfs_seen"] = ddfs.get("nodes_seen")
-    if ddfs.get("truncated"):
-        diag["dfs_truncated"] = True
-    exact = [n for n in (dfs or []) if (n.get("n") or "").strip() == needle]
-    if exact:
-        diag["exact_engine"] = "dfs"
-    nodes, d1, e1 = [], {"ms": 0}, None
-    if not exact and not chromium_like:
-        nodes, d1, e1 = uia_find(win, needle, budget_ms=150)   # 原生窗口：helper 快路，实测 8–12ms
-        diag["exact_ms"] = d1.get("ms")
-        exact = [n for n in (nodes or []) if (n.get("n") or "").strip()]
-        if exact:
-            diag["exact_engine"] = "helper"
-    if not exact:
-        p2, pd2, pe2 = py_uia_find_guarded(win, needle, budget_ms=400)   # t6：Chromium 上 BFS 会挂 60s
-        diag["py_ms"] = pd2.get("ms")
-        diag["py_seen"] = pd2.get("nodes_seen")
-        exact = [n for n in (p2 or []) if (n.get("n") or "").strip() == needle]
-        if exact:
-            diag["exact_engine"] = "uia-py"
-        elif pe2:
-            diag["py_err"] = pe2
-    if not exact and not chromium_like:
-        # 原生窗口 python 也没精确命中，再回 helper 试一次（有的提供者只在 helper 视图里）
-        nodes2, d3, e3 = uia_find(win, needle, budget_ms=150)
-        exact = [n for n in (nodes2 or []) if (n.get("n") or "").strip()]
-        if exact:
-            diag["exact_engine"] = "helper2"
-        diag["exact_ms2"] = d3.get("ms")
-        e1 = e1 or e3
-    diag["exact_candidates"] = len(exact)
-    # t26：把精确同名的名字带出去——回执要说清「是哪个名字」，只给个数等于没说。
-    diag["exact_names"] = [(n.get("n") or "").strip() for n in exact if (n.get("n") or "").strip()][:6]
-    cands = exact
+    _off = os.environ.get("SPINE_TEXT_EVIDENCE", "1") == "0"      # 熔断：退回「只有补扫」的老路
+    pool = [] if _off else [n for n in (evidence or []) if isinstance(n, dict) and n.get("n")]
+    diag["evidence"] = len(pool)
+    err = None
+
+    def _rescan(why):
+        """整次 find 唯一允许的补扫（第二次进来就会被 fallback 挡住）。"""
+        nonlocal pool, err
+        pool, rd, err = _scan_named_nodes(win)
+        diag["fallback"] = "text_anchor_rescan"
+        diag["rescan_why"] = why
+        diag["rescan_ms"] = rd.get("ms")
+        diag["rescan_seen"] = rd.get("nodes_seen")
+        diag["rescan_named"] = rd.get("named")
+        diag["substr_ms"] = rd.get("ms")                          # 回执里这两个键的老读法继续成立
+        diag["substr_truncated"] = bool(rd.get("truncated"))
+        diag["dfs_seen"] = rd.get("nodes_seen")                    # _ev_text 的 nodes_scanned 有读数
+        if rd.get("truncated"):
+            diag["rescan_truncated"] = True
+            diag["dfs_truncated"] = True
+        if err:
+            diag["rescan_err"] = err
+        diag["exact_engine"] = "rescan"
+
+    if not pool:
+        # 补扫①：evidence 没带（L1t 之外的调用者、文本层被熔断/超时没收到表）
+        _rescan("evidence_empty")
+    else:
+        diag["exact_engine"] = "evidence"
+
+    anc, why = None, None
+    for attempt in (1, 2):
+        exact = [n for n in pool if match_name(n.get("n"), needle, mnemonic=True, mode="exact")]
+        # t26：把精确同名的名字带出去——回执要说清「是哪个名字」，只给个数等于没说。
+        diag["exact_candidates"] = len(exact)
+        diag["exact_names"] = [(n.get("n") or "").strip() for n in exact if (n.get("n") or "").strip()][:6]
+        subs = _substr_rows(pool, needle, win) if not exact else []
+        if not exact:
+            diag["substr_candidates"] = len(subs)
+            diag.setdefault("substr_ms", 0)
+        cands = exact or subs
+        diag["candidates"] = len(cands)
+        anc, why = _anchor_pick(cands, exact, tr, needle, diag)
+        if anc:
+            break
+        if attempt == 1 and "fallback" not in diag:
+            # 补扫②：证据只是样例表（TEXT_EVIDENCE_CAP/MS 内的一段 BFS）。表里没有可用候选，
+            # 或表被判截断且三档都指认不出来 —— 允许扫一次整棵树，否则「控件在证据窗口之外」
+            # 会被误判成 text_miss（命中率收窄比慢更糟）。整次 find 仍然只补扫这一次。
+            _rescan("evidence_no_candidate" if not pool else
+                    ("evidence_truncated_miss" if (tr or {}).get("nodes_truncated")
+                     else "evidence_no_candidate"))
+            continue
+        break
+    diag["ms"] = int((time.perf_counter() - t0) * 1000)
+    return anc, diag, why
+
+
+def _anchor_pick(cands, exact, tr, needle, diag):
+    """在候选集上跑三档判定（strong/weak/None）。判据与 2026-11-25 那版逐字等价。
+
+    只做判定，不管候选从哪来（证据表 / 补扫表都是同一套）；返回 (anchor|None, why|None)，
+    strength / how / glyph / anchor_rects 写进 diag。"""
     if not cands:
-        subs, d2, e2 = _name_controls(win, needle)          # 包含匹配兜底（python BFS，220ms 上限）
-        diag["substr_ms"] = d2.get("ms")
-        diag["substr_truncated"] = d2.get("truncated")
-        diag["substr_candidates"] = len(subs)
-        cands = subs
-        if e1 and e2:
-            diag["ms"] = int((time.perf_counter() - t0) * 1000)
-            return None, diag, "UIA 两条名字通道都失败：%s / %s" % (e1, e2)
-    diag["candidates"] = len(cands)
-    if not cands:
-        diag["ms"] = int((time.perf_counter() - t0) * 1000)
-        return None, diag, "UIA 树里没有名字含「%s」的控件（正文里的字不是控件身份）" % needle
+        why = "UIA 树里没有名字含「%s」的控件（正文里的字不是控件身份）" % needle
+        if diag.get("rescan_err"):
+            why += "（补扫失败：%s）" % diag.get("rescan_err")
+        return None, why
     cands = sorted(cands, key=lambda n: _box_area(n.get("r") or [0, 0, 0, 0]))
     g = tr.get("rect")
     trusted = bool(tr.get("glyph_trusted"))
@@ -3173,22 +3930,18 @@ def _text_anchor(win, needle, tr):
         for c in cands:
             if _box_has_point(c["r"], gx, gy, pad=2):
                 diag.update(strength="strong", how="glyph_inside", glyph=g)
-                diag["ms"] = int((time.perf_counter() - t0) * 1000)
-                return c, diag, None
+                return c, None
         near = [(c, _center_dist(c["r"], g)) for c in cands]
         near = [(c, dd) for c, dd in near if dd < TEXT_NEAR_PX]
         if near:
             c, dd = min(near, key=lambda x: x[1])
             diag.update(strength="strong", how="glyph_near_%dpx(%.0f)" % (TEXT_NEAR_PX, dd), glyph=g)
-            diag["ms"] = int((time.perf_counter() - t0) * 1000)
-            return c, diag, None
+            return c, None
     if (not trusted) and len(exact) == 1 and (tr.get("text_matches") or 0) > 0 \
             and os.environ.get("SPINE_TEXT_WEAK", "1") != "0":
         diag.update(strength="weak", how="name_exact+doc_text(字形不可信)",
                     glyph=g, range_text=tr.get("range_text"))
-        diag["ms"] = int((time.perf_counter() - t0) * 1000)
-        return exact[0], diag, None
-    diag["ms"] = int((time.perf_counter() - t0) * 1000)
+        return exact[0], None
     diag["glyph_trusted"] = trusted
     diag["glyph_rect"] = g
     diag["anchor_rects"] = [c.get("r") for c in cands[:6]]
@@ -3197,7 +3950,7 @@ def _text_anchor(win, needle, tr):
     else:
         why = ("字形不可信（range 文本=%r）且精确同名控件有 %d 个，无法指认"
                % (tr.get("range_text"), len(exact)))
-    return None, diag, why + "——判 text_miss(ambiguous_or_outside)"
+    return None, why + "——判 text_miss(ambiguous_or_outside)"
 
 
 # ==== 主解析 ====
@@ -3332,6 +4085,19 @@ def _spine_dir():
 
 
 def _svc_token():
+    """服务凭据（读不到返回 ""）。
+
+    2026-12-13（locate-token-policy-divergent P1）：候选文件名与读法统一到 凭据.py——
+    以前这里自带一份「先 token.txt 再 legacy-token.txt」的循环，与 视觉进程.py、快读.py
+    各写一份，换机后只要服务写的是另一个文件名，本模块的 /vision 就永久 401。
+    本函数只负责「给 _svc_vision 一个字符串」，头策略照旧只发 Authorization: Bearer。
+    """
+    if _凭据 is not None:
+        try:
+            tok, _err = _凭据.read_token()
+            return tok
+        except Exception:
+            pass
     for p in (os.path.join(_spine_dir(), "token.txt"), os.path.join(BASE, "legacy-token.txt")):
         try:
             with open(p, encoding="utf-8") as f:
@@ -3341,6 +4107,190 @@ def _svc_token():
         except Exception:
             continue
     return ""
+
+
+# ==== 2026-12-13（P1 flow-executor-direct-http-locate）：地址/端点/超时/错误分类的唯一源 ====
+# 起因：序列.py 的 _run_once 里两处各自拼 "http://127.0.0.1:8811/locate2"——端口与路径各抄两份、
+# 超时都写死 60s，响应还自己取 candidates[0].box / tracks[].last_box。后果有三条（都是实测过的）：
+#   ① 服务慢一步，一次点击就干等满一分钟，回执还说不出为什么；
+#   ② spine-auth=on（2026-12-12 起是默认）下不带 token 服务回 401，主路径的 urlopen 直接抛 HTTPError
+#      冒到 _run_once 外（整条序列断在 traceback），重试路径 try/except 静默吞掉退化成「同点再点」；
+#   ③ 401（鉴权失败）与「candidates 为空」（目标真不在）在回执里是同一句「没定位到」。
+# 现在：地址从这里拼（_SVC_PORT 本来就是本模块的端口源），路径各自一个常量，调用只走 svc_* 三个函数。
+_SVC_PATH_LOCATE2 = "/locate2"
+_SVC_PATH_PERCEIVE = "/perceive"
+_SVC_BASE = "http://127.0.0.1:%d" % _SVC_PORT
+# 超时默认值（2026-12-13 16:37 实测，读数见 .superworker/issues/repair/20261213/fix-seq-locate.md）：
+#   /locate2 空窗候选 90ms、/perceive(0.4s 窗) 406ms；冷启/OCR 最坏在秒级。
+#   旧值 60s 与任何步预算无关，它只保证「服务挂死也等满一分钟」——所以按实测取余量，不按 60 取。
+SVC_T_LOCATE = 6.0      # ≈ 观测最坏值的两倍余量；再慢就该判服务病，而不是继续等
+SVC_T_PERCEIVE = 5.0    # 0.4s 观察窗 + 帧合并；5s ≈ 12× 观测值，够慢帧用
+
+
+def svc_url(path):
+    """服务 URL 的唯一拼法（调用点不许再手写 host:port）。"""
+    return _SVC_BASE + str(path)
+
+
+def svc_port_open(timeout_s=0.5):
+    """TCP 层能不能连上服务端口 → (bool, 原因)。
+
+    为什么要它：本机（2026-12-13 实测）连**关闭的** loopback 端口不是立刻 refuse，而是一直不答，
+    于是 urllib 只会抛「timed out」——「服务没起」和「服务接了但不回」在客户端看来一模一样。
+    这一层用同一个端口做一次短 TCP 连接，把这两种失败分开：
+      连不上（refused/超时/DNS）→ 服务本身没在听，归 unreachable；
+      连上了却拿不到响应       → 服务在、处理不回来，归 timeout。
+    """
+    import socket as _s2
+    import urllib.parse as _up
+    u = _up.urlsplit(_SVC_BASE)
+    host = u.hostname or "127.0.0.1"
+    port = u.port or _SVC_PORT
+    s = _s2.socket()
+    s.settimeout(max(0.2, float(timeout_s)))
+    try:
+        s.connect((host, port))
+        return True, ""
+    except Exception as e:
+        return False, "%s: %s" % (type(e).__name__, e)
+    finally:
+        try:
+            s.close()
+        except Exception:
+            pass
+
+
+def svc_post(path, body, timeout_s=6.0):
+    """向常驻反射服务 POST 一份 JSON → (data|None, cls, why, status, ms)。
+
+    cls 归因：ok / auth / unreachable / timeout / bad_shape / http_error。
+    401/403 归 auth，**不是**「没找到目标」——两者的下一步完全不同（换 token vs 换名字）。
+    非 JSON 或 JSON 不是对象 → bad_shape；非 401 的 HTTP 错误 → http_error（带状态码）。
+    timeout＝端口连上了但 timeout_s 内没回；unreachable＝端口根本没连上（见 svc_port_open）。
+    """
+    import socket as _sock
+    import urllib.error as _uerr
+    import urllib.request as _ur
+    t0 = time.time()
+    data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    req = _ur.Request(svc_url(path), data=data,
+                      headers={"Content-Type": "application/json"}, method="POST")
+    tok = _svc_token()
+    if tok:
+        req.add_header("Authorization", "Bearer " + tok)
+    raw = ""
+    try:
+        with _ur.urlopen(req, timeout=max(0.2, float(timeout_s))) as r:
+            raw = r.read().decode("utf-8", "replace")
+            status = int(getattr(r, "status", 200) or 200)
+    except _uerr.HTTPError as e:
+        ms = int((time.time() - t0) * 1000)
+        try:
+            raw = e.read().decode("utf-8", "replace")
+        except Exception:
+            raw = ""
+        if int(e.code) in (401, 403):
+            _ferr = "no_token" if not tok else "mismatch"
+            if tok and _凭据 is not None:
+                try:
+                    _tk, _fe = _凭据.read_token()
+                    _ferr = _fe or "mismatch"
+                except Exception:
+                    _ferr = "mismatch"
+            why = _凭据.why_text(_ferr) if _凭据 is not None else "凭据不可用（未知归因）"
+            return (None, "auth",
+                    "鉴权失败（HTTP %d）：%s ｜ 服务回：%s" % (int(e.code), why, raw[:120]),
+                    int(e.code), ms)
+        return (None, "http_error", "HTTP %d：%s" % (int(e.code), raw[:160]),
+                int(e.code), ms)
+    except (_uerr.URLError, _sock.timeout, TimeoutError) as e:
+        ms = int((time.time() - t0) * 1000)
+        reason = getattr(e, "reason", e)
+        is_timeout = isinstance(reason, (_sock.timeout, TimeoutError)) or \
+            "timed out" in str(reason).lower() or "timeout" in str(reason).lower()
+        if is_timeout:
+            # 本机连关闭端口也报 timeout，所以「超时」再分一次：端口根本没连上＝unreachable。
+            alive, _pwhy = svc_port_open(min(0.5, max(0.2, float(timeout_s) / 2)))
+            if not alive:
+                return (None, "unreachable",
+                        "连不上反射服务 %s：端口无应答（%s）" % (_SVC_BASE, _pwhy), None, ms)
+            return (None, "timeout", "服务 %ss 内没回（%s）" % (timeout_s, reason), None, ms)
+        return (None, "unreachable", "连不上反射服务 %s（%s）" % (_SVC_BASE, reason), None, ms)
+    except Exception as e:
+        ms = int((time.time() - t0) * 1000)
+        return (None, "unreachable", "请求反射服务异常：%s: %s" % (type(e).__name__, e), None, ms)
+
+    ms = int((time.time() - t0) * 1000)
+    try:
+        j = json.loads(raw)
+    except Exception:
+        return (None, "bad_shape", "服务回的不是 JSON（HTTP %s，前 120 字：%s）" % (status, raw[:120]),
+                status, ms)
+    if not isinstance(j, dict):
+        return (None, "bad_shape", "服务回的 JSON 不是对象（%s）" % type(j).__name__, status, ms)
+    return j, "ok", "", status, ms
+
+
+def svc_locate_kind(kind, timeout_s=SVC_T_LOCATE):
+    """按类别定位（/locate2）→ 回执 dict：{ok, cls, why, status, ms, box, n_candidates}。
+
+    ok=True 只在「服务正常 且 拿到 4 元 box」时成立。服务正常但 candidates 为空是 cls="ok"、ok=False
+    （目标真的不在）；401/超时/连不上是 cls 各自归因、ok=False——这两种失败不许混成一句话。
+    box 的取法（candidates[0].box）只在这里写一次，调用方拿到的是已经验过形状的 [l, t, w, h]。
+    """
+    r = {"ok": False, "cls": "ok", "why": "", "status": None, "ms": 0,
+         "box": None, "n_candidates": 0}
+    j, cls, why, status, ms = svc_post(_SVC_PATH_LOCATE2, {"kind": kind}, timeout_s=timeout_s)
+    r.update(cls=cls, why=why, status=status, ms=ms)
+    if cls != "ok":
+        return r
+    cands = j.get("candidates")
+    if cands is None:
+        cands = []
+    if not isinstance(cands, list):
+        r.update(cls="bad_shape", why="candidates 不是列表（%s）" % type(cands).__name__)
+        return r
+    r["n_candidates"] = len(cands)
+    box = None
+    if cands:
+        c0 = cands[0]
+        box = c0.get("box") if isinstance(c0, dict) else None
+    if box is None:
+        r["why"] = "服务正常但没定位到「%s」（candidates=%d）" % (kind, len(cands))
+        return r
+    if not (isinstance(box, (list, tuple)) and len(box) == 4):
+        r.update(cls="bad_shape", why="candidates[0].box 不是 4 元（%r）" % (box,))
+        return r
+    try:
+        box = [int(v) for v in box]
+    except Exception:
+        r.update(cls="bad_shape", why="candidates[0].box 不是整数（%r）" % (box,))
+        return r
+    r.update(ok=True, box=box)
+    return r
+
+
+def svc_perceive(seconds=0.4, every=0.2, timeout_s=SVC_T_PERCEIVE):
+    """取一段跟踪（/perceive）→ 回执 dict：{ok, cls, why, status, ms, tracks, frames}。
+
+    路径、观察窗参数、超时都在这一处；调用方只读 tracks，不再自己拼 URL / 解 last_box 的结构。
+    """
+    r = {"ok": False, "cls": "ok", "why": "", "status": None, "ms": 0,
+         "tracks": [], "frames": 0}
+    j, cls, why, status, ms = svc_post(_SVC_PATH_PERCEIVE,
+                                       {"seconds": seconds, "every": every},
+                                       timeout_s=timeout_s)
+    r.update(cls=cls, why=why, status=status, ms=ms)
+    if cls != "ok":
+        return r
+    tracks = j.get("tracks")
+    if tracks is None:
+        tracks = []
+    if not isinstance(tracks, list):
+        r.update(cls="bad_shape", why="tracks 不是列表（%s）" % type(tracks).__name__)
+        return r
+    r.update(ok=True, tracks=tracks, frames=int(j.get("frames") or 0))
+    return r
 
 
 def _service_pid():
@@ -3469,14 +4419,16 @@ def vision_locate(name, win, budget_ms=2500, hard_ms=5000):
 
 def rect_calc(win, name, budget_ms=200):
     """L1r：UIA 矩形推算（自身矩形 → 可点中心 → 祖先链）。推不出就是 none，不凑坐标。
-    返回 (r, err, ms)。"""
+    返回 (r, err, ms)。2026-12-13（P1）：命中判据与 name_dfs 同一条（match_name），
+    两处对同一棵树给出同一结论；r 里带 locate 的三态（state/incomplete_reason/truncated）。"""
     t0 = time.perf_counter()
     try:
         m = _mod_by_path(_RECT_KEEP, "矩形推算.py")
     except Exception as e:
         return None, "矩形推算.py 加载失败：%s" % (e,), int((time.perf_counter() - t0) * 1000)
     try:
-        r = m.locate(hwnd=int(win.get("hwnd") or 0), name=name, exact=True, budget_ms=budget_ms)
+        r = m.locate(hwnd=int(win.get("hwnd") or 0), name=name, exact=True, budget_ms=budget_ms,
+                     match=lambda nm, w: match_name(nm, w, mnemonic=True, mode="exact"))
     except Exception as e:
         return None, "矩形推算抛错：%s" % (repr(e)[:160],), int((time.perf_counter() - t0) * 1000)
     return r, None, int((time.perf_counter() - t0) * 1000)
@@ -3569,6 +4521,10 @@ def resolve(opt):
     base = {"name": name, "window": win["title"], "window_from": win.get("window_from"),
             "hwnd": win["hwnd"], "cls": win["cls"], "degraded": degraded}
     why = []
+    # 2026-12-13（P0 locate-receipt-no-tristate）：各层「扫了多少 / 有没有扫完」的证据行。
+    # 挂进 base 是因为 base 就是回执的公共底板——后面每个 return 都带着它，state 由它派生。
+    ev = []
+    base["scan_evidence"] = ev
 
     # 2026-11-28.33：按 CSS 选择器定位网页元素（链里无稳定名字的控件走这条）
     if sel_opt and web_enabled():
@@ -3778,6 +4734,9 @@ def resolve(opt):
         # L1r：UIA 矩形推算。Chromium 上通常如实返回 none，但只花 ~120ms，比挂死的 UIA 便宜得多。
         rr, rerr, rms = rect_calc(win, name)
         tiers["rect"] = rms
+        _r_ev = _ev_rect(rr)                       # L1r 的截断/子树打不开也要上抬（P0 三态）
+        if _r_ev:
+            ev.append(_r_ev)
         if rr and rr.get("usable") and rr.get("rect"):
             _r1 = [int(v) for v in rr["rect"]]
             _c1 = [_r1[0] + _r1[2] // 2, _r1[1] + _r1[3] // 2]
@@ -3854,6 +4813,9 @@ def resolve(opt):
             why.append("L3o(OCR): %s" % ((_meta2 or {}).get("err") or "窗口画面里没认出「%s」" % name))
             degraded.append("ocr_miss")
 
+        _sw = _scan_why(ev)        # 有层没查到底时带数字说明（state 随之变 unknown）
+        if _sw:
+            why.append(_sw)
         return _json(dict(base, ok=False, source=None, tier=None,
                           ms=int((time.perf_counter() - t0) * 1000), tiers=tiers,
                           why="；".join(why), candidates=0,
@@ -3920,14 +4882,18 @@ def resolve(opt):
         if hitT:
             return _l0_receipt(hitT, base, tiers, nth_idx, t0, note="文本层查找")
         # 硬超时守卫：COM 挂死只死在子进程里，主进程最多等 1.5s（SPINE_TEXT_HARD_TIMEOUT=0 退回旧行为）
+        # collect_nodes=True：文本层这一遍 BFS 顺手带出「带名字的节点表」，下面 _text_anchor 直接在这张
+        # 表上判——同一个 find 不再对同一棵树做第 2~5 遍（2026-12-13 P1 locate-text-anchor-replays-name-search）。
         tr = text_find_guarded(win, name, nth_idx or 0, timeout_ms=text_timeout,
-                               hard_ms=(max(500, min(1500, text_timeout + 400)) if _dl_ms else None))
+                               hard_ms=(max(500, min(1500, text_timeout + 400)) if _dl_ms else None),
+                               collect_nodes=True)
         tiers["text"] = tr.get("ms")
         if tr.get("ok"):
             # 关键：FindText 给的是「文档里第一个匹配的字形框」，不是控件框；Chromium 还可能返回
             # 文本对不上的 range（实测 find("插件") 的 range_text="个子"，矩形落在聊天正文）。
             # 所以字形框只当证据/消歧，点击框必须来自名字命中的控件；对不上就判 text_miss，不许按字形点。
-            anc, adiag, aerr = _text_anchor(win, name, tr)
+            anc, adiag, aerr = _text_anchor(win, name, tr, evidence=tr.get("nodes"))
+            ev.append(_ev_text(tr, adiag))     # 名字扫描（name_dfs/包含匹配）截断要上抬，P0 三态
             if adiag.get("ms") is not None:
                 tiers["text_anchor"] = adiag.get("ms")
             if not anc:
@@ -3963,7 +4929,12 @@ def resolve(opt):
                 _aname = (anc.get("n") or "").strip()
                 if (_strength == "strong"
                         or (_strength == "weak" and adiag.get("exact_candidates") == 1
-                            and _aname == (name or "").strip())):
+                            # 2026-12-13（batchB2 m1）：这里原先是字面相等 `_aname == name`——可锚点
+                            # 是 match_name 判过的（剥助记键也算相等），用 `==` 等于把「助记键名命中」
+                            # 又挡在缓存外：want=文件 命中 文件(F) 后 L0 不写，下一次同查询仍重走文本层
+                            # ~350ms。判据回到同一处。weak 分支下 exact_candidates==1 时 anc 就是那个
+                            # 唯一的 exact 命中，所以这里恒真——保留它是为了「不许把判据抄第四遍」。
+                            and match_name(anc.get("n"), name, mnemonic=True, mode="exact"))):
                     # 2026-11-25（复核指出的一行 bug）：这里曾写 `nth_idx or 0`，无 --nth 时
                     # 把键写成 `…|0|0`，而 l0_lookup 用 `_l0_key` 把 None 映射成 `…|-1|0`，
                     # 两边键不同 → 文本路第二次永远查不到自己写的缓存。统一传 None。
@@ -3997,6 +4968,7 @@ def resolve(opt):
                                         else "字形框不可信（range 文本=%r），这条是弱校验：只有单个精确同名控件"
                                              % tr.get("range_text"))), 0)
         else:
+            ev.append(_ev_text(tr))            # 文本层自身超时/走满 cap 也不能当「没有」
             why.append("L1t(text): %s" % (tr.get("err") or "没命中"))
             degraded.append("text_miss")
             by = "auto"
@@ -4014,10 +4986,15 @@ def resolve(opt):
         _b1 = _budget_int(budgets, "L1", 0, 50)
         if _b1:
             uia_budget = min(uia_budget, _b1)
+        # py_fallback=False：下面 :4238 的 L1b 自己会用 1200–2500ms 预算问 py_uia_find_guarded
+        # （还带死线缩放），在这里再兜一次只是把同一个引擎问两遍（batchB2 C1 的门之一）。
+        # 显式 --by uia 也走这里，所以「helper 空 → python 客户端」这条链本身没断。
         nodes, diag, perr = uia_find(win, name, opt.get("type"), opt.get("cls"),
                                      fuzzy=bool(opt.get("fuzzy")), budget_ms=uia_budget,
-                                     nth=nth_idx if (nth_idx is not None and name) else None)
+                                     nth=nth_idx if (nth_idx is not None and name) else None,
+                                     py_fallback=False)
         tiers["uia"] = diag.get("ms")
+        ev.append(_ev_helper(diag))        # L1：截断/超时/AX 打不开一律上抬（P0 三态）
         if perr:
             why.append("L1(uia): %s" % perr)
             if diag.get("timed_out"):
@@ -4122,6 +5099,7 @@ def resolve(opt):
                                                budget_ms=_py_budget,
                                                hard_ms=_py_hard)
             tiers["uia_py"] = pd2.get("ms")
+            ev.append(_ev_pyuia(pd2))      # L1b：截断/硬超时都上抬，别再落成「树里没有」
             # t6：回执里能看出这一层走的是硬超时还是正常路径（子进程/内联/超时被杀）
             # 2026-12-02（t12 ③）：三个数并排写出来，一眼看出有没有越过自己承诺的预算
             base["uia_py_guard"] = {"mode": pd2.get("guard") or "inline",
@@ -4259,9 +5237,11 @@ def resolve(opt):
         # L2：Win32 子窗口（预算真生效：枚举到点就停，返回已枚举到的部分）
         t2 = time.perf_counter()
         _b2 = _budget_int(budgets, "L2", 0, 10)
-        rows = win32_children(win["hwnd"], budget_ms=_b2 or None)
+        _w2diag = {}                       # 接 win32_children 的「枚举到点停」信号（旧调用方不传）
+        rows = win32_children(win["hwnd"], budget_ms=_b2 or None, diag=_w2diag)
         w2 = _win32_match(rows, name, opt.get("cls"))
         tiers["win32"] = int((time.perf_counter() - t2) * 1000)
+        ev.append(_ev_win32(rows, _w2diag))    # L2：枚举到预算上限就停 → truncated，P0 三态
         if len(w2) == 1:
             n = w2[0]
             l, t, w, h = n["r"]
@@ -4289,6 +5269,11 @@ def resolve(opt):
                                   % (name, act),
                               next="用 语义.py click --window \"%s\" --name %s 走 Win32 兜底" % (win["title"], name)), 0)
         why.append("L1/L2: 元素库/树里没找到「%s」" % name)
+        # 有层没查到底（截断/超时/AX 打不开）就说清楚扫了多少——state 会因此变 unknown，
+        # 不是「没有」。这条 why 进最终回执，人看数字、机器看 scan_evidence。
+        _sw2 = _scan_why(ev)
+        if _sw2:
+            why.append(_sw2)
         if by == "uia":
             return _json(dict(base, ok=False, source="uia", tier="L1",
                               ms=int((time.perf_counter() - t0) * 1000), tiers=tiers,
@@ -4334,6 +5319,28 @@ def resolve(opt):
                       next="先 learn 一次该界面模板；或确认窗口在前台、没被遮挡"), 1)
 
 
+def cmd_l0invalidate(opt):
+    """显式清 L0 缓存：--key <_l0_put 返回值> / --hwnd <N> / 都不给 = 全清。"""
+    key = opt.get("key")
+    hwnd = opt.get("hwnd")
+    if hwnd is not None and not isinstance(hwnd, bool):
+        try:
+            hwnd = int(hwnd)
+        except Exception:
+            return _json({"ok": False, "why": "--hwnd 不是整数：%r" % (hwnd,)}, 2)
+    elif hwnd is True:                 # 只写了 --hwnd 没给值
+        return _json({"ok": False, "why": "--hwnd 需要跟一个整数句柄"}, 2)
+    else:
+        hwnd = None
+    r = l0_invalidate(hwnd=hwnd, key=str(key) if key else None)
+    return _json(dict(r, hwnd=hwnd, key=key), 0)
+
+
+def cmd_l0clear(opt):
+    r = l0_clear()
+    return _json(dict(r, cleared=True), 0)
+
+
 def cmd_windows(opt):
     wins = enum_windows()
     spec = opt.get("window")
@@ -4374,10 +5381,22 @@ def cmd_probe(opt):
 def cmd_point(opt):
     if opt.get("x") is None or opt.get("y") is None:
         return _json({"ok": False, "why": "point 需要 --x 与 --y"}, 2)
-    ident = point_identity(int(opt["x"]), int(opt["y"]))
-    if not ident:
-        return _json({"ok": False, "why": "落点没有 UIA 身份"}, 1)
-    return _json(dict(ok=True, x=int(opt["x"]), y=int(opt["y"]), **ident), 0)
+    # 2026-12-13（repair locate-point-identity-three）：这一档只问 helper（net），
+    # 不再自己拼一份判据；成功/失败都把 via/relax 写出来——强度必须看得见。
+    _rc = {}
+    _ok, _why, _val = validate_point(int(opt["x"]), int(opt["y"]), None, "loose",
+                                     sources=("net",), receipt=_rc)
+    _n = _rc.get("node")
+    if not _ok or not _n:
+        return _json({"ok": False, "why": "落点没有 UIA 身份",
+                      "detail": _rc.get("why") or _why,
+                      "via": _rc.get("via"), "relax": _rc.get("relax"),
+                      "validator": _val}, 1)
+    return _json({"ok": True, "x": int(opt["x"]), "y": int(opt["y"]),
+                  "uia_name": _n.get("uia_name"), "type": _n.get("type"),
+                  "class": _n.get("class"), "rect": _n.get("rect"), "pid": _n.get("pid"),
+                  "engine": "uia-net", "via": _rc.get("via") or "net",
+                  "relax": _rc.get("relax") or "none", "validator": _val}, 0)
 
 
 def cmd_batch(opt):
@@ -4392,7 +5411,9 @@ def cmd_batch(opt):
         o["name"] = nm
         o["no_write"] = True
         t = time.perf_counter()
-        nodes, diag, perr = uia_find(win, nm, o.get("type"), o.get("cls"))
+        # 2026-12-13（复审 batchB2 m1）：batch 的用途是量热路径 p50，必须只量 helper 这一层；
+        # 带兜底会把 py 子进程（实测冷启 176ms）算进 p50，量具就失真了。
+        nodes, diag, perr = uia_find(win, nm, o.get("type"), o.get("cls"), py_fallback=False)
         print(json.dumps({"name": nm, "ok": not perr and bool(nodes), "hits": len(nodes),
                           "mode": diag.get("mode"), "seen": diag.get("nodes_seen"),
                           "ms": int((time.perf_counter() - t) * 1000), "err": perr}, ensure_ascii=False))
@@ -4467,6 +5488,10 @@ def main(argv):
         return resolve(opt)
     if cmd == "windows":
         return cmd_windows(opt)
+    if cmd == "l0invalidate":
+        return cmd_l0invalidate(opt)
+    if cmd == "l0clear":
+        return cmd_l0clear(opt)
     if cmd == "probe":
         return cmd_probe(opt)
     if cmd == "point":
@@ -4475,7 +5500,8 @@ def main(argv):
         return cmd_batch(opt)
     if cmd == "webclick":
         return cmd_webclick(opt)
-    return _json({"ok": False, "why": "未知命令：%s" % cmd, "next": "resolve|windows|probe|point|batch|webclick"}, 2)
+    return _json({"ok": False, "why": "未知命令：%s" % cmd,
+                  "next": "resolve|windows|probe|point|batch|webclick|l0invalidate|l0clear"}, 2)
 
 
 if __name__ == "__main__":

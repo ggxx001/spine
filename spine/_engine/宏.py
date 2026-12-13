@@ -19,7 +19,17 @@ SP = os.path.dirname(os.path.abspath(__file__))
 RE = os.path.join(os.path.join(BASE, "D:", "嘎嘎大鱼"), "训练", "ui-detect", "真实事件")
 ARCF = os.path.join(SP, "弧.json")
 OUTD = os.path.join(SP, "宏")
-ACT_VERBS = ("click", "key", "type", "scroll", "drag", "hover", "rclick", "dbl", "msg")
+# 2026-12-13（flow-danger-verb-lists-divergent）：写/危险/可重做只查 动词属性.py，本文件不再自带名单。
+# 宏.py 会被别的模块按不同 cwd import，所以先把本目录压进 sys.path（幂等），否则找不到叶子表。
+if SP not in sys.path:
+    sys.path.insert(0, SP)
+import 动词属性 as _动词属性
+ACT_VERBS = tuple(_动词属性.act_verbs())   # 原硬编码九项 (click,key,type,scroll,drag,hover,rclick,dbl,msg)，改后由表派生
+
+
+def verb_attrs(verb):
+    """动词属性（write/danger/idempotent/act/step）——转发 动词属性.py，与 任务/序列 同一份。"""
+    return _动词属性.attrs(verb)
 
 # ==== 恢复链（2026-11-28 recovery）：失败分类→策略→放弃，失败路径接上 恢复.py ====
 try:
@@ -1102,6 +1112,262 @@ def _check_requires(reqs):
     return miss, warns
 
 
+# ================================================================ 宏步 × 任务真源（2026-12-13 收口 B）
+# 2026-12-13（P1 flow-macro-lib-run-step-loop）：_lib_run 原来是**第四套**步骤执行循环
+# （前三套：序列.run / 序列.run_task / 任务簿）。它自己的步状态、自己的失败处理、自己的回执形状，
+# 与 序列.py 那套不互通——同一个宏计划换个入口跑，progress.jsonl 与 task.json 的口径就不一样，
+# 续跑判定跟着不一样。收口选 B（理由见 .superworker/issues/repair/20261213/fix-macro-loop.md）：
+#   · 步状态真源    → task.json 的 steps[].status（任务.set_step_status / done_steps / resume_plan）
+#   · executed 证据 → 任务.append_progress 的 executed 行（序列._step_executed_evidence 读的同一行）
+#   · 回执行状      → 序列.receipt()（七值 + contract；layer 记 library 说明来源）
+#   · 续跑闸        → 与 序列._before 逐条对齐，判据直接调 序列._step_executed_evidence /
+#                     step_redoable / _human_confirm_take
+#   · 真源写盘失败  → 序列._TrueSourceWriteFault + 与 序列._close_true_source_fault 同一套收口
+#                     （步终态 / 审计行 cls=true_source_write_failed / 任务 FAILED / 毒标记）
+# 本文件从此不再有第二份「哪些动词算写」的表：write/danger/idem/可重做一律查 任务.write_of /
+# danger_of / 序列.step_redoable（它们都只读 动词属性.py）。
+
+
+def _macro_verb(st):
+    """宏步 → 动词名。这里只做名字映射，属性一律去查 动词属性.py（经 任务/序列），不另立表。"""
+    do = str((st or {}).get("do") or "")
+    if do == "call":
+        # call 步真正动手的是它要调的那个脊髓动词（find/click/run…），用那个名字查属性
+        return str((st or {}).get("verb") or "call")
+    return do or "?"
+
+
+def _macro_kind_steps(steps):
+    """给每步钉上 kind（=动词名）：任务.norm_steps / write_of / danger_of 全靠它查同一份动词表。"""
+    out = []
+    for st in steps:
+        s = dict(st) if isinstance(st, dict) else {"do": "?"}
+        s["kind"] = _macro_verb(s)
+        out.append(s)
+    return out
+
+
+def _run_ok(rc, blob, expect=None):
+    """子进程步的成败：rc==0 且（声明了 expect 时）输出里含它。
+
+    与 序列.py:2039（run 分支）同一条规则。序列 没把这条规则抽成模块级函数，本轮又不许改 序列.py，
+    所以它在 宏 里只留这**一处**拷贝——两边改动要一起看（报告里记了这条残差）。
+    """
+    return rc == 0 and ((expect in blob) if expect else True)
+
+
+def _macro_finish_step(T, S, tid, i, st, norm, item, ok, ms, run_id, started_at):
+    """一步结束的落盘：真源（task.json 步状态）先写、progress 审计行后写——与 序列._after 同序。
+
+    真源写不进 → 抛 序列._TrueSourceWriteFault（executed 如实带上去），由 _macro_fault_close 收口。
+    回执统一成 序列.receipt() 的形状：同一个宏计划换个入口跑，键集一致。
+    """
+    verb = (norm or {}).get("verb") or ""
+    cls = "" if ok else str(item.get("cls") or (item.get("recovery") or {}).get("cls") or "")
+    if not ok and not cls:
+        cls = _恢复.classify(item) if _恢复 is not None else "unknown"
+    why = "" if ok else str(item.get("why") or item.get("note") or "")[:200]
+    rec = S.receipt(base=item, step=i, kind=verb, ok=bool(ok), why=why, ms=int(ms or 0),
+                    executed=True, layer="library", cls=cls,
+                    idem_key=(norm or {}).get("idem_key"))
+    if not ok:
+        try:
+            T.set_step_status(tid, i, "failed", cls or "unknown")
+        except Exception as e:
+            raise S._TrueSourceWriteFault("步 %d 记 failed 状态失败：%s" % (i, e),
+                                          step=i, verb=verb, executed=True) from e
+    try:
+        T.append_progress(tid, {
+            "i": i, "verb": verb, "idem_key": (norm or {}).get("idem_key") or "",
+            "started_at": started_at or T.now(), "ended_at": T.now(),
+            "ms": int(ms or 0), "status": "done" if ok else "failed",
+            "ok": bool(ok), "cls": cls, "gate": "", "why": why,
+            "verified": None, "executed": True,
+            "retried": 0, "retry_modes": [], "receipt": rec, "run": run_id},
+            mark_done=bool(ok))
+    except Exception as e:
+        sys.stderr.write("[宏] 进度落盘失败（步 %d）：%s\n" % (i, e))
+    if ok:
+        # 真源复核：done 是 append_progress(mark_done=True) 内部写的，它失败时上面那层会把它当
+        # 「审计行失败」吞掉。这里回头核一次——真源没落 done 就当写盘失败收口，绝不留
+        # 「progress=done、task.json=running」的孤儿行让续跑重跑。
+        try:
+            _now_st = T.step_status(tid, i)
+        except Exception:
+            _now_st = "done"
+        if _now_st != "done":
+            raise S._TrueSourceWriteFault("步 %d 的真源 done 没落盘（现为 %r）" % (i, _now_st),
+                                          step=i, verb=verb, executed=True)
+    return rec
+
+
+def _macro_gate_item(T, S, tid, i, st, norm, gate, run_id):
+    """交人/危险闸：本步一个字都不执行 → 真源 human_required + 一行 executed=False 审计行。
+
+    与 序列._paused_row 同义：状态写不进就抛 _TrueSourceWriteFault(executed=False)——
+    「在动手之前被拦下」，续跑重试是安全的，不该被毒标记锁死。
+    """
+    why = str(gate.get("why") or "")[:200]
+    verb = (norm or {}).get("verb") or ""
+    try:
+        T.set_step_status(tid, i, "human_required", why)
+    except Exception as e:
+        raise S._TrueSourceWriteFault("步 %d 记 human_required 失败：%s" % (i, e),
+                                      step=i, verb=verb, executed=False) from e
+    rec = S.receipt(step=i, i=i, do=(st or {}).get("do"), paused=True,
+                    text=str((st or {}).get("text") or ""),
+                    kind=verb, ok=False, why=why, ms=0, executed=False,
+                    layer="library", gate="human_required", human_required=True,
+                    note=str(gate.get("note") or "")[:160],
+                    idem_key=(norm or {}).get("idem_key"))
+    _cf = gate.get("confirmed")
+    if _cf:
+        rec.update({"confirm_from": str(_cf.get("from") or ""),
+                    "confirm_by": str(_cf.get("by") or ""),
+                    "confirm_at": str(_cf.get("at") or ""),
+                    "confirm_used_at": str(_cf.get("used_at") or "")})
+    try:
+        T.append_progress(tid, {
+            "i": i, "verb": verb, "idem_key": (norm or {}).get("idem_key") or "",
+            "started_at": T.now(), "ended_at": T.now(), "ms": 0,
+            "status": "human_required", "ok": False, "cls": "",
+            "gate": "human_required", "why": why, "verified": None, "executed": False,
+            "retried": 0, "retry_modes": [], "receipt": rec, "run": run_id})
+    except Exception as e:
+        sys.stderr.write("[宏] 交人行落盘失败（步 %d）：%s\n" % (i, e))
+    return rec
+
+
+def _macro_resume_gate(T, S, tid, i, norm, smap, resume, run_id):
+    """续跑闸——与 序列._before 逐条对齐，返回 None 放行 / dict 交人。
+
+    判据源只有两个：task.json 的步状态（真源）+ 序列._step_executed_evidence（单向的「动过手」证据）。
+    宏 这里不再自己判「算不算写过」：写/危险/可重做分别来自 任务.write_of、danger_of、序列.step_redoable。
+    """
+    if not resume:
+        return None
+    _prev = str((smap or {}).get(int(i)) or "")
+    verb = (norm or {}).get("verb") or ""
+    _confirmed = None
+    if _prev == "human_required":
+        _cf, _cf_why = S._human_confirm_take(tid, i, norm, run_id)
+        if _cf is None:
+            return {"why": ("步 %d 停在 human_required：%s。本步不执行（保持 human_required）。"
+                            "要放行：在 %s 的 steps[\"%d\"] 写一条 "
+                            "{\"by\": \"她\", \"why\": \"为什么可以继续\", \"idem_key\": %r}"
+                            "（一份只放行一次）"
+                            % (i, _cf_why, S.confirm_path(tid), i,
+                               (norm or {}).get("idem_key"))),
+                    "note": "交人：没有确认凭证不放行", "confirmed": None}
+        _confirmed = _cf
+    if _prev == "failed" and (norm or {}).get("write"):
+        # 上轮判 failed 的写步：只有「明确没动手」的证据才允许重试（与 序列:2912 同）
+        _hint = S._step_executed_evidence(tid, i)
+        if _hint is True or _hint is None:
+            return {"why": "上轮该步已 failed（verb=%s）：续跑路径写步一律交人，不自动重试" % verb,
+                    "note": "失败步：续跑写步不重试，交人", "confirmed": _confirmed}
+    if (norm or {}).get("danger") and not _confirmed:
+        return {"why": "危险步（动词属性表里 danger=1，verb=%s）：续跑路径不自动执行" % verb,
+                "note": "危险步：续跑路径一律交人，未执行", "confirmed": None}
+    if _prev == "running":
+        _hint = S._step_executed_evidence(tid, i)
+        if (norm or {}).get("write") and _hint is True:
+            return {"why": "上轮该步已执行、只是真源状态写不进账（task.json=running，verb=%s）：交人" % verb,
+                    "note": "已动手：续跑不重试，交人", "confirmed": _confirmed}
+        if (norm or {}).get("write") and _hint is None:
+            return {"why": "上轮该步状态不明（task.json=running，无「动过手/没动手」证据，verb=%s）：交人" % verb,
+                    "note": "状态不明：续跑不重试，交人", "confirmed": _confirmed}
+        if not S.step_redoable(verb):
+            return {"why": "上轮被杀在步中间，写步状态不明（task.json=running，verb=%s）" % verb,
+                    "note": "被杀在步中间：写步不自动重试，交人", "confirmed": _confirmed}
+    return None
+
+
+def _macro_fault_close(T, S, tid, i, norm, exc, run_id):
+    """真源写盘失败收口：步终态 / 审计行 / 任务 FAILED / 毒标记，与 序列._close_true_source_fault 同一套。
+
+    返回 executed 三态（True 动过手 / False 没动 / None 未知）——续跑据此判，绝不把 True 写回 False。
+    """
+    _claim = getattr(exc, "executed", None)
+    if _claim is not None:
+        _claim = bool(_claim)
+    _ev = S._step_executed_evidence(tid, i) if i > 0 else False
+    if _claim is True or _ev is True:
+        _ex = True
+    elif _claim is False:
+        _ex = False if _ev is False else None
+    else:
+        _ex = None
+    _step_to = "failed" if _ex is True else ("pending" if _ex is False else "running")
+    _ex_txt = "已执行" if _ex is True else ("未执行" if _ex is False else "执行与否未知")
+    why = ("真源写盘失败（%s: %s）：步 %d %s、状态写不进账"
+           % (type(exc).__name__, exc, i, _ex_txt))[:200]
+    try:
+        T.release_run_lock()
+    except Exception:
+        pass
+    step_ok = task_ok = audit_ok = False
+    if i > 0:
+        for _try in range(3):
+            try:
+                T.set_step_status(tid, i, _step_to, why)
+                step_ok = True
+                break
+            except Exception as e:
+                sys.stderr.write("[宏] 收口：步 %d 写 %s 失败（第 %d 次）：%s\n" % (i, _step_to, _try + 1, e))
+                time.sleep(0.05)
+    else:
+        step_ok = True
+    if i > 0:
+        try:
+            T.append_progress(tid, {
+                "i": i, "verb": (norm or {}).get("verb") or "",
+                "idem_key": (norm or {}).get("idem_key") or "",
+                "started_at": T.now(), "ended_at": T.now(), "ms": 0,
+                "status": _step_to, "ok": False, "cls": "true_source_write_failed",
+                "gate": "", "why": why, "verified": None, "executed": _ex,
+                "retried": 0, "retry_modes": [],
+                "receipt": {"kind": (norm or {}).get("verb") or "", "ok": False,
+                            "note": why, "cls": "true_source_write_failed",
+                            "executed": _ex, "true_source_failed": True},
+                "run": run_id})
+            audit_ok = True
+        except Exception as e:
+            sys.stderr.write("[宏] 收口：步 %d 的审计行也写不进：%s\n" % (i, e))
+    else:
+        audit_ok = True
+    for _try in range(3):
+        try:
+            _cur = T.load(tid)
+            if str(_cur.get("status") or "") not in (T.FAILED, T.DONE):
+                T.transition(_cur, T.FAILED, why)
+            task_ok = True
+            break
+        except Exception as e:
+            sys.stderr.write("[宏] 收口：转 failed 失败（第 %d 次）：%s\n" % (_try + 1, e))
+            time.sleep(0.05)
+    if _ex is True and not (step_ok and task_ok):
+        try:
+            _p = os.path.join(T.task_dir(tid), "truth_write_failed.json")
+            with open(_p, "w", encoding="utf-8") as _f:
+                json.dump({"task_id": tid, "step": i, "why": why, "ts": T.now(),
+                           "executed": True, "step_ok": step_ok, "audit_ok": audit_ok,
+                           "task_ok": task_ok,
+                           "hint": "确认现场后删掉本文件才能续跑"},
+                          _f, ensure_ascii=False, indent=1)
+            sys.stderr.write("[宏] 收口：真源/终态写不进，已落毒标记 %s\n" % _p)
+        except Exception as e:
+            sys.stderr.write("[宏] 收口：毒标记也写不进：%s\n" % e)
+    if not (step_ok and audit_ok and task_ok):
+        _concl = ("该步已动手、状态不可信，禁止盲目续跑（确认现场后删 truth_write_failed.json）"
+                  if _ex is True else
+                  ("该步未动手，可安全重试" if _ex is False else
+                   "该步执行与否未知，禁止盲目续跑（按交人处理）"))
+        sys.stderr.write("[宏] 真源写盘失败收口未完全成功：executed=%s step_ok=%s audit_ok=%s "
+                         "task_ok=%s｜结论：%s｜%s\n" % (_ex, step_ok, audit_ok, task_ok, _concl, why))
+    return _ex
+
+
 def _lib_run(a):
     ref = a.id or a.ref
     if not ref:
@@ -1155,114 +1421,347 @@ def _lib_run(a):
         return 2
     steps = _ph_fill(t["steps"], params)
     t0 = time.time()
+    _t0 = t0
+    _budget = int(getattr(a, "budget_ms", 180000) or 180000)
     res, ok_all, paused = [], True, False
     stop = not a.keep_going
     n = len(steps)
-    _t0 = time.time()
-    _budget = int(getattr(a, "budget_ms", 180000) or 180000)
-    for i, st in enumerate(steps, 1):
-        # 2026-11-28.41：时间预算——超了就在这一步之前停，不带着跑
+    post = _ph_fill(t.get("post") or [], params)
+    post_res, post_fail = [], False
+
+    # —— dry：只出计划。不建任务、不落盘、不执行（回执照旧，键一个不少）——
+    if a.dry:
+        for i, st in enumerate(steps, 1):
+            do = st.get("do")
+            item = {"i": i, "do": do}
+            if do == "arc":
+                item["arc"] = st.get("arc")
+                item.update({"ok": True, "would": _arc_cmd(st.get("arc"))})
+            elif do == "ops":
+                ops = st.get("ops") or []
+                item.update({"n": len(ops), "verbs": [o.get("do") for o in ops]})
+                item.update({"ok": True, "would": {"ops": ops,
+                                                   "identity": "有" if st.get("identity") else "无（首跑 bake）"}})
+            elif do == "wait":
+                sec = float(st.get("seconds") or 0)
+                item.update({"seconds": sec, "ok": True, "would": "sleep %.1fs" % sec})
+            elif do == "call":
+                verb = st.get("verb")
+                args = [str(x) for x in (st.get("args") or [])]
+                item.update({"verb": verb, "args": args, "ok": True, "would": _spine_cmd(verb, args)})
+            elif do == "human":
+                item.update({"ok": True, "would": "停链交回人：" + str(st.get("text"))})
+            res.append(item)
+        if post:
+            post_res = [{"kind": p.get("kind"), "ok": None, "would": p} for p in post]
+        out = {"ok": True, "dry": True, "id": t["id"], "risk": risk, "params": params, "n": n,
+               "ok_n": 0, "paused": False, "total_ms": int((time.time() - t0) * 1000),
+               "steps": res, "warnings": warns, "post": post_res, "post_fail": False,
+               "note": "dry：只出计划，没有执行任何脚本/动作"}
+        print(json.dumps(out, ensure_ascii=False, indent=1))
+        return 0
+
+    # ==== 真跑：步状态真源＝task.json（任务.py）；判据/回执/收口＝序列.py 那批函数 ====
+    import 任务 as T
+    import 序列 as S
+    plan = _macro_kind_steps(steps)
+    meta = {"macro": str(t.get("id") or ""), "title": t.get("title"), "risk": risk,
+            "business": t.get("business"), "owner": a.owner, "layer": "library"}
+    tid = str(getattr(a, "task", "") or "")
+    resume = bool(getattr(a, "resume", False))
+    if tid and T.exists(tid):
+        _task0 = T.load(tid)
+        _ka = [s.get("idem_key") for s in (_task0.get("steps") or [])]
+        _kb = [s["idem_key"] for s in T.norm_steps(plan)]
+        if _ka != _kb:
+            print(json.dumps({"ok": False, "rc": 2, "reason": "task_steps_mismatch",
+                              "why": "宏计划与任务 %s 的步内容对不上（idem_key 不一致），拒绝续跑" % tid,
+                              "id": t.get("id"), "task_id": tid}, ensure_ascii=False))
+            return 2
+        _poison = os.path.join(T.task_dir(tid), "truth_write_failed.json")
+        if os.path.exists(_poison):
+            print(json.dumps({"ok": False, "rc": 1, "reason": "truth_write_failed",
+                              "why": "该任务上次真源写盘失败、已落毒标记：确认现场后删掉 truth_write_failed.json 再续跑"
+                                     "（与 序列._main_task 同一条拒续跑口径）",
+                              "id": t.get("id"), "task_id": tid, "poison": _poison},
+                             ensure_ascii=False))
+            return 1
+        resume = True
+        task = _task0
+    else:
+        task = T.create(plan, task_id=(tid or None), meta=meta, created_by="宏库")
+        tid = task["task_id"]
+    run_id = time.strftime("%Y%m%d-%H%M%S")
+    try:
+        T.transition(task, T.RUNNING, "resume" if resume else "macro-run")
+    except T.IllegalTransition as e:
+        print(json.dumps({"ok": False, "rc": 2, "reason": "task_not_runnable",
+                          "why": "任务 %s 状态不可运行：%s" % (tid, e),
+                          "id": t.get("id"), "task_id": tid}, ensure_ascii=False))
+        return 2
+    try:
+        T.upsert_index(tid)
+    except Exception:
+        pass
+    _norms = T.norm_steps(plan)
+    _task = T.load(tid)
+    smap = T.step_status_map(_task)
+    done = T.done_steps(tid)
+    _plan_now = T.resume_plan(_task)
+    resumed_from = _plan_now.get("from_step")
+    _fault = False
+
+    for i, st in enumerate(plan, 1):
+        norm = _norms[i - 1]
+        if i in done:
+            # 已 done 的步永不重跑（与 序列.run_task 同一条：只有开头连续这一段可能是 done）
+            res.append(S.receipt(step=i, kind=(norm or {}).get("verb"), ok=None,
+                                 why="已在任务 %s 里 done，跳过不重跑" % tid, ms=None,
+                                 executed=False, layer="library", skipped=True,
+                                 do=st.get("do"), done=True))
+            continue
+        # 时间预算（原口径：停在整步边界，不带着跑）
         _used = int((time.time() - _t0) * 1000)
-        if not a.dry and _used > _budget:
+        if _used > _budget:
+            try:
+                T.transition(T.load(tid), T.PAUSED, "over_budget：停在步 %d 之前" % i)
+            except Exception as e:
+                sys.stderr.write("[宏] over_budget 转 paused 失败：%s\n" % e)
             print(json.dumps({"ok": False, "rc": 3, "reason": "over_budget",
-                              "why": "用到 %dms，超过预算 %dms；停在整步边界（已完成 %d/%d）" % (_used, _budget, i - 1, n),
-                              "id": t["id"], "steps_done": i - 1, "budget_ms": _budget,
-                              "total_ms": _used}, ensure_ascii=False))
+                              "why": "用到 %dms，超过预算 %dms；停在整步边界（已完成 %d/%d）"
+                                     % (_used, _budget, i - 1, n),
+                              "id": t["id"], "task_id": tid, "steps_done": i - 1,
+                              "budget_ms": _budget, "total_ms": _used}, ensure_ascii=False))
             return 3
+        # 续跑闸：判据与 序列._before 同源（真源步状态 + _step_executed_evidence 单向证据）
+        try:
+            _gate = _macro_resume_gate(T, S, tid, i, norm, smap, resume, run_id)
+        except S._TrueSourceWriteFault as _f:
+            _macro_fault_close(T, S, tid, i, norm, _f, run_id)
+            res.append(S.receipt(step=i, kind=(norm or {}).get("verb"), ok=False,
+                                 why="真源写盘失败：%s" % getattr(_f, "reason", _f),
+                                 ms=0, executed=False, layer="library",
+                                 cls="true_source_write_failed"))
+            ok_all, _fault = False, True
+            break
+        if _gate:
+            try:
+                res.append(_macro_gate_item(T, S, tid, i, st, norm, _gate, run_id))
+            except S._TrueSourceWriteFault as _f:
+                _macro_fault_close(T, S, tid, i, norm, _f, run_id)
+                res.append(S.receipt(step=i, kind=(norm or {}).get("verb"), ok=False,
+                                     why="真源写盘失败：%s" % getattr(_f, "reason", _f),
+                                     ms=0, executed=False, layer="library",
+                                     cls="true_source_write_failed"))
+                ok_all, _fault = False, True
+                break
+            paused = True
+            break
+        # do=="human"：宏自己的交人步＝序列 的 human_required 闸（不执行，落状态后停链）
+        if str(st.get("do")) == "human":
+            _gwhy = "宏计划在此交回人：%s" % str(st.get("text") or "")[:160]
+            try:
+                res.append(_macro_gate_item(T, S, tid, i, st, norm,
+                                            {"why": _gwhy, "note": "交人步", "confirmed": None},
+                                            run_id))
+            except S._TrueSourceWriteFault as _f:
+                _macro_fault_close(T, S, tid, i, norm, _f, run_id)
+                res.append(S.receipt(step=i, kind=(norm or {}).get("verb"), ok=False,
+                                     why="真源写盘失败：%s" % getattr(_f, "reason", _f),
+                                     ms=0, executed=False, layer="library",
+                                     cls="true_source_write_failed"))
+                ok_all, _fault = False, True
+                break
+            paused = True
+            break
+        # 闸门（让位闸 + 提权闸）：判据在 闸门.guard_common，这里只调 S.wait_gate、不自己判——
+        # 与 序列._before（序列.py:1613）同一个调用。她动键鼠/允许操作关了 → 本步一步不动，停链交人（红线 6）。
+        try:
+            _gres = S.wait_gate(None, step=i, st=st, kind=(norm or {}).get("verb"))
+        except TypeError:
+            _gres = (False, "wait_gate 调用不兼容（既不吃 step/st/kind 也不吃 timeout）", "")
+        _gseq = tuple(list(_gres) + ["", "", ""])[:3]
+        _gok, _gwhy, _gkind = _gseq
+        if not _gok:
+            try:
+                res.append(_macro_gate_item(T, S, tid, i, st, norm,
+                                            {"why": "闸门不过（%s）：%s"
+                                                    % (_gkind or "闸门",
+                                                       _gwhy or "她还在动键鼠，或允许操作关了"),
+                                             "note": "闸门拦下：这一步一个字都没动",
+                                             "confirmed": None}, run_id))
+            except S._TrueSourceWriteFault as _f:
+                _macro_fault_close(T, S, tid, i, norm, _f, run_id)
+                res.append(S.receipt(step=i, kind=(norm or {}).get("verb"), ok=False,
+                                     why="真源写盘失败：%s" % getattr(_f, "reason", _f),
+                                     ms=0, executed=False, layer="library",
+                                     cls="true_source_write_failed"))
+                _fault = True
+            paused = True
+            break
+        # 写步：动键鼠全局串行——锁在 任务.py（与 序列 同一把），没锁到手就不动手
+        _lock_here = False
+        if (norm or {}).get("write"):
+            if T.lock_owner() != os.getpid():
+                _wait = float(os.environ.get("SPINE_LOCK_WAIT_S") or 30.0)
+                _dl = time.time() + _wait
+                _got, _lwhy = False, ""
+                while True:
+                    _got, _lwhy = T.acquire_run_lock(tid)
+                    if _got or time.time() >= _dl:
+                        break
+                    time.sleep(0.2)
+                if not _got:
+                    item = {"i": i, "do": st.get("do"), "ok": False, "cls": "lock_refused",
+                            "why": "等写步运行锁 %.0f 秒没等到（%s）：动键鼠全局串行，锁没到手就不动手"
+                                   % (_wait, _lwhy)}
+                    try:
+                        res.append(_macro_finish_step(T, S, tid, i, st, norm, item, False, 0,
+                                                      run_id, T.now()))
+                    except S._TrueSourceWriteFault as _f:
+                        _macro_fault_close(T, S, tid, i, norm, _f, run_id)
+                        res.append(S.receipt(step=i, kind=(norm or {}).get("verb"), ok=False,
+                                             why="真源写盘失败：%s" % getattr(_f, "reason", _f),
+                                             ms=0, executed=False, layer="library",
+                                             cls="true_source_write_failed"))
+                        _fault = True
+                    ok_all = False
+                    break
+                _lock_here = True
+        # 执行前落 running（真源）：被杀就留在这个状态，续跑据此交人
+        try:
+            T.set_step_status(tid, i, "running")
+        except Exception as e:
+            _f = S._TrueSourceWriteFault("步 %d 记 running 失败：%s" % (i, e),
+                                         step=i, verb=(norm or {}).get("verb") or "",
+                                         executed=False)
+            _macro_fault_close(T, S, tid, i, norm, _f, run_id)
+            res.append(S.receipt(step=i, kind=(norm or {}).get("verb"), ok=False,
+                                 why="真源写盘失败：%s" % e, ms=0, executed=False,
+                                 layer="library", cls="true_source_write_failed"))
+            ok_all, _fault = False, True
+            break
+        _started_at = T.now()
+        _t_s = time.time()
         do = st.get("do")
-        item = {"i": i, "do": do}
+        item = {"i": i, "do": do, "kind": (norm or {}).get("verb"),
+                "idem_key": (norm or {}).get("idem_key")}
+        _why = ""
+        _ok = False
         if do == "arc":
             item["arc"] = st.get("arc")
-            if a.dry:
-                item.update({"ok": True, "would": _arc_cmd(st.get("arc"))})
-            else:
-                r, d, tail = _run_sub(_arc_cmd(st.get("arc")), 900)
-                item.update({"ok": r.returncode == 0, "rc": r.returncode, "tail": tail,
-                             "err": (r.stderr or "")[-300:]})
+            r, d, tail = _run_sub(_arc_cmd(st.get("arc")), 900)
+            _ok = (r.returncode == 0)
+            item.update({"rc": r.returncode, "tail": tail, "err": (r.stderr or "")[-300:]})
+            _why = "" if _ok else ((tail or "")[-160:] or "弧返回 rc=%s" % r.returncode)
         elif do == "ops":
             ops = st.get("ops") or []
             item.update({"n": len(ops), "verbs": [o.get("do") for o in ops]})
-            if a.dry:
-                item.update({"ok": True, "would": {"ops": ops,
-                                                   "identity": "有" if st.get("identity") else "无（首跑 bake）"}})
-            else:
-                r = _ops_inline(ops, st.get("identity"), a.owner)
-                if r.get("identity"):
-                    st["identity"] = r["identity"]
-                o = r.get("out") or {}
-                item.update({"ok": bool(r.get("ok")), "rc": r.get("rc"), "ms": o.get("total_ms"),
-                             "relocated": o.get("n_relocated"), "why": o.get("why"),
-                             "identity": "relocated" if o.get("n_relocated") else "ok"})
+            r = _ops_inline(ops, st.get("identity"), a.owner)
+            if r.get("identity"):
+                st["identity"] = r["identity"]
+            o = r.get("out") or {}
+            _ok = bool(r.get("ok"))
+            item.update({"rc": r.get("rc"), "ms": o.get("total_ms"),
+                         "relocated": o.get("n_relocated"), "why": o.get("why"),
+                         "identity": "relocated" if o.get("n_relocated") else "ok"})
+            _why = "" if _ok else str(o.get("why") or (r.get("tail") or "")[-160:] or "ops 段失败")
         elif do == "wait":
             sec = float(st.get("seconds") or 0)
             item["seconds"] = sec
-            if a.dry:
-                item.update({"ok": True, "would": "sleep %.1fs" % sec})
-            else:
-                time.sleep(sec)
-                item["ok"] = True
+            time.sleep(sec)
+            _ok = True
         elif do == "call":
             verb = st.get("verb")
             args = [str(x) for x in (st.get("args") or [])]
             cmd = _spine_cmd(verb, args)
             item.update({"verb": verb, "args": args})
-            if a.dry:
-                item.update({"ok": True, "would": cmd})
-            else:
-                r, d, tail = _run_sub(cmd, 180)
-                ok, why = r.returncode == 0, None
-                if st.get("expect_ok") and not d.get("ok"):
-                    ok, why = False, "JSON 里 ok 不为真"
-                exp = st.get("expect")
-                if exp and exp not in (r.stdout or ""):
-                    ok, why = False, "输出缺「%s」" % exp
-                item.update({"ok": ok, "rc": r.returncode, "json": d or None,
-                             "tail": tail, "why": why})
-        elif do == "human":
-            if a.dry:
-                item.update({"ok": True, "would": "停链交回人：" + str(st.get("text"))})
-            else:
-                item.update({"ok": False, "paused": True, "text": st.get("text")})
-                paused = True
-        res.append(item)
-        if paused:
-            break
-        if not item.get("ok"):
+            r, d, tail = _run_sub(cmd, 180)
+            blob = (r.stdout or "") + (r.stderr or "")
+            exp = st.get("expect")
+            _ok = _run_ok(r.returncode, blob, exp)      # 规则只有这一处，同 序列.py:2039
+            if _ok and st.get("expect_ok") and not d.get("ok"):
+                _ok, _why = False, "JSON 里 ok 不为真"
+            elif not _ok:
+                _why = ("输出缺「%s」" % exp) if (exp and exp not in blob) else ("rc=%s" % r.returncode)
+            item.update({"rc": r.returncode, "json": d or None, "tail": tail,
+                         "why": _why or None})
+        else:
+            _ok, _why = False, "未知步骤 do=%r" % (do,)
+        _ms = int((time.time() - _t_s) * 1000)
+        if not _ok:
             ok_all = False
-            if stop:
-                break
+            item.setdefault("why", _why or None)
+        try:
+            res.append(_macro_finish_step(T, S, tid, i, st, norm, item, _ok, _ms, run_id, _started_at))
+        except S._TrueSourceWriteFault as _f:
+            _macro_fault_close(T, S, tid, i, norm, _f, run_id)
+            res.append(S.receipt(base=item, step=i, kind=(norm or {}).get("verb"), ok=False,
+                                 why="真源写盘失败：%s" % getattr(_f, "reason", _f),
+                                 ms=_ms, executed=True, layer="library",
+                                 cls="true_source_write_failed"))
+            _fault = True
+            if _lock_here:
+                try:
+                    T.release_run_lock()
+                except Exception:
+                    pass
+            break
+        if _lock_here:
+            try:
+                T.release_run_lock()
+            except Exception:
+                pass
+        if not _ok and stop:
+            break
+    # 没跑到的步如实标 skipped（ok=None＝未验证，不是「成功」）
     if len(res) < n:
         for j in range(len(res) + 1, n + 1):
-            res.append({"i": j, "do": (steps[j - 1] or {}).get("do"), "ok": None,
-                        "skipped": "前一步失败/要人"})
-    post = _ph_fill(t.get("post") or [], params)
-    post_res, post_fail = [], False
+            _sj = plan[j - 1]
+            res.append({"i": j, "do": _sj.get("do"), "kind": _macro_verb(_sj),
+                        "ok": None, "skipped": "前一步失败/要人"})
     if post:
-        if a.dry:
-            post_res = [{"kind": p.get("kind"), "ok": None, "would": p} for p in post]
-        elif not paused:
+        if not paused and not _fault:
             post_res = _post_check(post, res)
             post_fail = any(x.get("ok") is False for x in post_res)
             if post_fail:
                 ok_all = False
     total = int((time.time() - t0) * 1000)
-    executed = (not a.dry) and any(x.get("ok") is not None and not x.get("skipped") for x in res)
+    executed = any(x.get("ok") is not None and not x.get("skipped") and not x.get("done")
+                   for x in res)
     if executed:
-        _stats_bump(t["id"], bool(ok_all and not paused), total, paused=paused)
-    out = {"ok": bool(ok_all and not paused), "dry": bool(a.dry), "id": t["id"], "risk": risk,
-           "params": params, "n": n, "ok_n": sum(1 for x in res if x.get("ok") is True),
+        _stats_bump(t["id"], bool(ok_all and not paused and not _fault), total, paused=paused)
+    # 任务终态：paused→PAUSED（可续跑）/ 全通→DONE / 否则 FAILED（含真源写盘失败收口后的 FAILED）
+    if not _fault:
+        try:
+            _to = T.PAUSED if paused else (T.DONE if (ok_all and not post_fail) else T.FAILED)
+            T.transition(T.load(tid), _to,
+                         ("交人/跳过：停在步边界" if paused else
+                          ("全部通过" if _to == T.DONE else "有步骤失败")))
+        except Exception as e:
+            sys.stderr.write("[宏] 任务终态落盘失败（%s）：%s\n" % (tid, e))
+    try:
+        T.set_runtime(tid, ended_at=T.now())
+    except Exception:
+        pass
+    out = {"ok": bool(ok_all and not paused and not _fault), "dry": False, "id": t["id"],
+           "risk": risk, "params": params, "n": n,
+           "ok_n": sum(1 for x in res if x.get("ok") is True),
            "paused": paused, "total_ms": total, "steps": res, "warnings": warns,
-           "post": post_res, "post_fail": post_fail}
-    if a.dry:
-        out["note"] = "dry：只出计划，没有执行任何脚本/动作"
+           "post": post_res, "post_fail": post_fail,
+           # —— 任务侧（与 序列 同一份 task.json 契约）——
+           "task_id": tid, "task_dir": T.task_dir(tid), "resumed_from": resumed_from,
+           "contract": S.RECEIPT_CONTRACT, "layer": "library",
+           "steps_state": T.step_status_map(tid), "truth": T.summary(tid),
+           "executed": bool(executed)}
     if not out["ok"]:
         _why = ""
         if post_fail:
             _p = next((x for x in post_res if x.get("ok") is False), None)
             _why = ((_p or {}).get("why") or "后置条件不过")
         elif paused:
-            _p = next((x for x in res if x.get("paused")), None)
-            _why = "链停：交回人（%s）" % str((_p or {}).get("text", ""))[:80]
+            _p = next((x for x in res if x.get("human_required")), None)
+            _why = "链停：交回人（%s）" % str((_p or {}).get("why", ""))[:80]
         else:
             _p = next((x for x in res if x.get("ok") is False), None)
             _why = ((_p or {}).get("why") or (_p or {}).get("note") or "有步骤失败")
@@ -1271,6 +1770,8 @@ def _lib_run(a):
         if _rec:
             out["recovery"] = _rec
     print(json.dumps(out, ensure_ascii=False, indent=1))
+    if _fault:
+        return 1
     return 0 if out["ok"] else (4 if paused else (5 if post_fail else 1))
 
 
@@ -1413,7 +1914,10 @@ def _why_parse(why):
 
 def _canon_step(st):
     st = dict(st or {})
-    do = str(st.get("do") or "")
+    # 2026-12-13（flow-danger-verb-lists-divergent）：原来只做了 str().lower() 归一，另一套「步类型归一」
+    # 散在这里；现在走 动词属性.canon()，与 任务.step_kind / 序列 的 verb 用同一个名字口径。
+    # 表里没有的动词 canon() 原样返回（不猜、不改写），所以存量演示的 do 不会被悄悄改名。
+    do = _动词属性.canon(str(st.get("do") or ""))
     if isinstance(st.get("args"), dict):
         args = dict(st["args"])
     else:
@@ -1840,9 +2344,13 @@ def _demo_learn(a):
                 params[p["name"]] = {"default": p["default"],
                                      "desc": "从 %d 次演示差分得到（%s）" % (d["demos"], p["field"])}
     post = [p for p in d["post"] if p.get("kind") in POST_KINDS]
+    # 2026-12-13（flow-danger-verb-lists-divergent）：risk 也查表。原来只认「ops 批里含 ACT_VERBS 的」，
+    # 于是 move/launch/close/run/type 这些「改世界但不落低层 op」的步骤会被算成 read；现在两步都看表：
+    # 步自己的 do 是写动词，或它带的 ops 里有一个写动词，都算 write。
     risk = "write" if any(
-        isinstance(s, dict) and s.get("do") == "ops" and
-        any(o.get("do") in ACT_VERBS for o in (s.get("ops") or []))
+        isinstance(s, dict) and (_动词属性.is_write(s.get("do")) or
+                                 any(isinstance(o, dict) and _动词属性.is_write(o.get("do"))
+                                     for o in (s.get("ops") or [])))
         for s in steps) else "read"
     if a.risk:
         risk = a.risk
@@ -1938,6 +2446,8 @@ def main():
     lb.add_argument("--max-steps", type=int, default=40, help="一条链最多几步（默认 40）")
     lb.add_argument("--budget-ms", type=int, default=180000, help="整条链时间预算（毫秒，默认 180000）")
     lb.add_argument("--json", action="store_true"); lb.add_argument("--keep-going", action="store_true")
+    lb.add_argument("--task", default="", help="续跑：已有 task 目录名（与宏计划 idem_key 必须一致）")
+    lb.add_argument("--resume", action="store_true", help="续跑：按 task.json 真源与 executed 证据判跳过/交人")
     dm = sub.add_parser("demo")
     dm.add_argument("action", choices=["list", "diff", "learn"])
     dm.add_argument("--group"); dm.add_argument("--file", action="append", default=[])

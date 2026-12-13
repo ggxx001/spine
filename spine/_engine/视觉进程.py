@@ -4,6 +4,8 @@ BASE = _os_spine.environ.get("SPINE_HOME") or _os_spine.path.join(_os_spine.path
 # -*- coding: utf-8 -*-
 """视觉进程.py —— 视觉 worker：YOLO(图标) + OCR(文字) 跑在独立进程里，核心服务只通过回环 HTTP 问它。
 
+【真源】本文里出现的默认值（3584MB、各秒数等）以代码内 `_SPEC` 表为准；本文与 `_SPEC` 不一致时以 `_SPEC` 为真。
+
 为什么要有这个进程（2026-12-05，节点 069c0b31）：
   视觉栈是重量级、会崩、会吃显存的部分（GPU 档峰值实测 2.87GB）。和调度/锁/回执常驻在同一个
   进程里，模型一崩就把服务带走、模型一常驻就吃掉服务的内存预算。搬成独立进程后：
@@ -53,15 +55,25 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+# 2026-12-13（locate-token-policy-divergent P1）：凭据文件名/读法/认头/比较统一在 凭据.py。
+import 凭据 as _凭据
+# 2026-12-13（locate-vision-three-outlets P1）：回执形状/超时/失败分类统一在 视觉契约.py。
+import 视觉契约 as VC
+# 2026-12-13（sense-worker-private-io P1）：DPI 只问 坐标.py，单文件读写只问 落盘.py。
+# 本文件不再有第二套 DPI 入口，也不再自己 open 任何落盘点。
+import 坐标 as _坐标
+import 落盘 as _落盘
+
 # ==== DPI 感知：截图坐标与屏幕物理像素同一坐标系 ====
+# 2026-12-13（sense-worker-private-io P1）：旧实现在这里自己调 shcore 的 DPI 接口（参数 2）
+# ——那是同一台机器上的第二套 DPI 入口，核心与 worker 各设一次、各读回一套档位。
+# 现在统一问 坐标.ensure_aware("pmv2")（幂等：重复调用只回报，返回**读回来**的 effective）。
+# 失败不阻断启动：记下 requested/applied/effective/error，main() 里落一行日志。
 try:
-    import ctypes as _ct
-    try:
-        _ct.windll.shcore.SetProcessDpiAwareness(2)
-    except Exception:
-        _ct.windll.user32.SetProcessDPIAware()
-except Exception:
-    pass
+    _DPI = _坐标.ensure_aware("pmv2")
+except Exception as _dpi_err:
+    _DPI = {"requested": "pmv2", "applied": False, "effective": "unknown",
+            "fallback": None, "error": "坐标.ensure_aware 不可用：%r" % (_dpi_err,)}
 
 import ctypes
 import ctypes.wintypes as wt
@@ -87,6 +99,10 @@ IDLE_EXIT = float(os.environ.get("SPINE_VISION_IDLE_EXIT") or 600)
 # 却让 OCR 线程和 CUDA 上下文抢同一台机器的 CPU 与显存带宽。要 GPU 就用 --dev cuda / SPINE_VISION_DEV=cuda。
 DEV = (os.environ.get("SPINE_VISION_DEV") or "cpu").strip().lower()
 TOKEN_FILE = os.environ.get("SPINE_VISION_TOKEN_FILE") or os.path.join(BASE, "token.txt")
+# 2026-12-13（locate-token-policy-divergent P1）：TOKEN_FILE 只在「显式指定」时才算唯一真源
+# （环境变量 SPINE_VISION_TOKEN_FILE 或 --token-file）；否则交给 凭据.py 按候选顺序找
+# （token.txt → legacy-token.txt），不再只认 token.txt 一个文件名。
+_TOKEN_OVERRIDE = bool((os.environ.get("SPINE_VISION_TOKEN_FILE") or "").strip())
 LOG_FILE = os.environ.get("SPINE_VISION_LOG") or os.path.join(BASE, "视觉进程.log")
 
 _C_START = time.time()
@@ -186,16 +202,71 @@ def _sampler():
 # 核心只能事后从 /metrics 猜「刚才多少」。这里给 worker 一个明确判据、一个确定动作、一条可查计数。
 # 判据取 max(私有提交, 工作集)：设计文档 §6 实测 Windows 会把空闲工作集裁掉（657MB 读成 8.5MB），
 # 只看 RSS 会把「已经超了」看成「很省」；字段名仍按节点 spec 叫 rss_bytes，值是这个 max。
-DEFAULT_BUDGET_MB = 3584          # 3.5GiB = CUDA 档实测峰值 3.12GB + 约 12% 余量（交接\脊髓-内存预算.md）
-TIER_FILE = os.path.join(_HERE, "视觉档位.json")
+#
+# 2026-12-13 P0 sense-growth-config-five-sources：同一组阈值曾在**五处各写一份**（模块常量 / _BUDGET
+# 默认 dict / 视觉档位.json / CLI / env），main() 里的优先级解析还有三套写法（resolve_budget 循环、
+# 内联 if 块、内联 _num 闭包）。fix-9 记下的漂移就是这种结构的后果：「这两个兜底曾与档位文件/文档不一致
+# （120s/10 次 vs 60s/40 次）」；档位文件里的 drain_wait_s 更是死键（tier_cfg() 不返回它，永远读不到）。
+# 现在全部由下面这一张 _SPEC 派生：
+#   _SPEC → 模块常量（*_ = _d(...)）→ _BUDGET 初始 dict → resolve_cfg() 唯一解析循环（CLI > env > 文件 > 默认）。
+# 改默认只改 _SPEC 一处；档位文件改值不必碰代码。
 ACTIONS = ("none", "alert", "downgrade", "restart")
 ACTION_CFGS = ("downgrade", "restart", "alert")
+
+# key 既是 _BUDGET 的键，也是解析结果的键；file/cli/env 是该参数在三个外部来源里的名字。
+# lo/hi 为闭区间；gt0=True 表示必须 > 0（预算/冷却的旧口径：0 与负数一律当没配）；
+# cast=int 时先 float 再 int（"10.0" 也认）；legal 是枚举合法集（action 这类）。
+_SPEC = {
+    "budget_mb": dict(default=3584, lo=1, hi=1048576, cast=int, gt0=True,
+                      file="rss_budget_mb", cli="rss_budget", env="SPINE_VISION_RSS_BUDGET"),
+    "action_cfg": dict(default="downgrade", legal=ACTION_CFGS, file="over_budget_action"),
+    "cooldown_s": dict(default=60.0, lo=0.0, hi=1e9, gt0=True, file="over_budget_cooldown_s"),
+    "growth_action": dict(default="restart", legal=ACTION_CFGS + ("off",),
+                          file="growth_action", cli="growth_action", env="SPINE_VISION_GROWTH"),
+    "growth_pct": dict(default=8.0, lo=1.0, hi=1000.0, file="growth_pct"),
+    "growth_cooldown_s": dict(default=60.0, lo=0.0, hi=86400.0, file="growth_cooldown_s"),
+    "growth_max": dict(default=40, lo=0, hi=1000, cast=int, file="growth_max"),
+    "growth_window_s": dict(default=1800.0, lo=60.0, hi=86400.0, file="growth_window_s"),
+    "growth_min_age_s": dict(default=120.0, lo=0.0, hi=3600.0, file="growth_min_age_s"),
+    "growth_warmup_s": dict(default=60.0, lo=0.0, hi=3600.0, file="growth_warmup_s",
+                            cli="growth_warmup", env="SPINE_VISION_WARMUP"),
+    "growth_stable_s": dict(default=300.0, lo=0.0, hi=3600.0, file="growth_stable_s"),
+    "growth_freeze_max_s": dict(default=900.0, lo=60.0, hi=86400.0, file="growth_freeze_max_s"),
+    "base_fallback_s": dict(default=12.0, lo=0.0, hi=3600.0, file="base_fallback_s"),
+    "ready_wait_s": dict(default=float(VC.TIMEOUT_S["worker_ready"]), lo=0.0, hi=300.0,
+                         file="ready_wait_s"),
+    "drain_wait_s": dict(default=10.0, lo=0.0, hi=300.0, file="drain_wait_s"),
+}
+
+
+def _d(key):
+    """spec 里该键的默认值——模块常量与 _BUDGET 初始值都从这里取，默认值只有一份。"""
+    return _SPEC[key]["default"]
+
+
+def _src_line(key, default=None):
+    """把「优先级：本参数 > env 名 > 档位键 > 默认值」这句 help 文本按 _SPEC 拼出来。
+
+    env 名、档位键名、默认值三样都不手抄：改 _SPEC 一处，--help 跟着变（review-batchC2 m3）。
+    default 只改默认值的显示口径（例：60.0 想显示成 60）；不给就用 _SPEC 的 default。
+    """
+    spec = _SPEC[key]
+    chain = ["本参数"]
+    if spec.get("env"):
+        chain.append(spec["env"])
+    if spec.get("file"):
+        chain.append("视觉档位.json 的 %s" % spec["file"])
+    return "优先级：%s > 默认 %s" % (" > ".join(chain), _d(key) if default is None else default)
+
+
+DEFAULT_BUDGET_MB = _d("budget_mb")   # 3.5GiB = CUDA 档实测峰值 3.12GB + 约 12% 余量（交接\脊髓-内存预算.md）
+TIER_FILE = os.path.join(_HERE, "视觉档位.json")
 RESTART_MAX = 3                   # 10 分钟窗口内最多重启 3 次，再多只告警（任何配置都不许无限重启）
 RESTART_WINDOW_S = 600
 RESTART_BACKOFF_S = (5, 15, 60)   # 第 1/2/3 次重启前等几秒
-OVER_COOLDOWN_S = 60.0            # 同一超限状态里两个动作之间的最小间隔
-READY_WAIT_S = 30.0               # 降档/重启窗口内 /vision 等 ready 的上限，超时才回 503
-GROWTH_PCT = 8.0                  # 长跑漂移回收阈值：相对本次生命期基线涨 ≥8% 即回收。
+OVER_COOLDOWN_S = _d("cooldown_s")   # 同一超限状态里两个动作之间的最小间隔
+READY_WAIT_S = _d("ready_wait_s")    # 降档/重启窗口内 /vision 等 ready 的上限，超时才回 503
+GROWTH_PCT = _d("growth_pct")        # 长跑漂移回收阈值：相对本次生命期基线涨 ≥8% 即回收。
 # 2026-12-06 fix-3（review-2 C2）：外部判据是「任意时刻采样涨幅 ≤10%」，回收阈值必须落在判据之下
 # （8% + 5s 结算 + 1s 采样 ≈ 最多再涨 1.5pp，实测触发点 8.1% 时采样最大 9.4%），否则回收动作本身
 # 就发生在越线之后（旧阈值 10% 实测触发 +10.1%，判据已被越过）。判据值仍由档位键 growth_pct 配置，
@@ -211,26 +282,28 @@ def growth_pct_cfg_ok(v):
     except (TypeError, ValueError):
         return False
     return 0.0 < f <= GROWTH_PCT_SAFE_MAX
-GROWTH_COOLDOWN_S = 60.0          # 两次增长回收之间至少隔 60s
-GROWTH_MAX = 40                   # 30 分钟窗口内最多回收 40 次（有上限，不许无限重启）
+
+
+GROWTH_COOLDOWN_S = _d("growth_cooldown_s")   # 两次增长回收之间至少隔 60s
+GROWTH_MAX = _d("growth_max")                 # 30 分钟窗口内最多回收 40 次（有上限，不许无限重启）
 # fix-9（review-7 m1）：这两个兜底曾与档位文件/文档不一致（120s / 10 次 vs 60s / 40 次）。
 # 档位文件读失败时运行值会掉到兜底，两边不一致等于"文档写着 60s、实际按 120s 跑"。
-# 现在兜底 = 档位文件值 = 文档口径，改默认只改这一处 + 视觉档位.json。
-GROWTH_WINDOW_S = 1800
+# 现在兜底 = _SPEC 默认 = 档位文件值 = 文档口径；改默认只改 _SPEC 一处。
+GROWTH_WINDOW_S = _d("growth_window_s")
 GROWTH_SETTLE_S = 20.0            # ready 后先稳定 20s 再取基线：5s 会落在加载爬坡段（fix-4 坑 F）
 # 2026-12-07 fix-9（review-7 C1）：基线改成「预热后基线」。旧口径在 ready+settle 的**那一刻**取读数，
 # 实测常落在模型还没驻满的冷启动低点（1040–1060MB），随后稳态爬到 1228–1469MB，被算成 +18%~+40%
 # 的"增长"，于是每 65 秒左右抖一次重启。现在：ready 后再等 growth_warmup_s（默认 60s），窗口内
 # 只记录判据最大值（稳态上沿）、**不做任何增长判定**；窗口结束把基线钉在这个上沿上，
 # baseline_source 写 "warm"（旧行为写 "cold"）。窗口内不判、基线取上沿，冷点永远不会被当基线。
-GROWTH_WARMUP_S = 60.0            # 档位键 growth_warmup_s；0=退回旧口径（cold 基线，测试用）
-BASE_FALLBACK_S = 12.0            # fix-4：请求连成一片（inflight 从不归零）时，ready 满这么久就先把
-                                  # 基线定在「生命期最低点」，否则增长回收永远失明（档位键 base_fallback_s）
+GROWTH_WARMUP_S = _d("growth_warmup_s")   # 档位键 growth_warmup_s；0=退回旧口径（cold 基线，测试用）
+BASE_FALLBACK_S = _d("base_fallback_s")   # fix-4：请求连成一片（inflight 从不归零）时，ready 满这么久就先把
+                                          # 基线定在「生命期最低点」，否则增长回收永远失明（档位键 base_fallback_s）
 GROWTH_WARM_CALLS = 3             # 基线取「前 3 次识别」窗口内的判据值最大值（吸收首次推理的常驻抬升）
 GROWTH_STREAK = 3                 # 连续 3 次 GROWTH_SAMPLE_S 采样都超阈值才动手（单次尖峰不算增长）
-GROWTH_MIN_AGE_S = 120.0          # 基线要等 ready 后满 120s 才冻结（首次识别的常驻抬升落在这段里）
-GROWTH_STABLE_S = 300.0           # 基线最后一次「明显抬升」（>1%）后要静默这么久才冻结：抬起停住才算稳态
-GROWTH_FREEZE_MAX_S = 900.0       # ready 后最长等这么久强制冻结（判据值一直缓慢上涨也不能永不冻结）
+GROWTH_MIN_AGE_S = _d("growth_min_age_s")   # 基线要等 ready 后满 120s 才冻结（首次识别的常驻抬升落在这段里）
+GROWTH_STABLE_S = _d("growth_stable_s")     # 基线最后一次「明显抬升」（>1%）后要静默这么久才冻结：抬起停住才算稳态
+GROWTH_FREEZE_MAX_S = _d("growth_freeze_max_s")   # ready 后最长等这么久强制冻结（判据值一直缓慢上涨也不能永不冻结）
 GROWTH_NOISE = 0.01               # 1% 以内的抬升只抬基线、不重置静默计时（避免采样噪声拖住冻结）
 GROWTH_STATE_FILE = "视觉-增长状态.json"   # 增长动作历史（跨进程）：重启后冷却/次数上限继续生效
 _JOURNAL = {"path": None}         # --growth-journal 覆盖（临时 worker 隔离用；None=GROWTH_STATE_FILE）
@@ -242,34 +315,33 @@ BIND_WAIT_S = 30.0                # 重启接管的子进程等旧进程释放�
 # 等 drain_wait_s 还排不空就强制回收（不许无限等）。采样间隔同步从 1s 提到 250ms，
 # 让「越线 → 停止接活」之间的继续上涨从 ~1.5pp 压到 ~0.02pp（0.75s 连击窗口 × 爬坡速率）。
 GROWTH_SAMPLE_S = 0.25            # 预算/增长采样间隔（fix-4：1s → 250ms）
-DRAIN_WAIT_S = 10.0               # draining 最长等 inflight==0 的秒数；到点强制回收
+DRAIN_WAIT_S = _d("drain_wait_s")  # draining 最长等 inflight==0 的秒数；到点强制回收（档位键 drain_wait_s）
 DRAIN_LOCK_WAIT_S = 3.0           # 强制回收时等识别锁（_LOCK）的上限：拿不到就退服，进程退出一样还内存
 DRAIN_RELOAD_S = 8.0              # 估算「预计 Zs 后恢复」用的重载基准（有实测 warmup_ms 就用实测）
+# 以上 GROWTH_CRITERION_PCT / GROWTH_PCT_SAFE_MAX / GROWTH_SETTLE_S / GROWTH_WARM_CALLS / GROWTH_STREAK /
+# GROWTH_NOISE / GROWTH_SAMPLE_S 是判据/口径常量，不参与五源配置（档位文件里没有它们的键，也没有
+# CLI/env），改这里即全局生效——它们不进 _SPEC 是刻意的，别为了让表更整齐把它们变成可配置项。
 
-_BUDGET = {
-    "budget_mb": DEFAULT_BUDGET_MB, "budget_bytes": DEFAULT_BUDGET_MB * 1048576,
-    "budget_src": "default", "action_cfg": "downgrade", "cooldown_s": OVER_COOLDOWN_S,
+_BUDGET = dict((k, v["default"]) for k, v in _SPEC.items())
+_BUDGET.update({
+    "budget_bytes": _BUDGET["budget_mb"] * 1048576,
+    "budget_src": "default",
     "used_bytes": 0, "ws_bytes": 0, "private_bytes": 0,
     "over": False, "over_total": 0,
     "last_action": "none", "last_action_at": 0.0, "last_action_reason": "",
     "actions": [], "restarts": [],
     # 增长回收（2026-12-06 C1）：基线 = 本次生命期 ready 后首次稳定采样；重启/重载清零。
-    "growth_action": "restart", "growth_pct": GROWTH_PCT,
-    "growth_cooldown_s": GROWTH_COOLDOWN_S, "growth_max": GROWTH_MAX,
-    "growth_window_s": GROWTH_WINDOW_S, "growth_min_age_s": GROWTH_MIN_AGE_S,
-        "base_fallback_s": BASE_FALLBACK_S, "growth_base_min": 0,
-    "growth_stable_s": GROWTH_STABLE_S, "growth_freeze_max_s": GROWTH_FREEZE_MAX_S,
+    "growth_base_min": 0,
     "growth_base_bytes": 0, "growth_base_at": 0.0,
     "growth_settle_max": 0,
     # fix-9：预热后基线（D1）与纯漂移诊断（D2）
-    "growth_warmup_s": GROWTH_WARMUP_S,
     "baseline_source": "cold",     # cold=旧口径（settle 到点取点）｜warm=预热窗口上沿
     "growth_peak_pct": 0.0,        # 本生命期观测到的最大涨幅（off 模式下唯一产出）
     "growth_last_action": "none", "growth_last_at": 0.0, "growth_last_reason": "",
     "growth_count": 0, "growth_actions": [],
-    "ready_wait_s": READY_WAIT_S,
-    "drain_wait_s": DRAIN_WAIT_S,          # fix-4：draining 最长等 inflight==0 的秒数（档位键 drain_wait_s）
-}
+})
+# 每个参数本次取自哪个来源（cli/env/file/default）：main() 里由 resolve_cfg() 填，供日志与自证脚本读。
+_CFG_SRC = {}
 _RESTART = {"pending": False, "at": 0.0, "reason": "", "force": False}
 # fix-4 C1：draining 状态机。active 期间 /vision 立刻 503（带 Retry-After）；
 # 每次回收（restart/downgrade/alert）都先经过它，动作落地后在进程内 release（restart 由新进程天然清零）。
@@ -278,21 +350,76 @@ _DRAIN = {"active": False, "firing": False, "since": 0.0, "deadline": 0.0,
           "forced": False, "released_at": 0.0, "count": 0, "forced_count": 0, "last_at": 0.0}
 
 
-def resolve_budget(cli_mb=None, env_mb=None, file_mb=None, default_mb=DEFAULT_BUDGET_MB):
-    """配置优先级：CLI --rss-budget > SPINE_VISION_RSS_BUDGET > 视觉档位.json > 默认 3584。
+def _cfg_from_spec(key, spec, raw):
+    """把一个来源取到的原值按 spec 校验成 typed 值；不合法返回 (None, 原因)。
 
-    返回 (mb, src)，src ∈ {"cli","env","file","default"}；空/0/负数/非数字一律跳过继续往下找
-    （和既有 mode 的「env > 文件 > 默认」保持同一个方向，只是多了一档 CLI 最高）。
+    空/NULL 一律当「这个来源没配」（原因空串，不记日志）——旧口径里空环境变量就表示没给。
     """
-    for val, src in ((cli_mb, "cli"), (env_mb, "env"), (file_mb, "file")):
-        try:
-            if val is None or str(val).strip() == "":
-                continue
-            n = int(float(str(val).strip()))
-        except Exception:
-            continue
-        if n > 0:
-            return n, src
+    if raw is None:
+        return None, ""
+    if spec.get("legal"):
+        s = str(raw).strip().lower()
+        if not s:
+            return None, ""
+        if s in spec["legal"]:
+            return s, ""
+        return None, "不在 %s 内" % (list(spec["legal"]),)
+    txt = str(raw).strip()
+    if txt == "":
+        return None, ""
+    try:
+        v = int(float(txt)) if spec.get("cast") is int else float(txt)
+    except (TypeError, ValueError):
+        return None, "不是数字"
+    if spec.get("gt0") and v <= 0:
+        return None, "必须 > 0"
+    if not (float(spec["lo"]) <= float(v) <= float(spec["hi"])):
+        return None, "不在 [%s, %s] 内" % (spec["lo"], spec["hi"])
+    return v, ""
+
+
+def resolve_cfg(argv=None, environ=None, tc=None, log_fn=None):
+    """唯一解析循环：CLI > env > 档位文件 > 默认。返回 (values, srcs)，两个 dict 的键都是 _SPEC 的键。
+
+    非法值按来源逐个跳过、继续往下找（旧口径：CLI 非法静默跳过、文件非法记一行日志——两种都收在这里）。
+    argv 是 argparse 的 namespace（按 spec["cli"] 取属性），tc 是 tier_cfg() 的返回。
+    """
+    environ = os.environ if environ is None else environ
+    tc = tc or {}
+    values, srcs = {}, {}
+    for key, spec in _SPEC.items():
+        chain = []
+        if spec.get("cli"):
+            chain.append(("cli", getattr(argv, spec["cli"], None) if argv is not None else None))
+        if spec.get("env"):
+            chain.append(("env", environ.get(spec["env"])))
+        if spec.get("file"):
+            chain.append(("file", tc.get(spec["file"])))
+        val, src = None, "default"
+        for cand_src, raw in chain:
+            v, why = _cfg_from_spec(key, spec, raw)
+            if v is not None:
+                val, src = v, cand_src
+                break
+            if why and log_fn:
+                log_fn("配置 %s=%r（来源=%s）%s，继续往下找" % (spec.get("file") or key, raw, cand_src, why))
+        if val is None:
+            val = spec["default"]
+        values[key], srcs[key] = val, src
+    return values, srcs
+
+
+def resolve_budget(cli_mb=None, env_mb=None, file_mb=None, default_mb=DEFAULT_BUDGET_MB):
+    """（保留旧接口）预算 MB 的取值：CLI > SPINE_VISION_RSS_BUDGET > 视觉档位.json > 默认。
+
+    返回 (mb, src)，src ∈ {"cli","env","file","default"}；空/0/负数/非数字一律跳过继续往下找。
+    实现已收敛到 _SPEC 的 budget_mb 条目——上面 resolve_cfg() 是同一份规则的通用版。
+    """
+    spec = _SPEC["budget_mb"]
+    for raw, src in ((cli_mb, "cli"), (env_mb, "env"), (file_mb, "file")):
+        v, _why = _cfg_from_spec("budget_mb", spec, raw)
+        if v is not None:
+            return int(v), src
     return int(default_mb), "default"
 
 
@@ -311,29 +438,43 @@ def restart_plan(history, now, max_n=RESTART_MAX, window_s=RESTART_WINDOW_S, ste
             "wait_s": float(steps[min(n, len(steps) - 1)])}
 
 
-def decide_action(*, dev, action_cfg, now, last_action_at, cooldown_s=OVER_COOLDOWN_S, restart=None):
-    """超限时做什么：返回 (action, reason)，action ∈ {"none","alert","downgrade","restart"}。
+def decide_action(*, dev, action_cfg, now, last_action_at, cooldown_s=OVER_COOLDOWN_S, restart=None,
+                  reason_prefix="over_budget", cooldown_reason="cooldown", restart_reason=None):
+    """超限/增长时做什么：返回 (action, reason)，action ∈ {"none","alert","downgrade","restart"}。
 
     - downgrade（默认）：cuda 档真降成 cpu；已是 cpu 档无可降 → 只告警。
     - restart：受 restart_plan 的上限/退避约束，预算用完就只告警。
     - alert：只告警。
     - 同一超限态里两次动作间隔 ≥ cooldown_s，冷却中返回 "none"（不重复动手）。
+
+    **2026-12-13 去重（sense-action-pick-dupe）**：这是「超限预算」与「增长回收」共用的唯一
+    分支表。growth_step 尾段不再自己写一遍 downgrade/restart/alert 与冷却判定，改为带下面三个
+    **可选**参数调用本函数——默认值就是改造前超限预算那一套（reason_prefix="over_budget"、
+    cooldown_reason="cooldown"、restart_reason=None），既有调用方与文案一个字都不动。
+
+    - reason_prefix：非 restart 三种结局的前缀，超限预算用 "over_budget"，增长回收用 "growth_reclaim"。
+    - cooldown_reason：冷却中返回的 reason，超限预算 "cooldown"，增长回收 "growth_cooldown"。
+    - restart_reason：restart 放行时的整段 reason；给了就用它（增长回收的文案带涨幅，
+      由调用点按自己的 pct 拼），不给就按默认 "…:restart(nth=…,wait=…s)"。
     """
     if last_action_at and (float(now) - float(last_action_at)) < float(cooldown_s):
-        return "none", "cooldown"
+        return "none", cooldown_reason
+    prefix = str(reason_prefix or "over_budget")
     cfg = str(action_cfg or "downgrade").strip().lower()
     if cfg not in ACTION_CFGS:
         cfg = "downgrade"
     if cfg == "downgrade":
         if str(dev or "").lower() == "cuda":
-            return "downgrade", "over_budget:cuda->cpu"
-        return "alert", "over_budget:already_cpu"
+            return "downgrade", prefix + ":cuda->cpu"
+        return "alert", prefix + ":already_cpu"
     if cfg == "restart":
         rp = restart or {"allow": True, "wait_s": 0.0, "nth": 1, "in_window": 0}
         if not rp.get("allow"):
-            return "alert", "over_budget:restart_capped(in_window=%s)" % (rp.get("in_window"),)
-        return "restart", "over_budget:restart(nth=%s,wait=%ss)" % (rp.get("nth"), int(rp.get("wait_s") or 0))
-    return "alert", "over_budget:alert_only"
+            return "alert", prefix + ":restart_capped(in_window=%s)" % (rp.get("in_window"),)
+        if restart_reason:
+            return "restart", str(restart_reason)
+        return "restart", prefix + ":restart(nth=%s,wait=%ss)" % (rp.get("nth"), int(rp.get("wait_s") or 0))
+    return "alert", prefix + ":alert_only"
 
 
 def budget_step(st, *, ws_bytes, private_bytes, now, dev, apply_action=None):
@@ -520,7 +661,7 @@ def growth_step(st, *, used_bytes, now, dev, ready, loading, inflight, apply_act
     pct = (used - base) * 100.0 / float(base)
     # fix-9（D2）：涨幅峰值既是纯漂移诊断的唯一产出，也是所有模式下的披露口径（含峰）。
     st["growth_peak_pct"] = round(max(float(st.get("growth_peak_pct") or 0.0), pct), 2)
-    if str(st.get("growth_action") or "restart").strip().lower() == "off":
+    if str(st.get("growth_action") or _d("growth_action")).strip().lower() == "off":
         # 只观测不动作：记涨幅就返回，不碰冷却/窗口/动作计数，也不进 draining。
         # 用途：回答「单进程连续跑 30 分钟到底涨多少」——这条数不能有机制掺进来。
         st["growth_last_pct"] = round(pct, 2)
@@ -542,18 +683,24 @@ def growth_step(st, *, used_bytes, now, dev, ready, loading, inflight, apply_act
         return "none", "growth_cooldown", pct
     if len(hist) >= int(st.get("growth_max") or GROWTH_MAX):
         return "none", "growth_capped(in_window=%d)" % len(hist), pct
-    cfg = str(st.get("growth_action") or "restart").strip().lower()
+    cfg = str(st.get("growth_action") or _d("growth_action")).strip().lower()
     if cfg not in ACTION_CFGS:
         cfg = "restart"
-    if cfg == "downgrade":
-        if str(dev or "").lower() == "cuda":
-            action, reason = "downgrade", "growth_reclaim:cuda->cpu"
-        else:
-            action, reason = "alert", "growth_reclaim:already_cpu"
-    elif cfg == "restart":
-        action, reason = "restart", "growth_reclaim:+%.1f%%>=%.0f%%" % (pct, float(st.get("growth_pct") or GROWTH_PCT))
-    else:
-        action, reason = "alert", "growth_reclaim:alert_only"
+    # ==== 2026-12-13 去重（sense-action-pick-dupe / P1）====
+    # 这里原来有一份与 decide_action 逐字同构的分支表（downgrade→cuda 才降档否则告警、
+    # restart→重启、其余告警），改一处漏一处：预算超限与增长回收在 cpu 档上会做出不同动作。
+    # 现在共用同一张表：档位/冷却/restart 放行判法都只剩 decide_action 一份。
+    # 三个可选参数把「增长回收」的文案与原行为钉住（返回形状、字段名、日志文案一字未改）：
+    #   非 restart 前缀 growth_reclaim（原 "growth_reclaim:cuda->cpu"/":already_cpu"/":alert_only"），
+    #   冷却 reason growth_cooldown（原样），restart reason 仍由本函数按 pct 拼。
+    # last 已在上面按「本代 + 历史文件」取过最大值，冷却在上面先判过一次；这里再传一遍是让
+    # 冷却判定也走同一个函数（同一条件、同一结果，不会重复动手）。
+    action, reason = decide_action(
+        dev=dev, action_cfg=cfg, now=now, last_action_at=last,
+        cooldown_s=float(st.get("growth_cooldown_s") or GROWTH_COOLDOWN_S),
+        reason_prefix="growth_reclaim", cooldown_reason="growth_cooldown",
+        restart_reason="growth_reclaim:+%.1f%%>=%.0f%%"
+                       % (pct, float(st.get("growth_pct") or GROWTH_PCT)))
     st["growth_last_action"] = action
     st["growth_last_at"] = float(now)
     st["growth_last_reason"] = reason
@@ -632,14 +779,15 @@ def drain_body(st, *, now, dev=None, warmup_ms=None, pid=None):
     pct = float(st.get("pct") or 0.0)
     thr = float(st.get("threshold") or GROWTH_PCT)
     ra = drain_retry_after(st, now=now, warmup_ms=warmup_ms)
+    msg = ("增长回收中：内存涨幅 %.1f%%（阈值 %.0f%%），预计 %ds 后恢复" % (pct, thr, ra))
     return {"ok": False, "matches": [], "ready": True, "ms": 0, "waited_ms": 0,
             "via": "worker", "worker_pid": int(pid) if pid else os.getpid(), "dev": dev,
             "draining": True, "drain_action": str(st.get("action") or ""),
             "drain_since": round(float(st.get("since") or 0.0), 3),
             "growth_pct_now": round(pct, 2), "drain_trigger_pct": round(pct, 2),
             "drain_threshold_pct": thr, "retry_after_s": ra,
-            "err": "增长回收中：内存涨幅 %.1f%%（阈值 %.0f%%），预计 %ds 后恢复"
-                   % (pct, thr, ra)}
+            # 2026-12-13：失败回执补 why/cls（上层按 cls 决定重试，不用解析中文）
+            "why": msg, "cls": "unreachable", "err": msg}
 
 
 def growth_reset_lifetime(st):
@@ -659,46 +807,54 @@ def growth_hist_prune(hist, now, window_s=GROWTH_WINDOW_S):
 
 def growth_hist_load(path=None):
     """读增长动作历史（跨进程）。重启会换新进程，冷却/次数上限必须跟着文件走，否则新进程
-    立刻又能「首个 +10%」再重启一次，变成重启风暴（2026-12-06 复测实测 70s 一轮）。"""
+    立刻又能「首个 +10%」再重启一次，变成重启风暴（2026-12-06 复测实测 70s 一轮）。
+
+    2026-12-13（sense-worker-private-io P1）：读法经 落盘.read_json（编码/BOM/失败原因在那里），
+    这里只留「dict 取 actions、非 list 当空」这一层业务口径。
+    """
     p = path or _JOURNAL.get("path") or os.path.join(_HERE, GROWTH_STATE_FILE)
+    j, _why = _落盘.read_json(p, None)
+    if isinstance(j, dict):
+        j = j.get("actions") or []
+    if not isinstance(j, list):
+        return []
     try:
-        with open(p, "r", encoding="utf-8-sig") as f:
-            j = json.load(f)
-        if isinstance(j, dict):
-            j = j.get("actions") or []
-        if not isinstance(j, list):
-            return []
         return [float(x) for x in j if isinstance(x, (int, float))]
     except Exception:
         return []
 
 
 def growth_hist_save(hist, path=None):
+    """原子写增长动作历史（tmp → os.replace）；失败返回 False，原文件保持上一次的完整内容。
+
+    2026-12-13（sense-worker-private-io P1）：tmp+replace 只在 落盘.write_json_atomic 里写一次，
+    本函数只负责「留哪些行、写什么字段」。
+    """
     p = path or _JOURNAL.get("path") or os.path.join(_HERE, GROWTH_STATE_FILE)
     try:
-        tmp = p + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"actions": [round(float(t), 3) for t in list(hist)[-50:]],
-                       "saved_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")},
-                      f, ensure_ascii=False)
-        os.replace(tmp, p)
-        return True
+        payload = {"actions": [round(float(t), 3) for t in list(hist)[-50:]],
+                   "saved_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
     except Exception as e:
         log("写增长状态文件失败（忽略）：%r" % (e,))
         return False
+    ok, why = _落盘.write_json_atomic(p, payload)
+    if not ok:
+        log("写增长状态文件失败（忽略）：%s" % (why,))
+    return bool(ok)
 
 
 def tier_cfg():
     """读 视觉档位.json 的预算相关键（读不到就给空值，不影响 worker 起来）。"""
+    # 键清单必须与 _SPEC 的 file= 一一对应：旧版手写白名单漏了 drain_wait_s / growth_stable_s /
+    # growth_freeze_max_s / base_fallback_s，档位文件里写了也读不到（drain_wait_s 就是死键）。
+    # 2026-12-13（sense-worker-private-io P1）：**白名单仍在原处**（保留「拼错的键读不到」这条拦截），
+    # 只把「怎么读这个文件」交给 落盘.read_json（utf-8-sig 与失败原因都在那一处）。
     out = {"rss_budget_mb": None, "over_budget_action": "", "over_budget_cooldown_s": None,
-           "ready_wait_s": None, "growth_action": "", "growth_pct": None,
+           "ready_wait_s": None, "drain_wait_s": None, "growth_action": "", "growth_pct": None,
            "growth_cooldown_s": None, "growth_max": None, "growth_window_s": None,
-           "growth_min_age_s": None, "growth_warmup_s": None}
-    try:
-        with open(TIER_FILE, "r", encoding="utf-8-sig") as f:
-            j = json.load(f)
-    except Exception:
-        return out
+           "growth_min_age_s": None, "growth_warmup_s": None, "growth_stable_s": None,
+           "growth_freeze_max_s": None, "base_fallback_s": None}
+    j, _why = _落盘.read_json(TIER_FILE, None)
     if isinstance(j, dict):
         for k in out:
             if k in j:
@@ -997,41 +1153,30 @@ def log(msg):
         sys.stderr.flush()
     except Exception:
         pass
-    try:
-        with open(LOG_FILE, "a", encoding="utf-8") as f:
-            f.write(line + "\n")
-    except Exception:
-        pass
+    # 2026-12-13（sense-worker-private-io P1）：追加写经 落盘.append_line（O_APPEND，不重写原文件；
+    # 写一半崩掉最多丢这一行，前面的行照旧可读）。本文件不再自己 open 日志。
+    _落盘.append_line(LOG_FILE, line)
 
 
 # ==== token ====
-_TOK = {"t": -1e9, "v": "", "p": ""}
-
-
 def token():
-    p = TOKEN_FILE
-    now = time.time()
-    if now - _TOK["t"] < 2.0 and _TOK["p"] == p:
-        return _TOK["v"]
-    try:
-        with open(p, "r", encoding="utf-8") as f:
-            v = f.read().strip()
-    except Exception:
-        v = ""
-    _TOK.update({"t": now, "v": v, "p": p})
-    return v
+    """当前服务凭据（读不到返回 ""）。读法/缓存都在 凭据.py（2 秒缓存 + mtime/size 失效）。
+
+    显式指定了 --token-file / SPINE_VISION_TOKEN_FILE 时只认那一份（旧行为不变）；
+    否则按 凭据.TOKEN_CANDIDATES 顺序找。同一份文件不再被三个模块各读一遍。
+    """
+    paths = (TOKEN_FILE,) if _TOKEN_OVERRIDE else None
+    tok, _err = _凭据.read_token(paths)
+    return tok
 
 
 def _tok_ok(headers):
+    """两种头都认（X-Spine-Token / Authorization: Bearer），常数时间比较——全部走 凭据.check。"""
     want = token()
     if not want:            # token 文件不存在：不假装通过，全部 401（核心会报 vision:unavailable）
         return False
-    got = (headers.get("X-Spine-Token") or "").strip()
-    if not got:
-        a = (headers.get("Authorization") or "").strip()
-        if a.lower().startswith("bearer "):
-            got = a[7:].strip()
-    return bool(got) and got == want
+    ok, _err = _凭据.check(headers, want=want)
+    return bool(ok)
 
 
 # ==== 模型 ====
@@ -1218,7 +1363,7 @@ def health():
             # 2026-12-06（C1）：增长回收（相对本生命期基线，空闲时才动）
             "growth_base_bytes": _gb,
             "growth_pct": 0.0 if _gb <= 0 else round((used - _gb) * 100.0 / _gb, 2),
-            "growth_action": _BUDGET.get("growth_action") or "restart",
+            "growth_action": _BUDGET.get("growth_action") or _d("growth_action"),
             "growth_total": int(_BUDGET.get("growth_count") or 0),
             "growth_last_act": _BUDGET.get("growth_last_action") or "none",
             "growth_last_at": round(float(_BUDGET.get("growth_last_at") or 0.0), 3),
@@ -1451,11 +1596,13 @@ class H(BaseHTTPRequestHandler):
             _rw = float(wait_budget)
             log("等待就绪超时：等了 %.1fs（ready_wait_s=%.1fs），回 503（%s）"
                 % (waited_ms / 1000.0, _rw, why[:120]))
+            _msg = ("模型未就绪：已等待 %.1fs（ready_wait_s=%.1fs）仍未就绪；原因：%s"
+                    % (waited_ms / 1000.0, _rw, why[:160]))
             self._send({"ok": False, "matches": [], "ready": False,
                         "ms": int((time.time() - t0) * 1000), "waited_ms": waited_ms,
                         "via": "worker", "worker_pid": os.getpid(), "dev": _STATE.get("dev") or DEV,
-                        "err": "模型未就绪：已等待 %.1fs（ready_wait_s=%.1fs）仍未就绪；原因：%s"
-                               % (waited_ms / 1000.0, _rw, why[:160])}, 503)
+                        # 2026-12-13：三出口统一 —— 失败必有 why/cls（这里不是超时：是模型起不来）
+                        "why": _msg, "cls": "unreachable", "err": _msg}, 503)
             return
         _STATE["inflight"] = int(_STATE.get("inflight") or 0) + 1
         try:
@@ -1490,7 +1637,9 @@ def _wait_ready(body=None):
         budget = float(want) if want is not None else float(_BUDGET.get("ready_wait_s") or READY_WAIT_S)
     except Exception:
         budget = READY_WAIT_S
-    budget = max(0.0, min(300.0, budget))
+    # 上下界都取自 _SPEC（这行曾硬写 300.0——同一个边界两份来源，review-batchC2 m2）；0.0/300.0 不变。
+    _rw = _SPEC["ready_wait_s"]
+    budget = max(float(_rw["lo"]), min(float(_rw["hi"]), budget))
     t0 = time.time()
     while True:
         if _STATE.get("ready"):
@@ -1502,27 +1651,32 @@ def _wait_ready(body=None):
 
 
 def _vision_locate(body):
-    """请求体沿用核心 /vision 的字段，返回 视觉定位.locate 的原始结构（不改字段）。"""
+    """请求体沿用核心 /vision 的字段，返回 视觉定位.locate 的结构（不删字段）+ 契约字段。
+    2026-12-13：补 image（现成 png）、预算默认值收口到 视觉契约、失败必有 why/cls。"""
     V = _STATE.get("model")
     if V is None:
         try:
             import 视觉定位 as V  # noqa: F811  进程内模块已在 sys.modules 里
             _STATE["model"] = V
         except Exception as e:
-            return {"ok": False, "matches": [], "ms": 0, "err": "视觉模块不可用：%r" % (e,)}
+            return VC.fail("unreachable", "视觉模块不可用：%r" % (e,), ms=0, via="worker",
+                           matches=[])
     if not _STATE.get("ready"):
-        return {"ok": False, "matches": [], "ms": 0, "_http": 503,
-                "err": "worker 模型未就绪（等待后仍未 ready）：" + str(_STATE.get("why") or "")[:160]}
+        return VC.fail("unreachable", "worker 模型未就绪（等待后仍未 ready）：" + str(_STATE.get("why") or "")[:160],
+                       ms=0, via="worker", matches=[], _http=503)
     text = str(body.get("text") or body.get("want") or "").strip()
     if not text:
-        return {"ok": False, "matches": [], "ms": 0, "err": "需要 text"}
+        return VC.fail("bad_shape", "需要 text", ms=0, via="worker", matches=[])
     wt = body.get("window_title") or None
+    image = body.get("image") or None
     r = V.locate(text, window_title=wt, box=body.get("box") or None,
                  topk=int(body.get("topk") or 5), use_yolo=bool(body.get("use_yolo", True)),
-                 budget_ms=int(body.get("budget_ms") or 2500))
+                 budget_ms=(int(body.get("budget_ms") or 0) or None), image=image)
     # 「到底截了哪块」由 worker 自己算（核心不需要 import 视觉模块，也就不会把模型装回核心）
     bx, bw = None, "no_window_title"
-    if wt or body.get("box"):
+    if image:
+        bx, bw = None, "image"
+    elif wt or body.get("box"):
         try:
             bx, bw = V._box_of(wt, body.get("box") or None)
         except Exception:
@@ -1530,7 +1684,8 @@ def _vision_locate(body):
     out = dict(r or {})
     out["box"] = bx
     out["box_why"] = bw
-    return out
+    # 成功带上 boxes（从 matches 派生），失败补齐 why/cls；原有字段一个不删
+    return VC.normalize(out, via="worker", ms=out.get("ms"))
 
 
 def _idle_watch(srv, idle_exit):
@@ -1571,30 +1726,30 @@ def _probe_existing(port):
 
 
 def main():
-    global PORT, IDLE_EXIT, DEV, TOKEN_FILE
+    global PORT, IDLE_EXIT, DEV, TOKEN_FILE, _TOKEN_OVERRIDE
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=PORT)
     ap.add_argument("--idle-exit", type=float, default=IDLE_EXIT)
     ap.add_argument("--dev", default=DEV)
     ap.add_argument("--token-file", default=TOKEN_FILE)
     ap.add_argument("--rss-budget", type=int, default=None,
-                    help="内存预算 MB（优先级：本参数 > SPINE_VISION_RSS_BUDGET > 视觉档位.json 的 "
-                         "rss_budget_mb > 默认 %d）" % DEFAULT_BUDGET_MB)
+                    help="内存预算 MB（%s）" % _src_line("budget_mb"))
     ap.add_argument("--growth-journal", default=None,
                     help="增长动作历史文件路径（默认 视觉-增长状态.json；临时 worker 用它隔离，"
                          "别把压测的重启记录写进生产文件）")
     # fix-9（D1/D2）：增长判定的两个开关。off=只观测不动作（纯漂移诊断跑用）；
     # growth-warmup=ready 后再等多少秒取「预热后基线」（0=退回旧口径 cold 基线）。
     ap.add_argument("--growth-action", default=None,
-                    help="增长回收动作（downgrade/restart/alert/off）；优先级 本参数 > "
-                         "SPINE_VISION_GROWTH > 视觉档位.json growth_action")
+                    help="增长回收动作（%s）；%s" % ("/".join(_SPEC["growth_action"]["legal"]),
+                                                  _src_line("growth_action")))
     ap.add_argument("--growth-warmup", type=float, default=None,
-                    help="预热后基线窗口秒数（默认 %d）；优先级 本参数 > SPINE_VISION_WARMUP > "
-                         "视觉档位.json growth_warmup_s" % int(GROWTH_WARMUP_S))
+                    help="预热后基线窗口秒数（%s）" % _src_line("growth_warmup_s", int(_d("growth_warmup_s"))))
     a = ap.parse_args()
     if a.growth_journal:
         _JOURNAL["path"] = os.path.abspath(a.growth_journal)
     PORT, IDLE_EXIT, TOKEN_FILE = int(a.port), float(a.idle_exit), a.token_file
+    # --token-file 显式给了（且与默认不同）就只认它，否则仍按 凭据.TOKEN_CANDIDATES 找。
+    _TOKEN_OVERRIDE = bool(a.token_file) and os.path.abspath(a.token_file) != os.path.join(BASE, "token.txt")
     DEV = (a.dev or "cpu").strip().lower()
     if DEV not in ("cuda", "cpu"):
         log("--dev=%r 非法，回落 cpu" % (a.dev,))
@@ -1602,77 +1757,19 @@ def main():
     os.environ["SPINE_VISION_DEV"] = DEV
     _STATE.update({"dev": DEV, "idle_exit": IDLE_EXIT, "last_req": time.time()})
 
-    # 预算：CLI > env > 档位文件 > 默认；动作与冷却也由档位文件配（非法值回落默认）。
+    # 预算/增长参数：一次 resolve_cfg() 循环按 CLI > env > 档位文件 > 默认 取值。
+    # 规则、区间、类型、来源名都在 _SPEC（文件上部）——这里不再有第二套 if / _num 闭包。
     _tc = tier_cfg()
-    _bmb, _bsrc = resolve_budget(cli_mb=a.rss_budget,
-                                 env_mb=os.environ.get("SPINE_VISION_RSS_BUDGET"),
-                                 file_mb=_tc.get("rss_budget_mb"))
-    _acfg = str(_tc.get("over_budget_action") or "").strip().lower()
-    if _acfg not in ACTION_CFGS:
-        if _acfg:
-            log("视觉档位.json over_budget_action=%r 非法，回落 downgrade" % (_acfg,))
-        _acfg = "downgrade"
-    try:
-        _cd = float(_tc.get("over_budget_cooldown_s"))
-        if _cd <= 0:
-            raise ValueError
-    except Exception:
-        _cd = OVER_COOLDOWN_S
-    _BUDGET.update({"budget_mb": _bmb, "budget_bytes": _bmb * 1048576, "budget_src": _bsrc,
-                    "action_cfg": _acfg, "cooldown_s": _cd})
-    # C1/C3：增长回收与等待就绪也由档位文件配（非法值回落常量默认）
-    def _num(key, default, lo=0.0, hi=1e9, cast=float):
-        try:
-            v = cast(_tc.get(key))
-            if not (lo <= v <= hi):
-                raise ValueError
-            return v
-        except Exception:
-            if _tc.get(key) is not None:
-                log("视觉档位.json %s=%r 非法，回落 %r" % (key, _tc.get(key), default))
-            return default
-    # fix-9（D2）：动作来源改成 CLI > env(SPINE_VISION_GROWTH) > 档位文件 > 默认，
-    # 且允许 "off"（只观测不动作）。off 不是动作，所以不进 ACTION_CFGS，单列合法集合。
-    _gact_legal = tuple(ACTION_CFGS) + ("off",)
-    _gact = str(_tc.get("growth_action") or "").strip().lower()
-    _gsrc = "file" if _gact else "default"
-    _genv = str(os.environ.get("SPINE_VISION_GROWTH") or "").strip().lower()
-    if _genv:
-        _gact, _gsrc = _genv, "env"
-    if a.growth_action:
-        _gact, _gsrc = str(a.growth_action).strip().lower(), "cli"
-    if not _gact:
-        _gact, _gsrc = "restart", "default"
-    if _gact not in _gact_legal:
-        log("增长回收动作 growth_action=%r 非法（来源=%s），回落 restart" % (_gact, _gsrc))
-        _gact, _gsrc = "restart", "fallback"
-    # fix-9（D1）：预热后基线窗口，同样 CLI > env(SPINE_VISION_WARMUP) > 档位文件 > 默认 60s
-    _warm = _num("growth_warmup_s", GROWTH_WARMUP_S, 0.0, 3600.0)
-    _wsrc = "file" if _tc.get("growth_warmup_s") is not None else "default"
-    for _v, _s in ((os.environ.get("SPINE_VISION_WARMUP"), "env"), (a.growth_warmup, "cli")):
-        if _v is None or str(_v).strip() == "":
-            continue
-        try:
-            _f = float(str(_v).strip())
-            if not (0.0 <= _f <= 3600.0):
-                raise ValueError
-            _warm, _wsrc = _f, _s
-        except Exception:
-            log("增长预热窗口 %r（来源=%s）非法，忽略" % (_v, _s))
-    _BUDGET.update({
-        "ready_wait_s": _num("ready_wait_s", READY_WAIT_S, 0.0, 300.0),
-        "growth_action": _gact,
-        "growth_warmup_s": _warm,
-        "growth_pct": _num("growth_pct", GROWTH_PCT, 1.0, 1000.0),
-        "growth_cooldown_s": _num("growth_cooldown_s", GROWTH_COOLDOWN_S, 0.0, 86400.0),
-        "growth_max": int(_num("growth_max", GROWTH_MAX, 0, 1000, int)),
-        "growth_window_s": _num("growth_window_s", GROWTH_WINDOW_S, 60.0, 86400.0),
-        "growth_min_age_s": _num("growth_min_age_s", GROWTH_MIN_AGE_S, 0.0, 3600.0),
-        "growth_stable_s": _num("growth_stable_s", GROWTH_STABLE_S, 0.0, 3600.0),
-        "growth_freeze_max_s": _num("growth_freeze_max_s", GROWTH_FREEZE_MAX_S, 60.0, 86400.0),
-        "drain_wait_s": _num("drain_wait_s", DRAIN_WAIT_S, 0.0, 300.0),
-    })
-    # 重启不重置冷却/上限：从状态文件接上上一代进程做过的增长动作
+    _vals, _srcs = resolve_cfg(argv=a, environ=os.environ, tc=_tc, log_fn=log)
+    _CFG_SRC.clear()
+    _CFG_SRC.update(_srcs)
+    _BUDGET.update(_vals)
+    _BUDGET["budget_src"] = _srcs["budget_mb"]
+    _BUDGET["budget_bytes"] = int(_BUDGET["budget_mb"]) * 1048576
+    _bmb, _bsrc = int(_BUDGET["budget_mb"]), _srcs["budget_mb"]
+    _acfg, _cd = str(_BUDGET["action_cfg"]), float(_BUDGET["cooldown_s"])
+    _gact, _gsrc = str(_BUDGET["growth_action"]), _srcs["growth_action"]
+    _warm, _wsrc = float(_BUDGET["growth_warmup_s"]), _srcs["growth_warmup_s"]
     _BUDGET["growth_actions"] = growth_hist_prune(growth_hist_load(), time.time(),
                                                   float(_BUDGET["growth_window_s"]))
     # B1（fix-3）：阈值必须落在判据 10% 之下。配置成 >=10 只告警不悄悄改（改用户的档位更糟），
@@ -1703,6 +1800,11 @@ def main():
     if _gact == "off":
         log("增长回收处于 off：只记录/暴露涨幅，不做 restart/降档/告警（纯漂移诊断跑用）")
     log("CPU 亲和性：%s" % _AFFINITY["why"])
+    # 2026-12-13（sense-worker-private-io P1）：DPI 档位只有 坐标.ensure_aware 一个来源，
+    # 这里把「请求的 / 设上的 / 读回来的」一起打出来——设不上时要能看见真实档位（effective）。
+    log("DPI 感知：requested=%s applied=%s effective=%s fallback=%s%s"
+        % (_DPI.get("requested"), _DPI.get("applied"), _DPI.get("effective"),
+           _DPI.get("fallback"), (" 错误=%s" % _DPI["error"]) if _DPI.get("error") else ""))
     # 2026-12-05 C3 排查用：把会影响 BLAS/ORT 线程数的环境变量记一行（worker 被核心拉起时才有价值）
     log("env 摘要 %s" % json.dumps({k: os.environ.get(k) for k in (
         "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS",

@@ -14,7 +14,12 @@ BASE = _os_spine.environ.get("SPINE_HOME") or _os_spine.path.join(_os_spine.path
 
 为什么窗口标识用「标题片段」而不是 hwnd：脊髓全线（--window / 序列 steps.window / 归属表之外的调用）
 都用标题片段认窗口，新造一套 id 会让调用方必须多传一个字段才能用租约。标题归一化后比较，
-两段只要一段包含另一段（长度≥3）就算同一扇窗——与 脊髓 自己的窗口查找口径一致。
+两段只要一段以**词边界**包含另一段（长度≥3）就算同一扇窗。
+
+2026-12-13（core-window-identity-three-ways）：**「片段 -> hwnd」的裁定也只有这一份实现**
+（本文件 resolve_window，窗口表由调用方枚举后传进来）。反射服务 /claim、/task 与 脊髓统
+--window 归属守卫都调它，别再各写一份 lower()+substring：三套判定会让同一扇窗在归属和租约里
+互相不认（`abcabc` 命中 `abcabcabc`、`*未保存` 一边对得上一边对不上）。
 
 降级（spec 语义约束最后一条，2026-12-09 fix-2 按 review-2 C2 收紧）：
   - **读不出/写不进/拿不到跨进程锁 → acquire 不发租约**，返回 {ok:false, reason:"lease_degraded",
@@ -22,17 +27,28 @@ BASE = _os_spine.environ.get("SPINE_HOME") or _os_spine.path.join(_os_spine.path
   - spec:19 的「降级为无租约并继续」指的是**不带 lease_id 的旧动作照常执行**（动作侧不受影响），
     不是在租约发放侧假装成功——假装成功会让 6 个进程同时以为自己是持窗者（review-2 C2 实测）。
 
-本模块只 import 标准库，可以被 反射服务 / 序列 / 脊髓统 任何一方导入，不启动线程、不碰 Win32。
+本模块只 import 标准库与同目录叶子模块（锁.py / 锁回执.py），可以被 反射服务 / 序列 / 脊髓统
+任何一方导入，不启动线程、不碰 Win32。
 """
 import contextlib
 import json
 import os
+import sys
 import threading
 import time
 import uuid
 
+# 2026-12-13（core-lock-blocked-receipt-clones）：拒绝回执不再本文件自己拼 dict。
+# 锁回执.py 是叶子模块（只 import 标准库），与租约.py 同目录同生命周期，不会多一层依赖。
+import 锁回执 as _锁
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 BASE = os.path.dirname(os.path.dirname(HERE))
+# 2026-12-13（act-four-lock-and-pid-impls）：文件锁与判活的唯一实现；被 spec 加载时同目录未必在
+# sys.path 上，先补一下（和 元素库.py 对 租约 的处理同款）。
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+import 锁 as _文件锁  # noqa: E402
 LEASE_FILE = os.path.join(BASE, "运行", "租约.json")
 
 SCHEMA_VERSION = 1
@@ -59,43 +75,32 @@ _MEM = {"leases": {}, "denied_total": 0, "on": False, "warn": ""}
 # 降级只影响「发新牌」；不带 lease_id 的旧动作照常执行（spec:19）。
 LOCK_TIMEOUT_S = 12.0
 LOCK_STALE_S = 4.0
+# 2026-12-13（element-store-edit-degrades-without-lock）：pid **活着**却按 4s 判残留，等于把
+# 持锁 12s 的活进程的锁「接管」掉——写者照样写进库，这就是「锁超时仍然动了库」。活 pid 一律
+# 只在锁龄超过 15s（> 12s 等待窗口）才当残留；pid 死了仍立刻接管（.steal 里的清残也仍用 4s）。
+LOCK_STALE_LIVE_PID_S = 15.0
 _RLOCK = threading.RLock()
 _TLS = threading.local()
 
 
-def _lock_path():
-    """锁文件跟着 LEASE_FILE 走（测试会把 LEASE_FILE 指到 .tmp 下，锁也必须跟着走）。"""
-    return LEASE_FILE + ".lock"
+def _lock_path(lease_file=None):
+    """锁文件跟着 LEASE_FILE 走（测试会把 LEASE_FILE 指到 .tmp 下，锁也必须跟着走）。
+
+    2026-12-13（act-learned-json-read-modify-write）：多了个可选 lease_file——
+    元素库.py 要复用的只是这套「O_EXCL 建锁 + 判活接管 + token 校验释放」，
+    它的临界区是另一份文件（学习到的元素.json），不是租约表。传 None 时行为与以前完全一致。
+    """
+    return (lease_file or LEASE_FILE) + ".lock"
 
 
 def _pid_alive(pid):
-    """pid 还活着吗。进程不存在=False；问不出来=True（保守：宁可等超时，也不抢活人的锁）。"""
-    try:
-        pid = int(pid)
-    except (TypeError, ValueError):
-        return False
-    if pid <= 0:
-        return False
-    if pid == os.getpid():
-        return True
-    if os.name == "nt":
-        try:
-            import ctypes
-            k = ctypes.WinDLL("kernel32", use_last_error=True)
-            h = k.OpenProcess(0x1000, False, int(pid))     # PROCESS_QUERY_LIMITED_INFORMATION
-            if not h:
-                return ctypes.get_last_error() == 5        # ERROR_ACCESS_DENIED = 进程在，只是问不了
-            k.CloseHandle(h)
-            return True
-        except Exception:
-            return True
-    try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except Exception:
-        return True
+    """pid 还活着吗。实现已收口到 `锁.pid_alive`（2026-12-13，act-four-lock-and-pid-impls）。
+
+    租约这第四份的老口径是四份里唯一「拿到句柄就算活、问不出来也当活」的（保守：宁可等超时，
+    也不抢活人的锁），对应 `锁.pid_alive(pid)` 的默认 `on_error=True`——本文件不传这个参数，
+    被抹平的那一条差异写进报告 §9 第 3 条。
+    """
+    return _文件锁.pid_alive(pid)
 
 
 def _read_lock_info(p):
@@ -138,7 +143,7 @@ def _lock_is_stale(p):
         return True
     if not _pid_alive(pid):
         return True
-    return age is not None and age > LOCK_STALE_S
+    return age is not None and age > LOCK_STALE_LIVE_PID_S
 
 
 def _steal_lock_stale(p, token):
@@ -186,51 +191,86 @@ def _steal_lock_stale(p, token):
             pass
 
 
-def _file_lock_acquire(timeout_s):
-    """O_CREAT|O_EXCL 建锁文件，内容 {"pid","token","at"}。返回 token；超时/建不了返回 ""。"""
-    p = _lock_path()
-    try:
-        os.makedirs(os.path.dirname(p), exist_ok=True)
-    except Exception:
-        pass
+def _file_lock_acquire(timeout_s, lease_file=None):
+    """O_CREAT|O_EXCL 建锁文件，内容 {"pid","token","at"}。返回 token；超时/建不了返回 ""。
+
+    lease_file 给非租约表的临界区用（元素库.py）；不给就是 <LEASE_FILE>.lock，口径不变。
+    实现走 `锁.acquire`（2026-12-13，act-four-lock-and-pid-impls）：阈值与 Windows EACCES 处理
+    原样搬过去当参数——超时 12s、死 pid 清、活 pid 锁龄 >15s、<lock>.steal 单赢家、判陈旧每 50ms 一次。
+    """
+    p = _lock_path(lease_file)
     token = uuid.uuid4().hex
-    t0 = time.time()
-    while True:
+    h = _文件锁.acquire(
+        p, timeout_s=timeout_s, stale_s=LOCK_STALE_S,
+        stale_live_pid_s=LOCK_STALE_LIVE_PID_S, check_pid=True,
+        self_pid_stale=True, assume_stale_without_age=False,
+        steal_guard=True, stale_probe_s=0.05, poll_s=0.005,
+        eacces="retry", token=token,
+        content=json.dumps({"pid": os.getpid(), "token": token,
+                            "at": round(time.time(), 3)}))
+    return token if h else ""
+
+
+def _file_lock_release(token, lease_file=None):
+    """只删自己那把：锁文件里的 token 必须与本次持有的一致（m2：不删别人接管的锁）。
+
+    2026-12-13（element-store-edit-degrades-without-lock）：删除要重试。Windows 上等待方
+    每 50ms 读一次锁文件判陈旧，那一瞬 `os.remove` 会报 WinError 32——放不掉的锁会被后来者
+    当成活锁，所有写者一起等到超时（实测 case3/case3b 全红）。重试 6 次 × 10ms 即可让开。
+    """
+    p = _lock_path(lease_file)
+    for _ in range(6):
         try:
-            fd = os.open(p, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            _pid, tok = _read_lock_info(p)
+            if tok and token and tok != token:
+                return
+            os.remove(p)
+            return
+        except FileNotFoundError:
+            return
+        except Exception:
+            time.sleep(0.01)
+
+
+def write_bytes_atomic(path, data, fsync=True):
+    """整份替换一个文件的唯一实现：唯一临时名（pid+随机）→ flush/fsync → os.replace。
+
+    2026-12-13（element-store-bare-writes）：元素库.py 的 save_raw / 手眼.py 的
+    _learned_write_atomic / 面板与反馈的写库路径都走这里，别再各自抄一份 open("w")。
+    临时名带 pid+随机，是为了多个进程各写各的 tmp，谁也别踩谁的半截文件；replace 前重试，
+    是因为 Windows 上刚被别的进程句柄按住时会短暂报 WinError 5（共享冲突）。
+    """
+    d = os.path.dirname(path)
+    if d:
+        try:
+            os.makedirs(d, exist_ok=True)
+        except Exception:
+            pass
+    tmp = "%s.tmp.%d.%s" % (path, os.getpid(), uuid.uuid4().hex[:8])
+    try:
+        with open(tmp, "wb") as f:
+            f.write(data)
+            f.flush()
+            if fsync:
+                try:
+                    os.fsync(f.fileno())
+                except Exception:
+                    pass
+        last = None
+        for i in range(40):
             try:
-                os.write(fd, json.dumps({"pid": os.getpid(), "token": token,
-                                         "at": round(time.time(), 3)}).encode("ascii", "ignore"))
-            finally:
-                os.close(fd)
-            return token
-        except FileExistsError:
+                os.replace(tmp, path)
+                return path
+            except PermissionError as e:      # WinError 5：别人正开着，10ms 后再试
+                last = e
+                time.sleep(0.01 + 0.002 * i)
+        raise last
+    finally:
+        if os.path.exists(tmp):
             try:
-                # 判陈旧之后**只能通过 .steal 那把独占锁**去删，否则会删掉刚被别人建好的锁
-                if _lock_is_stale(p) and _steal_lock_stale(p, token):
-                    continue
+                os.remove(tmp)
             except Exception:
                 pass
-        except PermissionError:
-            # Windows：另一进程正在建/删这把锁的那一瞬，O_EXCL 抛的是 EACCES 而不是 EEXIST
-            pass
-        except Exception:
-            return ""
-        if time.time() - t0 > timeout_s:
-            return ""
-        time.sleep(0.005)
-
-
-def _file_lock_release(token):
-    """只删自己那把：锁文件里的 token 必须与本次持有的一致（m2：不删别人接管的锁）。"""
-    p = _lock_path()
-    try:
-        _pid, tok = _read_lock_info(p)
-        if tok and token and tok != token:
-            return
-        os.remove(p)
-    except Exception:
-        pass
 
 
 @contextlib.contextmanager
@@ -323,6 +363,105 @@ def same_window(a, b):
         return True
     short, long_ = (na, nb) if len(na) <= len(nb) else (nb, na)
     return len(short) >= 3 and _bounded_in(short, long_)
+
+
+def bounded_in(short, long_):
+    """公有词边界判定（2026-12-13）：归一化后相等，或 short 以**词边界**出现在 long_ 里（长度≥3）。
+
+    给「只判两段标题是不是同一扇窗、不需要挑 hwnd」的调用方用；与 same_window 同一口径。
+    别再用 `short in long_` —— 裸 substring 是这条债（core-window-identity-three-ways）的根因：
+    `abcabc` 会命中 `abcabcabc - Notepad`，那是**另一扇**记事本窗。
+    """
+    na, nb = norm_window(short), norm_window(long_)
+    if not na or not nb:
+        return False
+    if na == nb:
+        return True
+    return len(na) >= 3 and _bounded_in(na, nb)
+
+
+# ==== 窗口解析（三处共用；2026-12-13 修 core-window-identity-three-ways / P1）====
+# 为什么要有它：同一扇窗原来有三套判定——
+#   ① 租约.same_window：norm_window（去未保存 `*` / 压缩空白 / 小写）+ 词边界；
+#   ② 反射服务._find_hwnd：`lower().strip()` 之后**裸 substring 包含**（/claim 与 /task 都用它）；
+#   ③ 脊髓统._owner_hwnd：走 _win_list 的「精确标题优先」，而 _win_list 自己也是裸 substring。
+# 后果（实测过的两条）：`abcabc` 在 /claim 会命中 `abcabcabc - Notepad` 这扇**别的**窗、在租约里不会；
+# `*未保存` 在租约里归一化能对上、在 /claim 里对不上。归属与租约互相不认，就是这条债。
+# 所以「给定一个标题串，从窗口表里挑出唯一 hwnd」只留这一个函数，三方都调它。
+# 窗口表由调用方给（本模块只 import 标准库、不碰 Win32）：[(hwnd, title)] 或 [{"hwnd","title"}]。
+
+def _row_hwnd_title(row):
+    """窗口表的一行 -> (hwnd, title)；dict 与二元组两种形态都吃。"""
+    if isinstance(row, dict):
+        return row.get("hwnd"), row.get("title")
+    try:
+        return row[0], row[1]
+    except Exception:
+        return None, ""
+
+
+def _uniq_hwnd(seq):
+    out = []
+    for x in seq:
+        if x not in out:
+            out.append(x)
+    return out
+
+
+def resolve_window(title_or_hwnd, windows):
+    """给定标题串（或 hwnd），从窗口表里挑出**唯一** hwnd -> (hwnd|None, how)。
+
+    how：
+      hwnd      调用方直接给了句柄（纯数字）——不查表，原样返回；
+      exact     标题原文完全相等（脊髓统原来的「精确标题优先」就是这一档）；
+      norm      归一化后相等（去未保存 `*`、压缩空白、小写）；
+      bounded   片段以**词边界**出现在标题里（长度≥3；与 same_window 同一口径）；
+      ambiguous 同一档命中多扇窗——**不取第一条**，让调用方明确报歧义；
+      none      一档都没命中（含空串、窗口表为空）。
+
+    为什么歧义不取第一条：取第一条会让 `abcabc` 静默落到 `abcabcabc` 那扇窗上，
+    正是这条债要断掉的行为；调用方宁可拿到 0 报 ambiguity，也不要拿一个「大概是它」的句柄。
+    为什么高档歧义不下探低档：档位越高越可信，高档已经存在「多扇都对得上」时，
+    再用低档去挑一扇，等于把歧义洗成确定性。
+    """
+    raw = str(title_or_hwnd or "").strip()
+    if not raw:
+        return None, "none"
+    if raw.isdigit():
+        return int(raw), "hwnd"
+    want = norm_window(raw)
+    if not want:                       # 只有 `*` / 全空白：归一化后什么都不剩
+        return None, "none"
+    rows = []
+    for x in (windows or []):
+        hwnd, title = _row_hwnd_title(x)
+        try:
+            h = int(hwnd or 0)
+        except Exception:
+            h = 0
+        if h:
+            rows.append((h, str(title or "")))
+    if not rows:
+        return None, "none"
+
+    ex = _uniq_hwnd(h for h, t in rows if t.strip() == raw)
+    if len(ex) > 1:
+        return None, "ambiguous"
+    if ex:
+        return ex[0], "exact"
+
+    nm = _uniq_hwnd(h for h, t in rows if norm_window(t) == want)
+    if len(nm) > 1:
+        return None, "ambiguous"
+    if nm:
+        return nm[0], "norm"
+
+    bd = _uniq_hwnd(h for h, t in rows if len(want) >= 3 and _bounded_in(want, norm_window(t)))
+    if len(bd) > 1:
+        return None, "ambiguous"
+    if bd:
+        return bd[0], "bounded"
+    return None, "none"
 
 
 # ==== 文件读写（原子替换）====
@@ -512,12 +651,15 @@ def _acquire_locked(owner, window, ttl_s=None, force=False, task="", pid=0):
             return out
         if not force:
             _bump_denied()
-            return {"ok": False, "reason": "lease_denied", "holder": e.get("owner"),
-                    "lease_id": lid, "window": e.get("window"),
-                    "expires_at": e.get("expires_at"), "need_user": False,
-                    "why": "窗口「%s」已被 %s 持有（剩 %.0fs）"
-                           % (e.get("window"), e.get("owner"),
-                              max(0.0, float(e.get("expires_at") or 0) - now))}
+            # 2026-12-13：唯一构造器。retry_after_ms 由 锁回执.剩余毫秒 算（整秒向上取整），
+            # 与归属表 / 服务 409 同一口径；reason 别名保留，老调用方按 lease_denied 分支照旧。
+            return _锁.锁被占(
+                owner, 准谁=e.get("owner"),
+                等多久可再试=_锁.剩余毫秒(e.get("expires_at"), now),
+                被占的东西=e.get("window"),
+                reason="lease_denied", lease_id=lid, window=e.get("window"),
+                expires_at=e.get("expires_at"), need_user=False,
+                hint="叫持租的会话 release，或等租约到期（TTL 在 expires_at）")
         forced_from = lid
         d["leases"].pop(lid, None)
     lid = "lease-" + uuid.uuid4().hex[:12]
@@ -596,8 +738,12 @@ def _renew_locked(lease_id, ttl_s=None):
     e = (d.get("leases") or {}).get(lid)
     if not isinstance(e, dict) or float(e.get("expires_at") or 0) <= now:
         _bump_denied()
-        return {"ok": False, "reason": "lease_denied", "lease_id": lid, "need_user": False,
-                "why": "租约不存在或已过期（续期不复活过期租约，重新 acquire）"}
+        # 没有 holder：拦住续期的不是「谁占着」，是这张牌本身没了。retryable=False——
+        # 等下去不会自己变好，重新 acquire 才有牌。
+        return _锁.锁被占(
+            lid, reason="lease_denied", lease_id=lid, need_user=False,
+            why="租约不存在或已过期（续期不复活过期租约，重新 acquire）",
+            hint="重新 acquire 拿新 lease_id")
     e["expires_at"] = now + ttl
     e["ttl_s"] = ttl
     e["acquired_at"] = now
@@ -648,23 +794,29 @@ def check(lease_id, window=None):
         e = _MEM["leases"].get(lid)
     if not isinstance(e, dict):
         _bump_denied()
-        return False, {"ok": False, "reason": "lease_denied", "need_user": False,
-                       "why": "lease_id %s 不存在（可能已过期或已释放）" % lid[:24],
-                       "lease_id": lid}
+        # 2026-12-13：唯一构造器；无 holder（牌不存在，不是被谁占着），retryable=False。
+        return False, _锁.锁被占(
+            lid, reason="lease_denied", need_user=False, lease_id=lid,
+            why="lease_id %s 不存在（可能已过期或已释放）" % lid[:24])
     try:
         live = float(e.get("expires_at") or 0) > now
     except Exception:
         live = False
     if not live:
         _bump_denied()
-        return False, {"ok": False, "reason": "lease_denied", "need_user": False,
-                       "why": "租约 %s 已过期" % lid[:24], "lease_id": lid,
-                       "expires_at": e.get("expires_at")}
+        return False, _锁.锁被占(
+            lid, reason="lease_denied", need_user=False, lease_id=lid,
+            expires_at=e.get("expires_at"),
+            why="租约 %s 已过期" % lid[:24],
+            hint="重新 acquire 拿新 lease_id")
     if window and not same_window(e.get("window"), window):
         _bump_denied()
-        return False, {"ok": False, "reason": "lease_denied", "need_user": False,
-                       "why": "租约窗口是「%s」，本次动作目标是「%s」" % (e.get("window"), window),
-                       "lease_id": lid, "window": e.get("window"), "holder": e.get("owner")}
+        # 持有者是真的人（e.owner），但等多久都没用——手里这张牌不是这扇窗的。
+        return False, _锁.锁被占(
+            lid, 准谁=e.get("owner"), reason="lease_denied", need_user=False,
+            lease_id=lid, window=e.get("window"),
+            why="租约窗口是「%s」，本次动作目标是「%s」" % (e.get("window"), window),
+            hint="对目标窗口重新 acquire")
     info = {"lease_id": lid, "owner": e.get("owner"), "window": e.get("window"),
             "remaining_s": round(max(0.0, float(e.get("expires_at") or 0) - now), 1)}
     if warn:

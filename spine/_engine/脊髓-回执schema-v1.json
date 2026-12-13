@@ -1,17 +1,73 @@
 {
-  "api_version": "spine-receipt/1",
-  "contract": "spine-receipt/1",
-  "title": "脊髓回执公开契约 schema v1",
-  "updated": "2026-12-11",
-  "notes": [
-    "api_version 是唯一来源：回执.py、指标.py/stats 都从这里读，不写第二份常量；本文件与 contract 同值，避免两套版本号漂移。加载时 schema_problems 会拒绝「顶层改了、contract 或 fields.api_version.const 没跟上」的半改版本。",
-    "只冻结公开字段。动词内部字段（rows/evidence/effect/...）允许出现，默认模式放行；strict 模式才拒多余字段。",
-    "校验默认关闭（热路径只注入 api_version/verb）；SPINE_SCHEMA_CHECK=1 或显式参数才做全量校验。",
-    "折叠白名单 fold.keep 必须含 api_version 与 verb —— 大回执折叠后版本和动词还得看得见。",
-    "verbs 是派生清单，不是来源：唯一来源是 脊髓统.py 的 _VERB_TABLE（quick=True 的动词），由 动词来源.py 单向给出；指标.py / 能力表.py / 契约测试.py / spine_mcp.py 都从同一条路取。改动词先改表，本文件 verbs 与 fields.verb.enum 随之对齐。",
-    "2026-12-11（fix-core-4）：mem 已恢复。上一路 issue-repair T2 把 mem 当幻动词删了，方向反了——mem 是 2026-12-08 节点 50989bb3 交付的任务工作记忆，12-09 改动把实现整段丢了（脊髓统.py mem 段 + 任务.py scratch 层），只剩清单里几行。现在按 12-08 备份补齐实现（_VERB_TABLE 加 quick=True 的 mem 行，dispatch 在 sense 之后），本文件 verbs 与 fields.verb.enum 只是跟着单一来源回来，不是新的手抄来源。"
-  ],
-  "verbs": [
+ "api_version": "spine-receipt/1",
+ "contract": "spine-receipt/1",
+ "title": "脊髓回执公开契约 schema v1",
+ "updated": "2026-12-11",
+ "notes": [
+  "api_version 是唯一来源：回执.py、指标.py/stats 都从这里读，不写第二份常量；本文件与 contract 同值，避免两套版本号漂移。加载时 schema_problems 会拒绝「顶层改了、contract 或 fields.api_version.const 没跟上」的半改版本。",
+  "只冻结公开字段。动词内部字段（rows/evidence/effect/...）允许出现，默认模式放行；strict 模式才拒多余字段。",
+  "校验默认关闭（热路径只注入 api_version/verb）；SPINE_SCHEMA_CHECK=1 或显式参数才做全量校验。",
+  "折叠白名单 fold.keep 必须含 api_version 与 verb —— 大回执折叠后版本和动词还得看得见。",
+  "verbs 是派生清单，不是来源：唯一来源是 脊髓统.py 的 _VERB_TABLE（quick=True 的动词），由 动词来源.py 单向给出；指标.py / 能力表.py / 契约测试.py / spine_mcp.py 都从同一条路取。改动词先改表，本文件 verbs 与 fields.verb.enum 随之对齐。",
+  "2026-12-11（fix-core-4）：mem 已恢复。上一路 issue-repair T2 把 mem 当幻动词删了，方向反了——mem 是 2026-12-08 节点 50989bb3 交付的任务工作记忆，12-09 改动把实现整段丢了（脊髓统.py mem 段 + 任务.py scratch 层），只剩清单里几行。现在按 12-08 备份补齐实现（_VERB_TABLE 加 quick=True 的 mem 行，dispatch 在 sense 之后），本文件 verbs 与 fields.verb.enum 只是跟着单一来源回来，不是新的手抄来源。"
+ ],
+ "verbs": [
+  "status",
+  "see",
+  "windows",
+  "find",
+  "act",
+  "click",
+  "rclick",
+  "dbl",
+  "hover",
+  "drag",
+  "type",
+  "key",
+  "scroll",
+  "settext",
+  "text",
+  "verify",
+  "wait",
+  "observe",
+  "elements",
+  "icons",
+  "learn",
+  "popups",
+  "plan",
+  "ops",
+  "sheet",
+  "macro",
+  "arc",
+  "go",
+  "msg",
+  "ledger",
+  "gate",
+  "selfcheck",
+  "lessons",
+  "vitals",
+  "models",
+  "region",
+  "preflight",
+  "focus",
+  "record",
+  "menu",
+  "task",
+  "ps",
+  "sense",
+  "lease",
+  "mem"
+ ],
+ "fields": {
+  "api_version": {
+   "type": "string",
+   "required": true,
+   "desc": "回执契约版本；顶层 api_version 是唯一来源，校验器按顶层比对（字段内不写第二份 const）"
+  },
+  "verb": {
+   "type": "string",
+   "required": true,
+   "enum": [
     "status",
     "see",
     "windows",
@@ -57,351 +113,323 @@
     "sense",
     "lease",
     "mem"
-  ],
-  "fields": {
-    "api_version": {
-      "type": "string",
-      "required": true,
-      "desc": "回执契约版本；顶层 api_version 是唯一来源，校验器按顶层比对（字段内不写第二份 const）"
-    },
-    "verb": {
-      "type": "string",
-      "required": true,
-      "enum": [
-        "status",
-        "see",
-        "windows",
-        "find",
-        "act",
-        "click",
-        "rclick",
-        "dbl",
-        "hover",
-        "drag",
-        "type",
-        "key",
-        "scroll",
-        "settext",
-        "text",
-        "verify",
-        "wait",
-        "observe",
-        "elements",
-        "icons",
-        "learn",
-        "popups",
-        "plan",
-        "ops",
-        "sheet",
-        "macro",
-        "arc",
-        "go",
-        "msg",
-        "ledger",
-        "gate",
-        "selfcheck",
-        "lessons",
-        "vitals",
-        "models",
-        "region",
-        "preflight",
-        "focus",
-        "record",
-        "menu",
-        "task",
-        "ps",
-        "sense",
-        "lease",
-        "mem"
-      ],
-      "desc": "产生这份回执的动词"
-    },
-    "src": {
-      "type": "string",
-      "required": false,
-      "enum": [
-        "verb",
-        "human"
-      ],
-      "desc": "scratch 行的来源：mem 写观测时落盘用。只接受 verb|human；入参先 strip 去首尾空白、再 lower 转小写，所以 VERB / \" verb \" / Human 这类大小写与空白变体都规范化成小写 verb|human 后再校验；其它值（如 service）一律拒写、回 refused:src_invalid 且不落盘。"
-    },
-    "contract": {
-      "type": "string",
-      "required": true,
-      "desc": "老契约标识，与 api_version 同值"
-    },
-    "state": {
-      "type": "string",
-      "required": true,
-      "enum": [
-        "ok",
-        "no_effect",
-        "refused",
-        "repeat_blocked",
-        "sent_unverified",
-        "partial",
-        "send_failed"
-      ],
-      "desc": "三态语义：ok 做到 / no_effect 做了没效 / refused 没做（其余为历史细分态，仍归这三类读）"
-    },
-    "layer": {
-      "type": "string",
-      "required": true,
-      "desc": "回执来自哪一层，不枚举。wrap 默认 verb；ops/selfcheck 是包装层；find/act 可原样透传定位层（name/web/template/ocr/trace/rect/vision、act 的 tier 等）"
-    },
-    "ok": {
-      "type": [
-        "boolean",
-        "null"
-      ],
-      "required": false
-    },
-    "dry": {
-      "type": [
-        "boolean",
-        "null"
-      ],
-      "required": false
-    },
-    "stopped": {
-      "type": [
-        "boolean",
-        "null"
-      ],
-      "required": false
-    },
-    "blocked": {
-      "type": [
-        "boolean",
-        "null"
-      ],
-      "required": false
-    },
-    "over_budget": {
-      "type": [
-        "boolean",
-        "null"
-      ],
-      "required": false
-    },
-    "trusted": {
-      "type": [
-        "boolean",
-        "null"
-      ],
-      "required": false
-    },
-    "why": {
-      "type": [
-        "string",
-        "null"
-      ],
-      "required": false
-    },
-    "reason": {
-      "type": [
-        "string",
-        "null"
-      ],
-      "required": false
-    },
-    "next": {
-      "type": [
-        "string",
-        "null"
-      ],
-      "required": false,
-      "desc": "失败回执恒有（2026-12-11 起）：_fold_receipt 与 _receipt_wrap 共用 _attach_next，只加不覆盖；动词自己已写 next 或 next_cmd 时不再补，所以 next 为空只说明该动词写了 next_cmd（两者互斥）。认不出该建议什么时给兜底句，不是空串。"
-    },
-    "next_error": {
-      "type": [
-        "string",
-        "null"
-      ],
-      "required": false,
-      "desc": "2026-12-11：补 next 时 _next_for 自己抛了异常才出现（形如 RuntimeError: …）。出现即说明回执里的 next 是兜底句，不是按 reason 推出的建议——排查回执生成侧，不要当成动词拒绝的原因。"
-    },
-    "error": {
-      "type": [
-        "string",
-        "null"
-      ],
-      "required": false
-    },
-    "code": {
-      "type": [
-        "string",
-        "null"
-      ],
-      "required": false
-    },
-    "name": {
-      "type": [
-        "string",
-        "null"
-      ],
-      "required": false
-    },
-    "window": {
-      "type": [
-        "string",
-        "null"
-      ],
-      "required": false
-    },
-    "query": {
-      "type": [
-        "string",
-        "null"
-      ],
-      "required": false
-    },
-    "verdict": {
-      "type": [
-        "string",
-        "null"
-      ],
-      "required": false
-    },
-    "state_raw": {
-      "type": [
-        "string",
-        "null"
-      ],
-      "required": false
-    },
-    "steps_kind": {
-      "type": [
-        "string",
-        "null"
-      ],
-      "required": false
-    },
-    "evidence_dir": {
-      "type": [
-        "string",
-        "null"
-      ],
-      "required": false
-    },
-    "evidence_path": {
-      "type": [
-        "string",
-        "null"
-      ],
-      "required": false
-    },
-    "ms": {
-      "type": [
-        "integer",
-        "null"
-      ],
-      "required": false
-    },
-    "rc": {
-      "type": [
-        "integer",
-        "null"
-      ],
-      "required": false
-    },
-    "n": {
-      "type": [
-        "integer",
-        "null"
-      ],
-      "required": false
-    },
-    "count": {
-      "type": [
-        "integer",
-        "null"
-      ],
-      "required": false
-    },
-    "elapsed_ms": {
-      "type": [
-        "number",
-        "null"
-      ],
-      "required": false
-    },
-    "deadline_ms": {
-      "type": [
-        "number",
-        "null"
-      ],
-      "required": false
-    },
-    "wall_ms": {
-      "type": [
-        "number",
-        "null"
-      ],
-      "required": false
-    },
-    "actual_ms": {
-      "type": [
-        "number",
-        "null"
-      ],
-      "required": false
-    },
-    "budget_ms": {
-      "type": [
-        "number",
-        "null"
-      ],
-      "required": false
-    },
-    "target": {
-      "type": [
-        "object",
-        "string",
-        "null"
-      ],
-      "required": false
-    },
-    "identity": {
-      "type": [
-        "object",
-        "null"
-      ],
-      "required": false
-    },
-    "schema_error": {
-      "type": "array",
-      "required": false
-    },
-    "schema_error_fields": {
-      "type": "array",
-      "required": false
-    }
+   ],
+   "desc": "产生这份回执的动词"
   },
-  "extra_fields": {
-    "default": "allow",
-    "strict": "reject"
+  "src": {
+   "type": "string",
+   "required": false,
+   "enum": [
+    "verb",
+    "human"
+   ],
+   "desc": "scratch 行的来源：mem 写观测时落盘用。只接受 verb|human；入参先 strip 去首尾空白、再 lower 转小写，所以 VERB / \" verb \" / Human 这类大小写与空白变体都规范化成小写 verb|human 后再校验；其它值（如 service）一律拒写、回 refused:src_invalid 且不落盘。"
   },
-  "check": {
-    "env": "SPINE_SCHEMA_CHECK",
-    "enabled_values": [
-      "1",
-      "true",
-      "yes",
-      "on"
-    ],
-    "default": false,
-    "schema_env": "SPINE_RECEIPT_SCHEMA"
+  "contract": {
+   "type": "string",
+   "required": true,
+   "desc": "老契约标识，与 api_version 同值"
   },
-  "fold": {
-    "budget_bytes": 1500,
-    "keep": [
-      "api_version",
-      "verb",
-      "ok",
-      "state",
-      "contract",
-      "layer"
-    ]
+  "state": {
+   "type": "string",
+   "required": true,
+   "enum": [
+    "ok",
+    "no_effect",
+    "refused",
+    "repeat_blocked",
+    "sent_unverified",
+    "partial",
+    "send_failed"
+   ],
+   "desc": "三态语义：ok 做到 / no_effect 做了没效 / refused 没做（其余为历史细分态，仍归这三类读）"
+  },
+  "layer": {
+   "type": "string",
+   "required": true,
+   "desc": "回执来自哪一层，不枚举。wrap 默认 verb；ops/selfcheck 是包装层；find/act 可原样透传定位层（name/web/template/ocr/trace/rect/vision、act 的 tier 等）"
+  },
+  "ok": {
+   "type": [
+    "boolean",
+    "null"
+   ],
+   "required": false
+  },
+  "dry": {
+   "type": [
+    "boolean",
+    "null"
+   ],
+   "required": false
+  },
+  "stopped": {
+   "type": [
+    "boolean",
+    "null"
+   ],
+   "required": false
+  },
+  "blocked": {
+   "type": [
+    "boolean",
+    "null"
+   ],
+   "required": false
+  },
+  "over_budget": {
+   "type": [
+    "boolean",
+    "null"
+   ],
+   "required": false
+  },
+  "trusted": {
+   "type": [
+    "boolean",
+    "null"
+   ],
+   "required": false
+  },
+  "why": {
+   "type": [
+    "string",
+    "null"
+   ],
+   "required": false
+  },
+  "reason": {
+   "type": [
+    "string",
+    "null"
+   ],
+   "required": false
+  },
+  "next": {
+   "type": [
+    "string",
+    "null"
+   ],
+   "required": false,
+   "desc": "失败回执恒有（2026-12-11 起）：_fold_receipt 与 _receipt_wrap 共用 _attach_next，只加不覆盖；动词自己已写 next 或 next_cmd 时不再补，所以 next 为空只说明该动词写了 next_cmd（两者互斥）。认不出该建议什么时给兜底句，不是空串。"
+  },
+  "next_error": {
+   "type": [
+    "string",
+    "null"
+   ],
+   "required": false,
+   "desc": "2026-12-11：补 next 时 _next_for 自己抛了异常才出现（形如 RuntimeError: …）。出现即说明回执里的 next 是兜底句，不是按 reason 推出的建议——排查回执生成侧，不要当成动词拒绝的原因。"
+  },
+  "error": {
+   "type": [
+    "string",
+    "null"
+   ],
+   "required": false
+  },
+  "code": {
+   "type": [
+    "string",
+    "null"
+   ],
+   "required": false
+  },
+  "name": {
+   "type": [
+    "string",
+    "null"
+   ],
+   "required": false
+  },
+  "window": {
+   "type": [
+    "string",
+    "null"
+   ],
+   "required": false
+  },
+  "query": {
+   "type": [
+    "string",
+    "null"
+   ],
+   "required": false
+  },
+  "verdict": {
+   "type": [
+    "string",
+    "null"
+   ],
+   "required": false
+  },
+  "state_raw": {
+   "type": [
+    "string",
+    "null"
+   ],
+   "required": false
+  },
+  "steps_kind": {
+   "type": [
+    "string",
+    "null"
+   ],
+   "required": false
+  },
+  "evidence_dir": {
+   "type": [
+    "string",
+    "null"
+   ],
+   "required": false
+  },
+  "evidence_path": {
+   "type": [
+    "string",
+    "null"
+   ],
+   "required": false
+  },
+  "ms": {
+   "type": [
+    "integer",
+    "null"
+   ],
+   "required": false
+  },
+  "rc": {
+   "type": [
+    "integer",
+    "null"
+   ],
+   "required": false
+  },
+  "n": {
+   "type": [
+    "integer",
+    "null"
+   ],
+   "required": false
+  },
+  "count": {
+   "type": [
+    "integer",
+    "null"
+   ],
+   "required": false
+  },
+  "elapsed_ms": {
+   "type": [
+    "number",
+    "null"
+   ],
+   "required": false
+  },
+  "deadline_ms": {
+   "type": [
+    "number",
+    "null"
+   ],
+   "required": false
+  },
+  "wall_ms": {
+   "type": [
+    "number",
+    "null"
+   ],
+   "required": false
+  },
+  "actual_ms": {
+   "type": [
+    "number",
+    "null"
+   ],
+   "required": false
+  },
+  "budget_ms": {
+   "type": [
+    "number",
+    "null"
+   ],
+   "required": false
+  },
+  "target": {
+   "type": [
+    "object",
+    "string",
+    "null"
+   ],
+   "required": false
+  },
+  "identity": {
+   "type": [
+    "object",
+    "null"
+   ],
+   "required": false
+  },
+  "schema_error": {
+   "type": "array",
+   "required": false
+  },
+  "schema_error_fields": {
+   "type": "array",
+   "required": false
+  },
+  "kind": {
+   "type": "string",
+   "required": false,
+   "desc": "拒绝的种类：lock_blocked（有人占着）/ gate_blocked（她或权限否了）/ capacity_blocked（配额满）。由 锁回执.py 唯一给出"
+  },
+  "holder": {
+   "type": "string",
+   "required": false,
+   "desc": "谁占着（task/pid/owner 名）。锁被占时由 锁回执.py 统一给，读不到就空串，不编"
+  },
+  "retry_after_ms": {
+   "type": [
+    "integer",
+    "null"
+   ],
+   "required": false,
+   "desc": "建议再试的毫秒数；null = 没有可信等待时间（不是「马上可试」）。整秒向上取整，唯一来源 锁回执.剩余毫秒"
+  },
+  "retryable": {
+   "type": "boolean",
+   "required": false,
+   "desc": "调用方该不该等：只在 kind=lock_blocked 且 retry_after_ms 有数时为 true"
+  },
+  "waiter": {
+   "type": "string",
+   "required": false,
+   "desc": "谁在等（进程@pid/动词）。同一构造成因下各处只有这个字段不同，用于定位入口"
   }
+ },
+ "extra_fields": {
+  "default": "allow",
+  "strict": "reject"
+ },
+ "check": {
+  "env": "SPINE_SCHEMA_CHECK",
+  "enabled_values": [
+   "1",
+   "true",
+   "yes",
+   "on"
+  ],
+  "default": false,
+  "schema_env": "SPINE_RECEIPT_SCHEMA"
+ },
+ "fold": {
+  "budget_bytes": 1500,
+  "keep": [
+   "api_version",
+   "verb",
+   "ok",
+   "state",
+   "contract",
+   "layer"
+  ]
+ }
 }

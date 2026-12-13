@@ -19,9 +19,20 @@ BASE = _os_spine.environ.get("SPINE_HOME") or _os_spine.path.join(_os_spine.path
 - 逻辑坐标（CSS px、Tk 的 geometry 参数、100% 缩放下的设计稿）**不许**出现在动作参数里；
   真拿到了就先在这一层换成物理像素，再往下传。
 
+## 网页那套参数从哪来（2026-12-13 收口）
+- **比例**（每 CSS px 乘多少）和**客户区原点**（CSS 0,0 落在屏幕哪里）由 `网页帧.dpr_of` /
+  `网页帧.frames` 唯一判定，本文件**不再推第二遍**：这里只做 `vp_parts` 归一 + 乘加取整。
+  网页帧 给不出来的（认不到窗口 → origin=[None,None]）本文件**不许**当 0 用：
+  `vp_origin_known(vp)` 判、`css_to_screen(..., strict=True)` 直接返回 None。
+- 多屏/虚拟屏/每块屏的 dpi 仍是本文件的活（`monitors/virtual_screen_or_none/dpi_scale_of_window`），
+  网页帧 的兜底比例就取 `dpi_scale_of_window`。
+
 ## 多屏
 - 屏幕范围一律用 `virtual_screen()`（虚拟屏并集，可为负、可从负开始），**不要**用
   GetSystemMetrics(0/1) 当全屏——那只覆盖主屏，副屏/负坐标会被误拒。
+- 要判「这块屏查得到吗」用 `virtual_screen_or_none()`：取不到返回 **None**（三态里的
+  unknown），`virtual_screen()` 只是它的 (0,0,0,0) 数值视图。屏幕矩形只有这一份实现，
+  别的模块（弹窗判据 等）一律来问，别再读一遍 GetSystemMetrics(76..79)。
 - 判定某个点/窗口属于哪块屏用 `monitors()` / `monitor_at()` / `monitor_for_rect()`；
   每块屏自带 dpi/scale，别拿主屏的 scale 套所有屏。
 
@@ -175,7 +186,17 @@ def monitors():
 
 
 def virtual_screen():
-    """虚拟屏并集 (l, t, r, b)，物理像素；可含负坐标。取不到返回 (0, 0, 0, 0)。"""
+    """虚拟屏并集 (l, t, r, b)，物理像素；可含负坐标。取不到时返回 (0, 0, 0, 0)。
+
+    这是「屏幕矩形」在整条链上的**唯一实现**（2026-12-13，
+    locate-screen-rect-unknown-flip）：弹窗判据 以前自己再读一份 GetSystemMetrics(76..79)，
+    两边在「取不到」时给出相反结论（弹窗判据 未知=在屏上、坐标 未知=不在屏上）。
+    顺序：GetSystemMetrics(76..79)（虚拟屏）→ monitors() 并集（EnumDisplayMonitors）
+    → (0, 0, 0, 0)。
+
+    (0,0,0,0) 只是**数值视图**，不是「屏幕就是零面积」。要判「查得到吗」用
+    `virtual_screen_or_none()`——它包在本函数外面，所以替换本函数（测试注入）对判据同样生效。
+    """
     u = ctypes.windll.user32
     try:
         l, t = int(u.GetSystemMetrics(76)), int(u.GetSystemMetrics(77))
@@ -184,11 +205,36 @@ def virtual_screen():
             return (l, t, l + w, t + h)
     except Exception:
         pass
-    ms = monitors()
+    try:
+        ms = monitors()
+    except Exception:
+        ms = []
     if ms:
-        return (min(m["rect"][0] for m in ms), min(m["rect"][1] for m in ms),
-                max(m["rect"][2] for m in ms), max(m["rect"][3] for m in ms))
+        try:
+            l = min(m["rect"][0] for m in ms)
+            t = min(m["rect"][1] for m in ms)
+            r = max(m["rect"][2] for m in ms)
+            b = max(m["rect"][3] for m in ms)
+        except Exception:
+            return (0, 0, 0, 0)
+        if r > l and b > t:
+            return (l, t, r, b)
     return (0, 0, 0, 0)
+
+
+def virtual_screen_or_none():
+    """虚拟屏并集 (l, t, r, b)；**真的取不到时返回 None**（三态里的 unknown）。
+
+    这就是 `virtual_screen()` 之后不再假装数字的那个视图：零面积/负面积矩形一律当
+    unknown —— 那不是一块屏，是「没查到」。整条链上只此一处把「没有矩形」翻成 None，
+    判据层（弹窗判据 / in_screen）都从这里拿结论，不许各自再编一个 True 或 False。
+    """
+    try:
+        vs = virtual_screen()
+        l, t, r, b = int(vs[0]), int(vs[1]), int(vs[2]), int(vs[3])
+    except Exception:
+        return None
+    return (l, t, r, b) if (r > l and b > t) else None
 
 
 def monitor_at(x, y):
@@ -239,10 +285,20 @@ def scale_for_rect(rect):
 
 
 def in_screen(x, y, margin=0):
-    """是否落在虚拟屏内（含副屏与负坐标区）——不要用 0..主屏宽 判。"""
-    l, t, r, b = virtual_screen()
+    """是否落在虚拟屏内（含副屏与负坐标区）——不要用 0..主屏宽 判。
+
+    三态：True / False / **None（屏幕矩形查不到 = 判不了）**。
+    2026-12-13（locate-screen-rect-unknown-flip）：以前这里拿 (0,0,0,0) 走
+    `if r <= l or b <= t: return False`，把「没查到」判成「不在屏上」；同一事实在
+    弹窗判据 里却是「未知=在屏上」。两处相反结论正好落在「弹窗挡不挡路、点不点下去」
+    这个位置上，所以现在显式报 unknown，由上层 fail-closed，不再自己编一个 False。
+    """
+    vs = virtual_screen_or_none()
+    if vs is None:
+        return None
+    l, t, r, b = vs
     if r <= l or b <= t:
-        return False
+        return None
     return (l - margin) <= x < (r + margin) and (t - margin) <= y < (b + margin)
 
 
@@ -412,10 +468,38 @@ class Viewport(object):
         return "Viewport(origin=%r, scale=%r)" % (self.origin, self.scale)
 
 
+def vp_origin_known(vp):
+    """视口原点是否真的已知：origin/rect 里必须是两个数。
+
+    `网页帧.frames` 认不到窗口时给的就是 `origin=[None, None]`（check.origin_known=False）；
+    这种帧**不能**当 (0,0) 用 —— 那等于把屏幕左上角当网页原点，落点差一整个窗口原点，
+    而且不报错。判绿的地方请用这个函数，别只看没抛异常。
+    """
+    if vp is None:
+        return False
+    if isinstance(vp, dict):
+        org = vp.get("origin") or vp.get("rect")
+    else:
+        try:
+            org = (vp[0], vp[1])
+        except Exception:
+            return False
+    if not org:
+        return False
+    try:
+        float(org[0])
+        float(org[1])
+    except Exception:
+        return False
+    return True
+
+
 def vp_parts(vp, dpr=1.0):
     """把各种视口写法归一成 (ox, oy, sx, sy)（ox/oy 为屏幕物理）。
 
     接受：Viewport / 目标._WebVP（序列 + .scale）/ dict{origin|rect, scale} / None（退 dpr、原点 0）。
+    注意：origin 取不出数时这里**静默归零**（老行为，兼容），要 fail-closed 先用
+    `vp_origin_known(vp)` 或 `css_to_screen(..., strict=True)`。
     """
     dx = dy = float(dpr or 1.0)
     if vp is None:
@@ -441,8 +525,14 @@ def vp_parts(vp, dpr=1.0):
     return (ox, oy, sx, sy)
 
 
-def css_to_screen(css_rect, vp, dpr=1.0):
-    """CSS 矩形 [x, y, w, h] → 屏幕物理矩形 [x, y, w, h]（唯一出口，先乘后取整）。"""
+def css_to_screen(css_rect, vp, dpr=1.0, strict=False):
+    """CSS 矩形 [x, y, w, h] → 屏幕物理矩形 [x, y, w, h]（唯一出口，先乘后取整）。
+
+    strict=True：原点未知（`vp_origin_known` 为假）时返回 None，不许拿 0 顶替。
+    默认 False 保持老调用方行为不变。
+    """
+    if strict and not vp_origin_known(vp):
+        return None
     x, y, w, h = [float(v) for v in css_rect[:4]]
     ox, oy, sx, sy = vp_parts(vp, dpr)
     return [int(round(ox + x * sx)), int(round(oy + y * sy)),

@@ -33,6 +33,10 @@ from concurrent.futures import ThreadPoolExecutor
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
+import 视觉契约 as VC   # 2026-12-13：预算默认值/失败分类的唯一来源（叶子模块）
+import 抓屏  # 2026-12-13（sense-screenshot-three-impls）：抓屏唯一实现（叶子模块）
+
+VIA = "locate"
 
 _YOLO_WEIGHTS = os.path.join(BASE, "models", "OmniParser-v2", "icon_detect", "model.pt")
 _IMGSZ = 1280          # YOLO 输入边长；1280 比 640 多认出 3 倍候选，稳态也只多几十毫秒
@@ -123,11 +127,15 @@ def _box_of(window_title, box):
     if box:
         x, y, w, h = [int(v) for v in box]
         return [x, y, x + w, y + h], None
+    # 2026-12-13（locate-vision-layer-imports-upper P1）：认窗下沉到 窗口.py（L1 叶子）。
+    # 原来这里 `import 目标`——视觉定位 是 视觉进程.py 常驻 worker 的模型层，import 目标
+    # 等于 worker 启动后把 4479 行、带 UIA/helper 的 目标.py 拖进来，还形成
+    # 目标→视觉定位→目标 的环。文案保持原样（"目标.py 不可用"），只换实现来源。
     try:
-        import 目标
+        import 窗口
     except Exception as e:
         return None, "取窗口失败（目标.py 不可用）：%s" % e
-    win, why = 目标.pick_window(window_title or "")
+    win, why = 窗口.pick_window(window_title or "")
     if not win:
         return None, why
     if win.get("minimized"):
@@ -137,8 +145,8 @@ def _box_of(window_title, box):
 
 
 def _grab(l, t, r, b):
-    from PIL import ImageGrab
-    return ImageGrab.grab(bbox=(l, t, r, b)).convert("RGB")
+    """屏幕一块 → PIL.Image（实现见 抓屏.py）；抓不到返回 None。"""
+    return 抓屏.抓成PIL((l, t, r, b))
 
 
 def _norm(s):
@@ -310,37 +318,55 @@ def _tag_src(matches, yrects):
     return matches
 
 
-def locate(want, window_title=None, box=None, topk=5, use_yolo=True, budget_ms=2500):
+def _bad(out, cls, why, t_start, via=VIA):
+    """失败收口：保留原来 ok:false/matches/ms/stages/err 全部字段，补 why/cls/via。
+    2026-12-13：以前失败只有 err（有时是 None），三条出口的调用方各猜各的；现在一个收口。"""
+    out["ok"] = False
+    out["err"] = why
+    out["why"] = why
+    out["cls"] = cls if cls in VC.CLS else "unknown"
+    out["ms"] = int((time.time() - t_start) * 1000)
+    return VC.normalize(out, via=via, ms=out["ms"], cls=out["cls"])
+
+
+def locate(want, window_title=None, box=None, topk=5, use_yolo=True, budget_ms=None, image=None):
     """
     在一个窗口/区域里定位文字元素。
     want: 要找的文字，如 "新会话"
     box:  [x, y, w, h] 屏幕区域；None 时按 window_title 取窗口（None/"" = 前台窗口）
     topk: 最多返回几个候选
     use_yolo: False 就跳过 YOLO（只靠 OCR，省 ~90ms）
-    budget_ms: 识别阶段的时间上限，超了先返回已有命中（命中即停通常远小于它）
+    budget_ms: 识别阶段的时间上限，超了先返回已有命中（命中即停通常远小于它）；
+               None = 视觉契约.DEFAULT_BUDGET_MS（2026-12-13：默认值收到一处）
+    image: 现成 png 路径（2026-12-13 加）：给了就直接读这张图，box 当图内坐标，不截屏。
     """
     t_start = time.time()
+    if budget_ms is None:
+        budget_ms = VC.DEFAULT_BUDGET_MS
     stages = {"capture_ms": 0, "yolo_ms": 0, "ocr_ms": 0}
     out = {"ok": False, "matches": [], "ms": 0, "stages": stages, "err": None}
 
-    bx, why = _box_of(window_title, box)
-    if not bx or bx[0] is None:
-        out["err"] = why or "没取到区域"
-        out["ms"] = int((time.time() - t_start) * 1000)
-        return out
+    im0 = None
+    if image:
+        try:
+            from PIL import Image
+            im0 = Image.open(image).convert("RGB")
+        except Exception as e:
+            return _bad(out, "bad_shape", "图读不到：%s" % e, t_start)
+        bx = [0, 0, im0.size[0], im0.size[1]]
+    else:
+        bx, why = _box_of(window_title, box)
+        if not bx or bx[0] is None:
+            return _bad(out, "unreachable", why or "没取到区域", t_start)
     l, t, r, b = [int(v) for v in bx]
     if r - l < 24 or b - t < 24:
-        out["err"] = "区域太小（%dx%d）" % (r - l, b - t)
-        out["ms"] = int((time.time() - t_start) * 1000)
-        return out
+        return _bad(out, "bad_shape", "区域太小（%dx%d）" % (r - l, b - t), t_start)
 
     t0 = time.time()
     try:
-        im = _grab(l, t, r, b)
+        im = im0 if im0 is not None else _grab(l, t, r, b)
     except Exception as e:
-        out["err"] = "截屏失败：%s" % e
-        out["ms"] = int((time.time() - t_start) * 1000)
-        return out
+        return _bad(out, "unknown", "截屏失败：%s" % e, t_start)
     stages["capture_ms"] = int((time.time() - t0) * 1000)
 
     yrects = []
@@ -357,9 +383,7 @@ def locate(want, window_title=None, box=None, topk=5, use_yolo=True, budget_ms=2
     t0 = time.time()
     eng = _ocr()
     if eng is None:
-        out["err"] = _C["ocr_err"] or out["err"]
-        out["ms"] = int((time.time() - t_start) * 1000)
-        return out
+        return _bad(out, "unreachable", _C["ocr_err"] or "OCR 引擎不可用", t_start)
     lines = []
     try:
         lines = _det_lines(eng, im)
@@ -396,7 +420,11 @@ def locate(want, window_title=None, box=None, topk=5, use_yolo=True, budget_ms=2
 
     out["ok"] = bool(out["matches"])
     out["ms"] = int((time.time() - t_start) * 1000)
-    return out
+    if not out["ok"]:
+        # 2026-12-13：没命中也要有 why/cls（not_found），不只是 err=None
+        out["why"] = out.get("why") or ("没找到 %r" % want)
+        out["cls"] = out.get("cls") or "not_found"
+    return VC.normalize(out, via=VIA, ms=out["ms"])
 
 
 def main():
@@ -404,7 +432,9 @@ def main():
     ap.add_argument("--text", required=True)
     ap.add_argument("--window", default="")
     ap.add_argument("--rect", default="")
+    ap.add_argument("--image", default="", help="现成 png；给了就不截屏（三出口对表用）")
     ap.add_argument("--topk", type=int, default=5)
+    ap.add_argument("--budget-ms", type=int, default=0, help="识别预算，0=用 视觉契约.DEFAULT_BUDGET_MS")
     ap.add_argument("--repeat", type=int, default=1, help="同一进程内连跑几次（看缓存后的稳态耗时）")
     ap.add_argument("--no-yolo", action="store_true")
     ap.add_argument("--warmup", action="store_true", help="先预热模型再计时")
@@ -414,7 +444,8 @@ def main():
         print(json.dumps(warmup(do_yolo=not a.no_yolo), ensure_ascii=False))
     outs = []
     for _i in range(max(1, a.repeat)):
-        r = locate(a.text, window_title=a.window, box=box, topk=a.topk, use_yolo=not a.no_yolo)
+        r = locate(a.text, window_title=a.window, box=box, topk=a.topk, use_yolo=not a.no_yolo,
+                   budget_ms=(a.budget_ms or None), image=(a.image or None))
         outs.append(r)
         print(json.dumps(r, ensure_ascii=False))
     last = outs[-1]

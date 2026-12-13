@@ -10,7 +10,7 @@
 
 [![PyPI](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Platform](https://img.shields.io/badge/platform-Windows-0078D4?logo=windows&logoColor=white)](https://github.com/ggxx001/spine)
-[![Version](https://img.shields.io/badge/version-2026.12.12.1-7CFFCB)](VERSION)
+[![Version](https://img.shields.io/badge/version-2026.12.13.1-7CFFCB)](VERSION)
 [![Verbs](https://img.shields.io/badge/verbs-52-FFC46B)](#动词)
 [![Contract](https://img.shields.io/badge/contract-spine--receipt%2F1-8A97A6)](#三态回执)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
