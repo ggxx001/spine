@@ -3706,6 +3706,58 @@ def _sweep_stale(max_age_s=6 * 3600):
     return out
 
 
+# ================================================================== 路由表（2026-12-14 立）
+# do_GET / do_POST 是 if/elif 长链，新增一条路由要在一屏之外插 if，而且**很难静态看出
+# 哪些路由过了哪几道闸**（债 act-http-handler-monolith）。这张表是那条链的**清单副本**：
+# 只登记「路径前缀 / 方法 / 要过的闸」，不接管分派——分派仍在 do_GET/do_POST 里按原顺序走。
+#
+# 闸门取值：
+#   auth  要 token（`_auth()`）；gate 还要过让位闸或归属；owner 要归属/租约；
+#   drain 排空期直接 503；none 公开（/healthz 那类探活用）。
+# 维护规则：改 do_GET/do_POST 的路径判断，必须同步这张表——`测试_服务鉴权.py` 有一条断言
+# 拿源码里的 startswith/== 字面量与这张表对账，漏一条就红。
+ROUTES = (
+    ("GET", "/panel", "auth"),
+    ("GET", "/healthz", "none"),
+    ("GET", "/version", "none"),
+    ("GET", "/health", "auth|none"),
+    ("GET", "/epoch", "auth"),
+    ("GET", "/tasks", "auth"),
+    ("GET", "/task/", "auth"),
+    ("GET", "/ps", "auth"),
+    ("GET", "/jobs", "auth"),
+    ("GET", "/job/", "auth"),
+    ("GET", "/status", "auth"),
+    ("GET", "/interfaces", "auth"),
+    ("POST", "/shutdown", "auth"),
+    ("POST", "/authcheck", "none"),
+    ("POST", "/claim", "auth"),
+    ("POST", "/release", "auth"),
+    ("POST", "/job", "auth|gate"),
+    ("POST", "/job/", "auth|gate"),          # /job/<id>/signal 与 /job/<id>/resume
+    ("POST", "/task", "auth|gate"),
+    ("POST", "/do", "auth|gate"),
+    ("POST", "/input", "auth|gate"),
+    ("POST", "/perceive", "auth|gate"),
+    ("POST", "/vision", "auth"),
+    ("POST", "/icons", "auth"),
+    ("POST", "/locate2", "auth"),
+    ("POST", "/locate", "auth"),
+)
+
+
+def route_of(method, path):
+    """这条请求命中 ROUTES 里哪一条（返回 (前缀, 闸门) 或 (None, None)）。只做匹配，不分派。"""
+    best = (None, None)
+    for m, prefix, guard in ROUTES:
+        if m != method:
+            continue
+        if path == prefix or path.startswith(prefix):
+            if best[0] is None or len(prefix) > len(best[0]):
+                best = (prefix, guard)
+    return best
+
+
 class H(BaseHTTPRequestHandler):
     server_version = "SpineReflex"
     sys_version = ""
