@@ -2187,20 +2187,45 @@ def web_find(win, name, fuzzy=False, timeout_ms=800):
             "bind_ok": bind_ok, "alts_tried": tried, "url": d.get("url")}
 
 
-def _bind_ok(d, win, dpr, scale=None):
-    """CDP page 是否属于这个窗口：screenX/screenY（窗口左上角的 CSS 坐标）×比例 ≈ 窗口 rect 左上角。
+BIND_TOL_PX = 24.0     # 屏幕 px：Chromium 报的 screenX 是窗口「内容原点」，窗口 rect 含边框/阴影
+                       # （实测差 7px）；真属于另一个窗口时差的是整个窗宽，24 足够区分。
 
-    比例优先用视口实测的 scale（客户区反推时它未必等于 dpr）。"""
+
+def _bind_scale(dpr, scale=None):
+    """比例元组。优先用视口实测的 scale——客户区反推时它未必等于 dpr。"""
     sc = scale if scale else (dpr, dpr)
     try:
-        sx, sy = float(sc[0]), float(sc[1])
+        return float(sc[0]), float(sc[1])
     except Exception:
-        sx = sy = float(dpr or 1)
+        _v = float(dpr or 1)
+        return _v, _v
+
+
+def _bind_probe(d, win, dpr, scale=None):
+    """页面是否属于这个窗口 → (ok, diag)。窗口归属判据的唯一实现（债 locate-window-bind-dupe）。
+
+    CDP 的 screenX/screenY 是「这个 page 所在窗口」左上角的 CSS 坐标，乘比例必须等于窗口
+    rect 左上角。只按标题匹配时，同一个页面在两个窗口各开一份会匹配错，换算出来的坐标就整体
+    偏一个窗口的位移（点别处）。容差 BIND_TOL_PX 是**屏幕**像素——两边都先乘回屏幕坐标再比，
+    这样 150% 缩放下容差不会跟着放大（旧内联版按 CSS 像素比，等于容差乘了 scale）。
+    """
+    sx, sy = _bind_scale(dpr, scale)
+    diag = {"sx": d.get("sx"), "sy": d.get("sy"), "scale": [sx, sy], "tol": BIND_TOL_PX}
     try:
-        return (abs(float(d.get("sx", 0)) * sx - float(win["rect"][0])) <= 24
-                and abs(float(d.get("sy", 0)) * sy - float(win["rect"][1])) <= 24)
-    except Exception:
-        return False
+        dx = abs(float(d.get("sx", 0)) * sx - float(win["rect"][0]))
+        dy = abs(float(d.get("sy", 0)) * sy - float(win["rect"][1]))
+    except Exception as e:
+        diag["err"] = repr(e)
+        return False, diag
+    diag.update({"dx": round(dx, 1), "dy": round(dy, 1),
+                 "exp_x": round(float(win["rect"][0]) / sx, 1),
+                 "exp_y": round(float(win["rect"][1]) / sy, 1)})
+    return (dx <= BIND_TOL_PX and dy <= BIND_TOL_PX), diag
+
+
+def _bind_ok(d, win, dpr, scale=None):
+    """只要结论的老入口：_bind_probe 的 bool 面。"""
+    return _bind_probe(d, win, dpr, scale)[0]
 
 
 def _web_one_page(win, page, name, fuzzy, timeout_ms=800):
@@ -2474,17 +2499,14 @@ def _web_pick(win, name, nth, fuzzy=False, pick=None):
     # 乘比例必须等于窗口 rect 左上角。只按标题匹配时，同一个页面在两个窗口各开一份会匹配错，
     # 换算出来的坐标就整体偏一个窗口的位移（点别处）——所以这里再核一次，不符就判 miss。
     d = wf.get("data") or {}
-    try:
-        if d.get("sx") is not None and d.get("sy") is not None:
-            exp_x = float(win["rect"][0]) / float(_sc[0])
-            exp_y = float(win["rect"][1]) / float(_sc[1])
-            # 容差 24 CSS px：Chromium 报的 screenX 是窗口「内容原点」，窗口 rect 是含边框/阴影的外框，
-            # 实测差 7px（DSH/Electron 上就是这样）；真属于另一个窗口时差的是整个窗宽，24 足够区分。
-            if abs(float(d["sx"]) - exp_x) > 24 or abs(float(d["sy"]) - exp_y) > 24:
-                return None, {"why": "同标题 page 属于另一个窗口（screenX/screenY=%.0f/%.0f，期望 %.0f/%.0f），不点"
-                                      % (d["sx"], d["sy"], exp_x, exp_y), "wf": wf, "window_mismatch": True}
-    except Exception:
-        pass
+    if d.get("sx") is not None and d.get("sy") is not None:
+        _bok, _bdiag = _bind_probe(d, win, dpr, _sc)      # 与 _bind_ok 同一判据、同一容差
+        if not _bok:
+            return None, {"why": "同标题 page 属于另一个窗口（screenX/screenY=%r/%r，期望 %r/%r，"
+                                  "差 %r/%r px > 容差 %r），不点"
+                                  % (d.get("sx"), d.get("sy"), _bdiag.get("exp_x"), _bdiag.get("exp_y"),
+                                     _bdiag.get("dx"), _bdiag.get("dy"), BIND_TOL_PX),
+                          "wf": wf, "window_mismatch": True, "bind_diag": _bdiag}
     if not el.get("hit_check"):
         _ax = _web_ax_one(wf, name)          # DOM 自检被覆盖 → 可访问树兜底（2026-11-26）
         if _ax:
