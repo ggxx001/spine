@@ -437,7 +437,7 @@ STEP_SEGS = ("resolve", "gate", "foreground", "act", "observe", "cap",
              "hash", "effect", "text", "verify", "retry", "evidence", "persist", "other", "total")
 _STEP_JSONL = os.path.join(BASE, "运行", "时延", "steps.jsonl")
 _STEP_STATE = {"off": 0, "hists": {}, "lines": 0, "new": 0, "parse_err": 0,
-               "last_err": "", "err": "", "path": _STEP_JSONL}
+               "unknown": 0, "unknown_seen": {}, "last_err": "", "err": "", "path": _STEP_JSONL}
 _STEP_LOCK = threading.Lock()
 
 
@@ -499,14 +499,31 @@ def step_histograms():
                             st["last_err"] = "off=%d no-seg %s" % (st["off"], ln[:120])
                         continue
                     for k, v in seg.items():
-                        if k in st["hists"]:
-                            try:
-                                st["hists"][k].observe(float(v) / 1000.0)   # ms → s
-                            except Exception:
-                                pass
+                        # 2026-12-14（observability-metrics-endpoint-does-etl）：白名单外的段名原来
+                        # **静默丢弃**（既不进 other、也不报错），序列.py 新增一段就永远少一组读数。
+                        # 现在落 other 并单独计数，另存首例，供 step_segs_drift() 对账。
+                        dst = k if k in st["hists"] else "other"
+                        if dst != k:
+                            st["unknown"] += 1
+                            if len(st["unknown_seen"]) < 32:
+                                st["unknown_seen"][k] = st["unknown_seen"].get(k, 0) + 1
+                        try:
+                            st["hists"][dst].observe(float(v) / 1000.0)      # ms → s
+                        except Exception:
+                            pass
         except Exception as e:
             st["err"] = repr(e)[:200]
         return st["hists"]
+
+
+def step_segs_drift():
+    """白名单（STEP_SEGS）与 steps.jsonl 实测段名的差集：`{实测段名: 出现次数}`。
+
+    2026-12-14：加这个是为了让「序列.py 新增一段、指标这边不知道」不再是静默事件——
+    返回非空就说明 STEP_SEGS 该补一条（补之前那些读数都落在 other 里）。
+    """
+    with _STEP_LOCK:
+        return {k: v for k, v in _STEP_STATE["unknown_seen"].items() if k not in STEP_SEGS}
 
 
 def _step_lines(L):
@@ -535,6 +552,18 @@ def _step_lines(L):
              "按真实字节偏移增量读，文件被轮转/截断时归零重来）")
     L.append("# TYPE spine_steps_lines_total counter")
     L.append("spine_steps_lines_total %d" % int(_STEP_STATE.get("lines") or 0))
+
+    # 2026-12-14（observability-metrics-endpoint-does-etl）：白名单外的段名现在落 other 并在这里报数。
+    # >0 就说明 序列.py 那边多了段名、STEP_SEGS 该补一条（补之前那些秒数都并进 other 了）。
+    _unk = int(_STEP_STATE.get("unknown") or 0)
+    L.append("# HELP spine_steps_unknown_seg_total 段名不在 STEP_SEGS 白名单里的样本数"
+             "（已并入 other；>0 表示两边段名表该对账，见 指标.step_segs_drift()）")
+    L.append("# TYPE spine_steps_unknown_seg_total counter")
+    L.append("spine_steps_unknown_seg_total %d" % _unk)
+    if _unk:
+        _seen = sorted((_STEP_STATE.get("unknown_seen") or {}).items(), key=lambda kv: -kv[1])[:8]
+        L.append("# step_metrics_unknown_seg_first %s" %
+                 " ".join("%s=%d" % (k, v) for k, v in _seen).replace("\n", " ")[:200])
 
     if _STEP_STATE.get("err"):
         L.append("# step_metrics_error %s" % _STEP_STATE["err"])
