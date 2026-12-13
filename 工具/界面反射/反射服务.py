@@ -2276,6 +2276,10 @@ def _vision_job_worker(body):
 
 
 _VMS = {"at": 0.0, "j": None, "m": None}   # /metrics 视觉段的 1s 快照（避免每次请求都去问 worker）
+# 债 service-events-metrics-ttl-race（2026-12-14）：TTL 判定 + 三次赋值原来不持锁，
+# ThreadingHTTPServer 下并发 /metrics 会各自向 worker 发一次内层 HTTP 再互相覆写（惊群 + 结果撕裂）。
+# 现在刷新权单飞：抢到锁的才算 TTL、进锁后再查一次（别人可能刚刷完），其余线程最多等 2s 拿新值。
+_VMS_LOCK = threading.Lock()
 
 
 def _spine_metrics_state():
@@ -2288,23 +2292,27 @@ def _spine_metrics_state():
     _now = time.time()
     if (_now - _SPS.get("at", 0.0)) < 0.5 and _SPS.get("j") is not None:
         return _SPS["j"]
-    j = None
-    try:
-        with open(os.path.join(BASE, "运行", "守护", "pwsh通道.json"), "r", encoding="utf-8") as f:
-            j = json.load(f)
-    except Exception:
+    with _SPS_LOCK:                      # 债 service-events-metrics-ttl-race：刷新单飞 + 进锁双检
+        if (_now - _SPS.get("at", 0.0)) < 0.5 and _SPS.get("j") is not None:
+            return _SPS["j"]
         j = None
-    if not isinstance(j, dict):
-        j = {}
-    out = {"up": 1 if j.get("up") else 0, "restarts": int(j.get("restarts_total") or 0),
-           "pid": int(j.get("pid") or 0), "last_src": j.get("last_src") or j.get("why") or "",
-           "last_used": j.get("last_used") or j.get("at") or "", "src": "file"}
-    _SPS["j"] = out
-    _SPS["at"] = _now
-    return out
+        try:
+            with open(os.path.join(BASE, "运行", "守护", "pwsh通道.json"), "r", encoding="utf-8") as f:
+                j = json.load(f)
+        except Exception:
+            j = None
+        if not isinstance(j, dict):
+            j = {}
+        out = {"up": 1 if j.get("up") else 0, "restarts": int(j.get("restarts_total") or 0),
+               "pid": int(j.get("pid") or 0), "last_src": j.get("last_src") or j.get("why") or "",
+               "last_used": j.get("last_used") or j.get("at") or "", "src": "file"}
+        _SPS["j"] = out
+        _SPS["at"] = _now
+        return out
 
 
 _SPS = {}
+_SPS_LOCK = threading.Lock()
 
 
 def _vision_metrics_state():
@@ -2327,9 +2335,19 @@ def _vision_metrics_state():
     # 1s TTL：/metrics 会被压测（回归里 100 次 p95 <=30ms 门限），每次真去问 worker 会多一发 HTTP 往返。
     _now = time.time()
     if (_now - _VMS.get("at", 0.0)) >= 1.0:
-        _VMS["j"] = _vw_health(timeout=0.4)
-        _VMS["m"] = _vw_metrics_fields(timeout=0.6) if _VMS["j"] is not None else None
-        _VMS["at"] = _now
+        # 债 service-events-metrics-ttl-race：只让一个线程去问 worker（单飞），其余等它刷完再读。
+        # 等不到（有别的线程正在刷超过 2s）就先用旧值——旧值有 j 时最坏只差一个刷新周期，
+        # 没有 j 时也仍然按「没问到」报 0，不编造。
+        if _VMS_LOCK.acquire(timeout=2.0):
+            try:
+                if (time.time() - _VMS.get("at", 0.0)) >= 1.0:
+                    j_new = _vw_health(timeout=0.4)
+                    m_new = _vw_metrics_fields(timeout=0.6) if j_new is not None else None
+                    _VMS["j"] = j_new
+                    _VMS["m"] = m_new
+                    _VMS["at"] = time.time()
+            finally:
+                _VMS_LOCK.release()
     j = _VMS.get("j")
     m = _VMS.get("m") or {}
     _own, _ownwhy = _vw_owns_worker(j)
