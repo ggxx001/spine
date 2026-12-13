@@ -2684,6 +2684,7 @@ def run_task(task_id, steps, resume=False):
             ok, why = T.acquire_run_lock(task_id)
             if ok:
                 _state["lock"] = True
+                _state["lock_at"] = T.now()
                 _state["lock_wait_ms"] = (int(_state.get("lock_wait_ms") or 0)
                                           + int((time.time() - t0) * 1000))
                 return True
@@ -2692,13 +2693,17 @@ def run_task(task_id, steps, resume=False):
                 return False
             time.sleep(0.1)
 
-    def _unlock_step():
+    def _unlock_step(why=""):
+        """放写步锁。`why` 记在 `_state["lock_release_why"]`——锁谁放的、为什么放，
+        事后只看回执就能追（债 flow-run-lock-release-scattered，2026-12-14）。幂等。"""
         if _state.get("lock"):
             try:
                 T.release_run_lock()
             except Exception:
                 pass
             _state["lock"] = False
+            _state["lock_released_at"] = T.now()
+            _state["lock_release_why"] = why or "未说明"
 
     def _progress_row(status, cls, gate, norm, i, why, note=None, receipt=None, extra=None):
         """progress 行唯一构造器（债 flow-four-progress-row-builders，2026-12-14）。
@@ -3296,7 +3301,7 @@ def run_task(task_id, steps, resume=False):
                 T.set_step_status(task_id, i, "failed", cls or "unknown")
             except Exception as e:
                 log("步 %d 记 failed 状态失败（真源写盘失败，上抛）：%s" % (i, e))
-                _unlock_step()
+                # 放锁交给 _after_guarded 的 finally（债 flow-run-lock-release-scattered）
                 # 2026-12-13（E3 / review-batchE2 C1）：具名上抛，run_task 收口成终态 FAILED；
                 # from e 保留原始 traceback（stderr 里要能看到是哪次写盘失败）。
                 raise _TrueSourceWriteFault(
@@ -3317,8 +3322,20 @@ def run_task(task_id, steps, resume=False):
                 "receipt": rec, "run": run_id}, mark_done=ok)
         except Exception as e:
             log("进度落盘失败（步 %d）：%s" % (i, e))
-        _unlock_step()          # 2026-12-08：写步做完就放，别占着不干活
-        return good
+        return good             # 放锁交给 _after_guarded 的 finally（写步做完就放）
+
+    def _after_guarded(i, st, r, good):
+        """`_after` 的唯一释放点（债 flow-run-lock-release-scattered，2026-12-14）。
+
+        原来写步锁在 `_after` 里有两条释放路径（正常收尾、真源写失败上抛前各一次），
+        任何**非预期**异常（`_verify_expect` 崩、`append_progress` 之外的意外）都会漏放，
+        只能等进程退出时的 atexit 兜底。现在外层套一层 finally：正常、可预期上抛、
+        意外异常三种都从这一处放锁，锁归属静态可查（`_state["lock_release_why"]` 记原因）。
+        """
+        try:
+            return _after(i, st, r, good)
+        finally:
+            _unlock_step("after")
 
     def _close_true_source_fault(i, norm, exc):
         """真源写盘失败在 run_task 内收口：步 failed/running/pending（带 executed 证据）+ 任务 FAILED。
@@ -3380,7 +3397,8 @@ def run_task(task_id, steps, resume=False):
         _ex_txt = "已执行" if _ex is True else ("未执行" if _ex is False else "执行与否未知")
         why = ("真源写盘失败（%s: %s）：步 %d %s、状态写不进账"
                % (type(exc).__name__, exc, i, _ex_txt))[:200]
-        _unlock_step()          # 上抛路径不保证放过锁，这里补一次（_unlock_step 幂等）
+        _unlock_step("true_source_fault")   # _after_guarded 的 finally 已放过；这里是
+                                            # 其它上抛路径（步前收口）的兜底，幂等
         step_ok = task_ok = audit_ok = False
         if i > 0:
             for _try in range(3):
@@ -3464,7 +3482,7 @@ def run_task(task_id, steps, resume=False):
         _entry_fault.verb = (_cn or {}).get("verb") or ""
         return _close_true_source_fault(_ci, _cn, _entry_fault)
 
-    _hooks = {"before": _before, "after": _after,
+    _hooks = {"before": _before, "after": _after_guarded,
               # 2026-12-08（review-4 m3）：本步计时起点＝_before 放行时刻
               "t0": lambda _i: (_state.get("t0") or {}).get(_i)}
     try:
