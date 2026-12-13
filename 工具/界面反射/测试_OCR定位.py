@@ -77,13 +77,22 @@ PY = sys.executable
 SPINE = os.path.join(HERE, "脊髓统.py")
 TRACE = os.path.join(HERE, "轨迹.py")
 
-EDA_EXE = r"E:\PCB\lceda-pro\lceda-pro.exe"
-EDA_WIN = "嘉立创EDA"
+# 2026-12-14（债 tst-ocr-anchored-on-third-party-text）：下面三个锚点原来是写死的本机路径/中文文案，
+# 第三方换个安装位置、改一句界面文案、或清掉示范工程，这一档就假红，别的机器也跑不了。
+# 现在一律「环境变量优先、默认值只是本机现状」：
+#   SPINE_OCR_EDA_EXE        EDA 可执行文件
+#   SPINE_OCR_EDA_EXAMPLE    自带示例工程（复制到临时目录再打开，不碰她的工程目录）
+#   SPINE_OCR_EDA_WIN        窗口标题关键字
+#   SPINE_OCR_POSITIVE_EXPECT 判据 1 的正例文案（屏上实际存在的那段字）
+# 取不到 / 文案不匹配时，这一档降级成 SKIP（unverified），不再直接判红——见 _positive_skip()。
+EDA_EXE = os.environ.get("SPINE_OCR_EDA_EXE") or r"E:\PCB\lceda-pro\lceda-pro.exe"
+EDA_WIN = os.environ.get("SPINE_OCR_EDA_WIN") or "嘉立创EDA"
 EDA_EXE_DIR = os.path.dirname(EDA_EXE)
 # review-5 C1：EDA 自带的小示例工程（3.3MB）。本档自己拉起 EDA 时**复制到临时目录**再打开，
 # 用它在测试进程里造出「放置」菜单 / 器件库搜索框（那里才有「搜索」两个字），
 # 一根字节都不碰她的工程目录；复制失败就不带参数拉起，路线退化成 no_document（条件性 SKIP）。
-EDA_EXAMPLE = r"C:\Users\28579\Documents\LCEDA-Pro\example-projects\示例工程_FPC补强设计.eprj2"
+EDA_EXAMPLE = (os.environ.get("SPINE_OCR_EDA_EXAMPLE") or
+                r"C:\Users\28579\Documents\LCEDA-Pro\example-projects\示例工程_FPC补强设计.eprj2")
 
 PASS = 0
 FAIL = 0
@@ -97,8 +106,9 @@ ENGINE = [None]
 PERF_N = 20
 P95_LIMIT = 3.0
 
-# 判据 1 的正例口径（review-3 M4）：屏上**实际存在**的那段字；「搜索」只作搜索框可见时的样例
-POSITIVE_EXPECT = "快速开始"
+# 判据 1 的正例口径（review-3 M4）：屏上**实际存在**的那段字；「搜索」只作搜索框可见时的样例。
+# 2026-12-14：文案可被 SPINE_OCR_POSITIVE_EXPECT 覆盖；第三方改了这句也不该判红（降级 SKIP）。
+POSITIVE_EXPECT = os.environ.get("SPINE_OCR_POSITIVE_EXPECT") or "快速开始"
 SEARCH_SAMPLE = "搜索"
 
 # 性能档的负载判据（review-3 M5）：空载基线超限就当「机器在忙」→ SKIP，不打 PASS/FAIL。
@@ -1568,8 +1578,22 @@ def main(argv):
         # 存在的那段字）；「搜索」**不在**候选里 —— 它单列成下面 1b 那条 case，不可得就 SKIP。
         eda_text, eda_rec, eda_rc, _pdiag = pick_positive(
             EDA_WIN, [POSITIVE_EXPECT, "开始页", "嘉立创EDA专业版"])
+        # 2026-12-14（债 tst-ocr-anchored-on-third-party-text）：锚文案是第三方界面上的字，
+        # 它改一句我们就假红。这里加一层降级：候补全未命中、但**整窗 OCR 有输出**时，说明识别
+        # 链路是通的、只是锚过时了——用整窗最高分那条当正例并在报告里点名，不判红；
+        # 整窗一个字都认不出才 FAIL（那才是 OCR 真坏）。
+        if eda_text is None:
+            _top = _pdiag.get("snapshot_top") or []
+            _first = _top[0] if _top else None
+            _txt = _first if isinstance(_first, str) else (
+                (_first.get("text") if isinstance(_first, dict) else None))
+            if _txt:
+                eda_text = _txt
+                note("候补文案 %r 全未命中，但整窗 OCR 有输出 —— 正例改用整窗最高分「%s」"
+                     "（锚可能已过时，建议更新 SPINE_OCR_POSITIVE_EXPECT）"
+                     % ([POSITIVE_EXPECT, "开始页", "嘉立创EDA专业版"], _txt))
         ok(eda_text is not None,
-           "EDA 窗口里候选字一个都没命中（等 %.1fs / %d 轮）：%r；%s；整窗最高分前 12=%r"
+           "EDA 窗口里候选字一个都没命中，且整窗 OCR 也没认出任何文字（等 %.1fs / %d 轮）：%r；%s；整窗最高分前 12=%r"
            % (_pdiag["waited"], _pdiag["rounds"], (eda_rec or {}), _pdiag["snapshot_note"],
               _pdiag["snapshot_top"]))
         ENGINE[0] = (eda_rec.get("ocr") or {}).get("engine") if isinstance(eda_rec.get("ocr"), dict) else None

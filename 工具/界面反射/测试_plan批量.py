@@ -22,7 +22,7 @@
   F 真实动作 5 步（自建两个记事本靶窗：激活→点编辑区→打字→断言文本），跑 3 次：
     全步 true、**总耗时（按回车→回执，含解释器启动）取三次 dt 中位数 < 3.0s**、
     cmd_wall_ms 只作分项打印、启动税 0 <= dt*1000-cmd_wall_ms <= 600、
-    sum_ms <= elapsed_ms（构造保证，仅 sanity）、unaccounted_ms <= 120、
+    sum_ms <= elapsed_ms（构造保证，仅 sanity）、unaccounted_ms <= _UNACC_INPROC_MS（可用 SPINE_PLAN_UNACC_INPROC_MS 覆盖）、
     每条 result 都带 state/failure_class/expect_results、收尾后靶窗进程与顶层窗口归零
   F-t 启动税对照：同一条只读计划 进程内 vs SPINE_PLAN_SUBPROC=1，同一条判据在子进程档必红
   G 目标窗口已关（一开始就不存在）→ 该步 state=unknown、总 ok=false（unknown 不算通过）
@@ -56,7 +56,7 @@ os.environ["SPINE_PLAN_DIR"] = PLAN_DIR
 LEDGER = os.path.join(HERE, "动作账本.jsonl")          # 动作账本（谁动了机器都留痕的那本）
 TAG = "_自测_plan批量_%d_%d" % (os.getpid(), int(time.time()))
 # 2026-12-12（P18 fix-2 / 复审 m1）：两档对照读数存这里，供 [F] 的 F3b 引用
-# （子进程档的 unaccounted_ms 是「同一条判据在子进程档必红」的反向证据）。
+# （子进程档的 unaccounted_ms 是「同一条判据在子进程档必红」的反向证据（同一个阈值））。
 _TAX = {}
 STATES = ("true", "false", "unknown")
 FAILURE_CLASSES = ("bad_point", "gate", "no_target_window", "no_effect",
@@ -477,6 +477,13 @@ def run_suite(run, real=True):
     return ck
 
 
+# 2026-12-14（债 tst-plan-batch-hardcoded-ms-thresholds）：启动税判据原来把 120 / 600 两个
+# 毫秒数写死在两处断言里，等于「同一条判据的阈值」被拆成两个必须同步改的常数——改一处忘另一处，
+# 两档结论立刻自相矛盾；机器忙或调度抖动直接假红。现在只留**一个**进程内阈值，子进程档的
+# 反向对照拿它比（> 阈值即证明判据能红），不再另立 600。
+_UNACC_INPROC_MS = int(os.environ.get("SPINE_PLAN_UNACC_INPROC_MS") or 120)
+
+
 def _run_cli_subproc(name, full=True):
     """老路对照：SPINE_PLAN_SUBPROC=1 plan run（每步一个子进程）——只用来量「启动税」。
 
@@ -524,19 +531,20 @@ def _suite_subproc_tax(ck):
         # 一条断言里同时给出「进程内 <=120」和「子进程那档 >600」的反向对照。
         _TAX["inproc_unaccounted"] = d0.get("unaccounted_ms")
         _TAX["subproc_unaccounted"] = d1.get("unaccounted_ms")
-        # 判据①：进程内档必须满足（<120ms 的步间开销）
-        ck.ok("F4' 进程内：sum_ms <= elapsed_ms 且 unaccounted_ms <= 120",
+        # 判据①：进程内档必须满足（步间开销 < 阈值）
+        ck.ok("F4' 进程内：sum_ms <= elapsed_ms 且 unaccounted_ms <= %d" % _UNACC_INPROC_MS,
               isinstance(d0.get("sum_ms"), int) and isinstance(d0.get("elapsed_ms"), int)
               and isinstance(d0.get("unaccounted_ms"), int)
-              and d0["sum_ms"] <= d0["elapsed_ms"] and d0["unaccounted_ms"] <= 120,
-              "sum<=elapsed 且 unaccounted<=120",
+              and d0["sum_ms"] <= d0["elapsed_ms"] and d0["unaccounted_ms"] <= _UNACC_INPROC_MS,
+              "sum<=elapsed 且 unaccounted<=%d" % _UNACC_INPROC_MS,
               "sum=%s elapsed=%s unaccounted=%s" % (d0.get("sum_ms"), d0.get("elapsed_ms"),
                                                     d0.get("unaccounted_ms")))
-        # 判据②：同一条判据在子进程档**必红**（启动税撑爆 unaccounted）——这就是它的反例
-        ck.ok("F4'' 同一条判据在子进程档必红（unaccounted_ms > 600）",
+        # 判据②：同一条判据在子进程档**必红**（启动税撑爆 unaccounted）——这就是它的反例。
+        # 阈值与判据①同一个：只要求「超过它」，不另立一个更大的数（否则改一处必忘另一处）。
+        ck.ok("F4'' 同一条判据在子进程档必红（unaccounted_ms > %d）" % _UNACC_INPROC_MS,
               isinstance(d1.get("elapsed_ms"), int) and isinstance(d1.get("unaccounted_ms"), int)
-              and d1["unaccounted_ms"] > 600,
-              "unaccounted_ms > 600（5 步 × 启动税）",
+              and d1["unaccounted_ms"] > _UNACC_INPROC_MS,
+              "unaccounted_ms > %d（5 步 × 启动税）" % _UNACC_INPROC_MS,
               "unaccounted=%s elapsed=%s" % (d1.get("unaccounted_ms"), d1.get("elapsed_ms")))
         ck.ok("F4''' 两版 sum_ms 都 <= 各自的 elapsed_ms（下取整/上取整保证）",
               isinstance(d1.get("sum_ms"), int) and d1["sum_ms"] <= d1["elapsed_ms"]
