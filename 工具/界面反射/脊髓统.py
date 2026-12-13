@@ -2926,6 +2926,18 @@ class _argv_ctx:
         return False
 
 
+def _attach_owner_busy(d):
+    """--dry 时探到的归属冲突（`_DRY_OB`）有值就塞进回执的 `owner_busy`，返回同一个 dict。
+
+    2026-12-14（core-globals-cross-verb-state 第二层）：原来 5 处各写一遍
+    `if _DRY_OB: out["owner_busy"] = _DRY_OB`（act / click / 两步 / 一处分段回执），
+    少写一处就等于「排练时看不见锁」。读取点只此一个。
+    """
+    if _DRY_OB:
+        d["owner_busy"] = _DRY_OB
+    return d
+
+
 def _setg(name, val):
     """跨动词模块级状态的**唯一**写入口。名字必须已在 _XGLOBALS 登记，否则 raise。
 
@@ -4362,7 +4374,7 @@ def see():
         if has("--dry"):
             mark("点前校验", bool(box), dry=True)
             _tw = {"ok": bool(box), "dry": True, "box": box, "would_click": bool(box)}
-            if _DRY_OB: _tw["owner_busy"] = _DRY_OB
+            _attach_owner_busy(_tw)
             return 0, json.dumps(_tw, ensure_ascii=False)
         # 2026-11-20 敏化（这条才是真路径）：模板命中后、点击前，用该模板的历史成功率降权
         if box and tpl:
@@ -6810,8 +6822,7 @@ def _click_family(kind, points, make_receipt, motor, collect, *,
         _out["dry"] = True
         if dry_fields:
             _out.update(dry_fields(_res, _gs))
-        if _DRY_OB:
-            _out["owner_busy"] = _DRY_OB
+        _attach_owner_busy(_out)
         mark(dry_label, True, dry=True)
         return 0, _out
     _boxes = [_point_box(_x, _y) for _x, _y in _res]
@@ -12812,7 +12823,7 @@ def _main_impl():
             _hout = {"ok": True, "dry": True, "at": [_hx, _hy], "would_hover": True,
                      "window_title": (window_at(_hx, _hy)[2] or "")[:40],
                      "control_at": control_at(_hx, _hy)}
-            if _DRY_OB: _hout["owner_busy"] = _DRY_OB
+            _attach_owner_busy(_hout)
             return 0, json.dumps(_hout, ensure_ascii=False)
         rc5, b5 = run_motor("-Action", "hover", "-X", str(_hx), "-Y", str(_hy))
         d5 = _last_json(b5)
@@ -12889,8 +12900,7 @@ def _main_impl():
             for _k in ("popup_dismissed", "would_dismiss", "would_focus"):
                 if _gc.get(_k):
                     _d6[_k] = _gc[_k]
-            if _DRY_OB:
-                _d6["owner_busy"] = _DRY_OB
+            _attach_owner_busy(_d6)
             # 2026-11-27（lead）：把 guard 的耗时/来源透出来（改前改后能直接对照）
             for _k in ("control_from", "control_ms", "guard_ms"):
                 if _gc.get(_k) is not None:
@@ -13579,8 +13589,7 @@ def _main_impl():
                 _dt["would_focus_click"] = _focus_clicked
             if _would_focus_t:
                 _dt["would_focus"] = _would_focus_t
-            if _DRY_OB:
-                _dt["owner_busy"] = _DRY_OB
+            _attach_owner_busy(_dt)
             _dt = _stamp_handle(_dt)
             _dt = _验收关卡("type", _dt)   # 2026-12-05：dry 也留一条 check，回执不出现「没走过关卡」的空窗
             return 0, json.dumps(_dt, ensure_ascii=False)
