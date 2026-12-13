@@ -260,19 +260,80 @@ def _run_cli(name, full=True):
     return p.returncode, (p.stdout or "") + (p.stderr or ""), dt
 
 
+def _mod_globals(m):
+    """模块级可赋值全局的浅快照（跳过 __dunder__ 与函数/类/模块对象）。
+
+    抓的是「引用」：main() 里给全局重新赋值能被抓回，但改的是可变容器（dict/list）**内部**就抓不到。
+    变异档只在同一次运行里读几个计数器，够用；真要连容器内容一起复位，得给每个容器登记深拷，代价不值。
+    """
+    import types
+    out, keep = {}, set()
+    for k, v in list(vars(m).items()):
+        if k.startswith("__"):
+            keep.add(k)
+            continue
+        if isinstance(v, (types.FunctionType, type, types.ModuleType)):
+            keep.add(k)      # 函数/类/模块不参与复位，但也**不是**「新增」，不许删
+            continue
+        out[k] = v
+    return out, keep
+
+
+def _restore_globals(m, snap):
+    """把快照之后新增的全局删掉、被换掉引用的改回去。返回改动条数。
+
+    `snap` = `_mod_globals()` 的 (值快照, 跳过键集合)。跳过键（函数/类/模块/dunder）**不删**——
+    2026-12-14 首版忘了这一步，把 `main` 当「新增全局」删掉，变异档第二轮直接
+    `AttributeError: module '脊髓统_变异' has no attribute 'main'`。
+    """
+    vals, keep = snap if isinstance(snap, tuple) else (snap, set())
+    n = 0
+    for k in list(vars(m)):
+        if k.startswith("__") or k in keep or k in vals:
+            continue
+        try:
+            delattr(m, k)
+            n += 1
+        except Exception:
+            pass
+    for k, v in vals.items():
+        if getattr(m, k, _MISSING) is not v:
+            try:
+                setattr(m, k, v)
+                n += 1
+            except Exception:
+                pass
+    return n
+
+
+_MISSING = object()
+
+
 def _run_mutated():
-    """导入脊髓，把「一步的结论」强制成恒真——再跑同一套断言，测试必须变红。"""
+    """导入脊髓，把「一步的结论」强制成恒真——再跑同一套断言，测试必须变红。
+
+    **为什么必须在进程内跑**：变异要作用在「同一份实现」上——起子进程就没法把 mod 里的判据换成恒真，
+    那变异档就退化成「再跑一遍生产档」。代价是这个 716KB 模块的模块级副作用（建目录、读 token）
+    和 main() 对全局的赋值都落在本进程里，所以每次 run 都要**逐项复位**（cwd / argv / stdout / 模块全局）。
+
+    2026-12-14（债 core-mutation-inprocess-runs-prod-main）：原先 finally 只还原 argv 与 stdout，
+    cwd 与模块全局原样带进下一轮；且不判让位闸——她在动键鼠时变异档照样调 main()。现已补上。
+    """
     import importlib.util
     spec = importlib.util.spec_from_file_location("脊髓统_变异", SPINE)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     mod._plan_step_verdict = lambda st, data, rc: ("true", None, {})
+    base_snap = _mod_globals(mod)
 
     def run(name, full=True):
         argv = ["脊髓统.py", "plan", "run", "--name", name] + (["--full"] if full else [])
-        old_argv, old_out = sys.argv[:], sys.stdout
+        old_argv, old_out, old_cwd = sys.argv[:], sys.stdout, os.getcwd()
         buf = io.StringIO()
         t0 = time.perf_counter()
+        gate_rc, why = 闸门.check()
+        if gate_rc:
+            return 3, "[变异档让开] %s" % (why or "她正在用键鼠"), 0.0
         try:
             mod._T = None
             sys.argv = argv
@@ -281,6 +342,12 @@ def _run_mutated():
         finally:
             sys.stdout = old_out
             sys.argv = old_argv
+            try:
+                if os.getcwd() != old_cwd:
+                    os.chdir(old_cwd)
+            except Exception:
+                pass
+            _restore_globals(mod, base_snap)
         return rc, str(blob or "") + "\n" + buf.getvalue(), time.perf_counter() - t0
 
     return run
