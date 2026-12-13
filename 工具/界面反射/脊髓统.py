@@ -5079,7 +5079,12 @@ def guard_common(cx, cy, want_win, rel=False, allow_covering=False, verb="click"
     _fg_empty_ok = False   # 2026-11-29：前台为空、但落点命中目标 → 按「点得到」放行（不是真抢到前台）
     if want_win and not (verb == "drag" and phase == "end"):
         _fg0 = fg_title() or ""
-        if want_win.lower() not in _fg0.lower():
+        # 2026-12-13 fix-handle-gate：verb="type" 是**打字**——「不抢前台」只是不许置前，
+        # 不等于「她动键鼠时也可以往里灌字」。目标已经是前台时原来整段闸被跳过（那条路本来就
+        # 不置前），于是 she 正在这个窗口里敲字、type --handle 照样点一下再打，把她的草稿顶掉。
+        # 所以打字这一路无论前台是不是目标都要问闸；其它动词（click/dbl/drag/scroll/hover）
+        # 一字不动，语义保持「只有要抢前台才问」。阈值/覆盖/回执仍然全在下面这一段里。
+        if (want_win.lower() not in _fg0.lower()) or (verb == "type"):
             if _dry:
                 # 2026-11-23（t5 F7）：干跑不置前——dry 只回答「会怎么做」，不许抢她的前台。
                 would_focus = want_win
@@ -13275,38 +13280,27 @@ def _main_impl():
         # 当时真正有焦点的别人窗口（实测打进了 DSH 输入框）。与 key_cmd 同款前台守卫。
         _want_t = str(arg("--window", "") or "")
 
-        # 2026-12-11 fix-core-2（F1，critical）：--handle 路径的 --allow-now 以前是「闭眼跳过」——
-        # --allow-now + 任意非空 --reason 时整段让位闸 0 次调用，回执里也没有任何覆盖痕迹。
-        # 现在先真的问一次闸门（唯一来源 _yield_gate）：
-        #   · 闸门放行 → 正常走，不记覆盖（回执不出现 gate_override）；
-        #   · 闸门拒绝 + --allow-now + --reason → 继续，但把 {reason, idle_s, gate} 记进回执；
-        #   · 闸门拒绝、没给 --allow-now → 下面照旧拒绝，不静默越过。
-        # --allow-now 缺 --reason 仍是 rc=3 / guard_step="allow_now_no_reason"（与旧行为一致）。
-        _gate_pre_t = None
-        _gate_ovr_t = None
-        if has("--allow-now") and globals().get("_HANDLE") and not has("--dry"):
-            _ovr_t = _allow_now_reason()
-            if not _ovr_t:
-                return 3, json.dumps({"ok": False, "state": "refused", "need_user": True,
-                                      "step": "gate", "gate_target": "yield", "guard_step": "allow_now_no_reason",
-                                      "idle": _idle_sec(),
-                                      "why": "--allow-now 必须配 --reason（她在动键鼠时强行放行要留痕，不许静默）"},
-                                     ensure_ascii=False)
-            _gok_p, _gwhy_p = _yield_gate()
-            if not _gok_p:
-                _gate_ovr_t = _set_gate_override(_ovr_t, _gwhy_p)
-                _log_gate_line("GATE-OVERRIDE allow-now idle=%s reason=%s（type --handle：闸门已问并拒绝：%s；覆盖写在回执 gate_override）"
-                               % (_gate_idle_sec(_gwhy_p), _ovr_t[:200], str(_gwhy_p or "")[:120]))
-            # 把这次「已问过」的结果交给 focus_window / guard_common 复用：同一条命令只问一次闸。
-            _gate_pre_t = (True, _gwhy_p)
-
+        # 2026-12-13 fix-handle-gate：--handle 路径不再自建闸。改前这一段自己读句柄、自己算阈值
+        # （写死 4.0，与 闸门.MIN_USER_IDLE 形成第二个来源）、自己把 --allow-now 写进 _GATE_OVERRIDE、
+        # 再自己调一次 _yield_gate 并把回执字段起名 guard_step="yield"——与 guard_common 的重叠部分
+        # 一漂开就是闸门漏洞（阈值两套、覆盖优先级两套、回执字段两套）。现在只有一个入口 guard_common：
+        #   · 阈值：它内部取 闸门.MIN_USER_IDLE，本段不出现第二个数；
+        #   · --allow-now：它内部校验 --reason → 问闸 → _set_gate_override（_receipt_wrap 落 gate_override）；
+        #   · 回执：拒绝时原样透出它的 dict，不改 guard_step 名（同一件事它叫 idle_ge_4s）。
+        # 句柄带来的坐标/hwnd 到这里已经是解析好的输入，直接当参数传；want_win 用句柄带的那扇窗口。
+        # 「先点一下输入框」不是闸的一部分，是放行之后的一步（stage 名 聚焦点击，回执 focus_clicked）。
+        _focus_clicked = None
+        _hrec_t = globals().get("_HANDLE")
+        _handle_on_t = bool(_hrec_t) and (not has("--dry"))
         _would_focus_t = None
-        if _want_t:
+        if _want_t and not _handle_on_t:
+            # 只有「没有句柄」时才在这里置前：有句柄＝置前/让位/提权全交给 guard_common 一次做完
+            # （否则同一条命令会问两次闸）。
             if not fg_is_target(_want_t):
                 if has("--dry"):
                     _would_focus_t = _want_t
                 else:
-                    focus_window(_want_t, gate=_gate_pre_t)
+                    focus_window(_want_t)
                     time.sleep(0.2)
             if (not has("--dry")) and not fg_is_target(_want_t):
                 return 1, json.dumps({"ok": False, "reason": "foreground_not_target", "chars": 0,
@@ -13314,43 +13308,28 @@ def _main_impl():
                                       "why": "前台不是目标窗口，拒绝打字（字会打进别人窗口）",
                                       "hint": "先 spine focus --window，或核对窗口标题"}, ensure_ascii=False)
         # 2026-11-27（keeper）：句柄带 center 时先点一下聚焦——把焦点落到句柄记的那个控件上，
-        # 这样 type 的字会进对输入框，而不是打到「前台窗口当前焦点」。让位闸跟 click 同款。
-        _focus_clicked = None
-        _hrec_t = globals().get("_HANDLE")
-        if _hrec_t and not has("--dry"):
+        # 这样 type 的字会进对输入框，而不是打到「前台窗口当前焦点」。
+        # 2026-12-13 fix-handle-gate：这段改前自己维护了半套闸（阈值写死 4.0、自己读环境变量、
+        # 自己写覆盖全局、再把回执字段起名 guard_step="yield"），与 guard_common 是同一件事的第二份实现。
+        # 现在这里**没有闸**了：只调一次 guard_common（置前/让位/覆盖/坐标换算/弹窗/落点/控件类型/
+        # 桌面别名/提权闸全部在里面），拒绝就原样吐它的回执。点一下聚焦只是它放行之后的一步。
+        if _handle_on_t:
             _hc_t = _hrec_t.get("center") or []
             if len(_hc_t) >= 2:
-                # 2026-12-11 fix-core-1（B1）：以前这一段自己维护了半套让位闸——自己把阈值写成 4 秒、
-                # 自己读空闲阈值环境变量、自己把 --allow-now 落进覆盖全局、再单独调一次提权闸，
-                # 和 guard_common 是同一件事的第二份实现（阈值/文案/回执字段各一套，
-                # 漂起来就是「服务层放行、CLI 拒绝」）。现在只走一个入口，与服务层 click 同一条路：
-                #   ① _yield_gate()：让位闸的唯一来源（闸门.check：她停手满 4 秒），本段不再重算阈值；
-                #   ② guard_common()：置前/坐标换算/弹窗覆盖/落点归属/控件类型/桌面别名/提权闸/_ctx。
-                # --allow-now 由上面那段（type --handle 的预问）统一消费：它读 argv、校验 --reason、
-                # 真的问一次闸门，覆盖经 _set_gate_override 落到回执 gate_override。guard_common 拿到的是
-                # 已经问过的那份结论（gate=_gate_pre_t），不再自己问第二次。
-                # 2026-12-11 fix-core-2（F1/F2）：--allow-now 的闸门询问在上面（_gate_pre_t 就是那次结果：
-                # 闸门放行=原样；闸门拒绝+--reason=覆盖放行；闸门拒绝且没有覆盖=这里原样拒绝）。
-                # 不再有「问都不问就跳过」的分支；回执里也不再说「由谁记账」——覆盖只由字段承载。
-                if _gate_pre_t is not None:
-                    _gok_t, _gwhy_t = _gate_pre_t
-                else:
-                    _gok_t, _gwhy_t = _yield_gate()
-                if not _gok_t:
-                    mark("让位闸", False, why=str(_gwhy_t or "")[:120])
-                    return 3, json.dumps({"ok": False, "state": "refused", "need_user": True,
-                                          "step": "gate", "gate_target": "yield", "guard_step": "yield",
-                                          "verb": "type", "chars": 0, "text": _txt,
-                                          "why": str(_gwhy_t or "让位闸不放行")}, ensure_ascii=False)
-                _rc_g_t, _gc_t = guard_common(int(_hc_t[0]), int(_hc_t[1]), _want_t or None,
-                                              allow_covering=has("--allow-covering"), verb="click",
-                                              gate=_gate_pre_t)
+                _hwin_t = (str(_hrec_t.get("win") or "").replace("(printwindow)", "").strip()
+                           or _want_t or None)
+                _rc_g_t, _gc_t = guard_common(int(_hc_t[0]), int(_hc_t[1]), _hwin_t,
+                                              allow_covering=has("--allow-covering"), verb="type")
                 if _rc_g_t:
                     mark("点击", False, why=str(_gc_t.get("why") or _gc_t.get("reason") or "")[:120])
-                    return _rc_g_t, json.dumps(dict(_gc_t, verb="type", step="gate", state="refused",
-                                                    chars=0, text=_txt), ensure_ascii=False)
+                    return _rc_g_t, json.dumps(dict(_gc_t, verb="type", chars=0, text=_txt),
+                                               ensure_ascii=False)
                 _fx_g = int(_gc_t.get("cx", _hc_t[0]))
                 _fy_g = int(_gc_t.get("cy", _hc_t[1]))
+                # 闸之后的一步（不是闸）：把焦点落到句柄记的那个控件上，再打正文。
+                mark("聚焦点击", True, at=[_fx_g, _fy_g],
+                     hwnd=_gc_t.get("window_hwnd") or int(_hrec_t.get("hwnd") or 0),
+                     why="guard_common 放行后的显式一步：聚焦句柄记的控件（回执 focus_clicked）")
                 run_motor("-Action", "click", "-X", str(_fx_g), "-Y", str(_fy_g))
 
                 time.sleep(0.2)
