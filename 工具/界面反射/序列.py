@@ -2241,6 +2241,9 @@ def run(steps):
 
     执行仍在 _run_once（原样，不重写动作原语）；这里只决定「要不要从失败步再跑一次」。
     28.42：命令行带 --fast 且这条链编译过、窗口没变，就先走重放。
+
+    **与任务模式不同**：这条路会**自动重试**、可回溯一次只读步；`run_task()` 失败即交人、
+    不重试。两套为什么不能简单统一、要统一先决定什么，见 交接\脊髓-恢复两套驱动.md。
     """
     if "--fast" in sys.argv and _编译 is not None:
         fast = _fast_run(steps)
@@ -2543,6 +2546,11 @@ def run_task(task_id, steps, resume=False):
     步前：task.json 该步标 running（被杀＝这里留 running，progress 仍每步恰好一行）；
     步后：落一行 progress，并按步里声明的 expect 做外部读数复核（不成立 → failed/assertion_failed）。
     返回 (results, failed)：failed>0＝停在该绝对步号；0＝全部完成（或本来就没有待跑步）。
+
+    **与无任务模式不同**：这条路**不自动重试**，失败即停 + 交人（`_paused_row`/`stopped`），
+    停机靠 `_watch` 看门线程（kill/墙钟/父任务）。两套对照表见 交接\脊髓-恢复两套驱动.md；
+    任务模式的 `Tracker` 只记数（`tr_count=True`）供日志读，**不**调 `should_give_up()`
+    （它有副作用，会置 `gave_up` 被回执读进去）。
     """
     import 任务 as T
     _CUR_TASK["id"] = task_id
