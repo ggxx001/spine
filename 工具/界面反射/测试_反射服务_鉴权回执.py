@@ -23,7 +23,13 @@
   A4 /panel 不发活 token：无凭证 401 且响应体里没有 token；带对 token（Bearer 或 ?token=）
      才给页面，且页面里确实有 token（证明面板没被弄坏）。
   A5 auto 模式不是拿凭据的许可证：spine-auth.txt 写成 auto 后模式当场生效（/authcheck 放行），
-     但无凭证的 /panel 仍然 401、回执里仍然没有 token；写回 on 立刻恢复 401。
+     但这次放行必须在运维面看得见——/healthz 报 auth=auto 且 auth_escape=true（escape ≡
+     off/auto，指挥者裁定 C1）；无凭证的 /panel 仍然 401、回执里仍然没有 token；写回 on 立刻
+     恢复 401。
+  A6 来源与留痕只锁不变量（review-2 m2）：(模式, 来源, 逃生) 随配置来源变——无配置 → on/default/
+     false、文件写 auto → auto/file/true、SPINE_AUTH=on → on/env/false；运行中切 auto/on 各在
+     stdout 留一行 AUTH-ESCAPE mode=auto source=file / AUTH-ENFORCE mode=on source=file；启动横幅
+     有同时含 auth= 与 source= 的一行。只判字段名与值域，不钉整行措辞，不钉行号。
 """
 import importlib.util
 import inspect
@@ -131,6 +137,28 @@ def secretish_keys(obj, prefix=""):
         for i, v in enumerate(obj):
             out.extend(secretish_keys(v, "%s[%d]" % (prefix, i)))
     return out
+
+
+def read_log_lines(path):
+    """读服务 stdout 文件（子进程 log() 每行 flush，所以运行中也能读到）。"""
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            return f.read().splitlines()
+    except Exception:
+        return []
+
+
+def wait_log_line(path, pred, since=0, timeout=10.0):
+    """等到第 since 行之后出现一行满足 pred 的输出。返回 (行或 None, 当前总行数)。"""
+    t0 = time.time()
+    lines = []
+    while time.time() - t0 < timeout:
+        lines = read_log_lines(path)
+        for ln in lines[since:]:
+            if pred(ln):
+                return ln, len(lines)
+        time.sleep(0.2)
+    return None, len(lines)
 
 
 def load_svc(spine_dir, modname="refl_svc_authreceipt"):
@@ -394,6 +422,15 @@ def t_a5_auto_not_a_licence(port, tmpdir):
     ok("A5 auto 当场生效：无凭证 POST /authcheck → 200", st == 200, st)
     ok("A5 auto 下 /authcheck 报 auth=auto", '"auth": "auto"' in txt, txt[:160])
     ok("A5 auto 下回执仍不含 token", FIXED_TOKEN not in txt and not TOKEN_RE.search(txt), txt[:120])
+    # 2026-12-13（review-1 C1）：auto 也是「没在拦」，必须带逃生标记——放行可以，但看不见不行。
+    st, txt = http(port, "/healthz")
+    try:
+        hz = json.loads(txt)
+    except Exception:
+        hz = {}
+    ok("A5 auto 下 /healthz 报 auth=auto 且 auth_escape=true（点名后必须带 ESCAPE 标记）",
+       hz.get("auth") == "auto" and hz.get("auth_escape") is True,
+       (st, hz.get("auth"), hz.get("auth_escape")))
     st, txt = http(port, "/panel")
     ok("A5 auto 下无凭证 /panel 仍然 401（模式降级不发凭据）", st == 401, st)
     ok("A5 auto 下 401 体里没有 token", FIXED_TOKEN not in txt, txt[:120])
@@ -405,6 +442,73 @@ def t_a5_auto_not_a_licence(port, tmpdir):
     ok("A5 写回 on 后无凭证 POST /authcheck 恢复 401", st == 401, st)
     st, txt = http(port, "/authcheck", method="POST", body={}, token=FIXED_TOKEN)
     ok("A5 带对 token 的 /authcheck 仍 200（鉴权没把正常路拦死）", st == 200, st)
+
+
+# ---------------------------------------------------------------- A6 来源/留痕不变量
+def t_a6_auth_source(tmpdir):
+    """m2-1：(模式, 来源, 逃生) 必须随「值从哪来」而变——三档各判一次，不判实现。
+
+    每个档位单独 import 一份服务模块（SPINE_DIR 各指一个临时目录），这样读到的是这一档
+    当下的配置，不靠清缓存、不靠 sleep 撞 2 秒窗口。
+    """
+    d0 = os.path.join(tmpdir, "spine-src-default")
+    os.makedirs(d0, exist_ok=True)                      # 目录里没有 spine-auth.txt
+    m0 = load_svc(d0, "refl_svc_src_default")
+    got = m0._auth_state()
+    ok("A6 无 env 无文件 → (on, default, False)", tuple(got) == ("on", "default", False), got)
+
+    d1 = os.path.join(tmpdir, "spine-src-file")
+    os.makedirs(d1, exist_ok=True)
+    with open(os.path.join(d1, "spine-auth.txt"), "w", encoding="utf-8") as f:
+        f.write("auto\n")
+    m1 = load_svc(d1, "refl_svc_src_file")
+    got = m1._auth_state()
+    ok("A6 文件写 auto → (auto, file, True)", tuple(got) == ("auto", "file", True), got)
+
+    # env 压过文件：同一目录里文件仍是 auto，此时 SPINE_AUTH=on 必须改口且来源记 env。
+    # load_svc 自己会清 SPINE_AUTH，所以环境变量在 load 之后设。
+    m2 = load_svc(d1, "refl_svc_src_env")
+    os.environ["SPINE_AUTH"] = "on"
+    try:
+        got = m2._auth_state()
+    finally:
+        os.environ.pop("SPINE_AUTH", None)
+    ok("A6 SPINE_AUTH=on（文件仍是 auto）→ (on, env, False)",
+       tuple(got) == ("on", "env", False), got)
+
+
+def t_a6_auth_trace(tmpdir):
+    """m2-2/m2-3：启动横幅与运行中切换必须留痕——只判字段名与值域，不钉整行措辞。"""
+    logpath = os.path.join(tmpdir, "svc-stdout.txt")
+    p = os.path.join(tmpdir, "spine-auth.txt")
+
+    # 启动横幅：存在一行同时含 auth= 与 source=，且两个值落在值域内
+    banner = None
+    for ln in read_log_lines(logpath):
+        if "auth=" in ln and "source=" in ln:
+            banner = ln
+            break
+    mo = re.search(r"auth=([a-z]+)(?:\s+ESCAPE)?\s+source=([a-z]+)", banner or "")
+    ok("A6 启动横幅有 auth=<on|off|auto> + source=<env|file|default>",
+       bool(mo) and mo.group(1) in ("on", "off", "auto")
+       and mo.group(2) in ("env", "file", "default"), banner)
+
+    # 从此刻的行数起算，避免把 A5 已经打过的那两行当成这一轮的证据
+    since = len(read_log_lines(logpath))
+
+    with open(p, "w", encoding="utf-8") as f:
+        f.write("auto\n")
+    ln, since = wait_log_line(logpath, lambda s: "AUTH-ESCAPE mode=auto source=file" in s,
+                              since=since)
+    ok("A6 运行中切 auto → 留一行 AUTH-ESCAPE mode=auto source=file",
+       ln is not None, ln or "10s 内没等到（_auth_watch 停了？）")
+
+    with open(p, "w", encoding="utf-8") as f:
+        f.write("on\n")
+    ln, since = wait_log_line(logpath, lambda s: "AUTH-ENFORCE mode=on source=file" in s,
+                              since=since)
+    ok("A6 运行中切回 on → 留一行 AUTH-ENFORCE mode=on source=file",
+       ln is not None, ln or "10s 内没等到（_auth_watch 停了？）")
 
 
 # ---------------------------------------------------------------- main
@@ -425,6 +529,7 @@ def main():
         os.makedirs(os.path.join(tmpdir, "spine-notouch"), exist_ok=True)
         t_a1_default_on(m, os.path.join(tmpdir, "spine-notouch"))
         t_a2_yield_gate(m)
+        t_a6_auth_source(tmpdir)
 
         # ---- 真起服务
         port = free_port()
@@ -438,6 +543,7 @@ def main():
         t_a3_no_secret_unauth(port)
         t_a4_panel(port)
         t_a5_auto_not_a_licence(port, tmpdir)
+        t_a6_auth_trace(tmpdir)
         # 先关再汇总：关不干净本身也是断言（她 17:56 因残留/乱跳的框发过火）
         stop_service(proc, port)
         proc = None

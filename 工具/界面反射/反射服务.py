@@ -9,7 +9,8 @@
 #      全局单调 epoch：每个改状态的活干完 +1，GET /epoch 可读；手眼.py 点击前后对比 epoch，变了就判「环境已变」
 #   ② STOP 前置检查：/input /run 在入队时和真正 spawn 前各查一次 STOP，命中直接返回 {"stopped": true}，不动鼠标
 #   ③ 启动生成随机 token → SPINE_DIR/spine-token.txt；/input 和 /run 在 SPINE_AUTH=on 时强制
-#      Authorization: Bearer <token>（默认 auto：生成+上报但先不拦，等插件改了、DSH 重启过一次再切 on）
+#      Authorization: Bearer <token>（默认 on，配置缺失也拦；auto 只能被显式点名——SPINE_AUTH=auto
+#      或 spine-auth.txt 写 auto——点名后视为未拦截并打 ESCAPE 标记；代码里没有「读不到配置就 auto」这条路）
 #      兼容旧 服务token.txt（X-Spine-Token 头也认）；SPINE_AUTH=off 可整体关掉校验（逃生开关）
 #      所有响应带 X-Spine-Version / X-Spine-Epoch / X-Spine-Pid 头
 # 2026-12-12（P0 service-auth-default-weakened-in-tree / service-unauth-response-leaks-secret）：
@@ -166,15 +167,15 @@ TOKEN_FILE = os.path.join(SPINE_DIR, "spine-token.txt")
 TOKEN_META = os.path.join(SPINE_DIR, "spine-token.json")
 LEGACY_TOKEN_FILE = os.path.join(HERE, "服务token.txt")
 # AUTH_MODE：on（默认）/ auto / off
-#   auto —— token 照样生成、/health 照样带版本头，但**不拦**请求。理由：DSH 插件 dsh-spine-console 的
-#           Host 代理只转发 content-type，不带 Authorization；本轮不改插件、不重启 DSH 的话，
-#           一上来就 on 会让 reflex_status/reflex_run 直接 401。
-#           → 插件 index.js 的 call() 已在 2026-11-24 改成带 Bearer（由 lead 手工补，engineer 那版没落盘）；
-#             DSH 重启加载新插件后，把 spine-auth.txt 写成 on（或设 SPINE_AUTH=on）才真正强制校验。
-#           ⇒ 2026-12-12 起 auto 只作显式降级用（spine-auth.txt 写 auto）：默认值是 on，
-#             文件缺失也按 on 走 —— 「没配置」不该等于「不校验」。
+#   默认 on，配置缺失也拦：代码里没有「读不到配置就 auto」这条路（文件空 / 读不到都回落 on）。
 #   on  —— 强制 Authorization: Bearer <token>（token 在 SPINE_DIR/spine-token.txt），不通过 401
-#   off —— 谁都不拦（逃生开关，调试用）
+#   auto —— token 照样生成、版本头照带，但**不拦**请求。auto 只能被**显式点名**：
+#           SPINE_AUTH=auto，或 spine-auth.txt 写 auto。点名后视为未拦截，横幅 / `/healthz` /
+#           `/version` 一律打 ESCAPE 标记（escape ≡ 模式 ∈ {off,auto}）——「现在没拦」必须看得见。
+#           历史：DSH 插件 dsh-spine-console 的 Host 代理早期只转发 content-type、不带 Authorization，
+#           一上来就 on 会让 reflex_status/reflex_run 直接 401；插件 index.js 的 call() 2026-11-24
+#           起已带 Bearer。
+#   off  —— 谁都不拦（逃生开关，调试用），同样打 ESCAPE 标记
 # 取值顺序：环境变量 SPINE_AUTH > SPINE_DIR/spine-auth.txt > on。
 # 为什么多一个文件：反射服务-重启.ps1 用 WMI Win32_Process.Create 起进程，不继承调用方环境变量，
 # 所以「改脚本里的 $env:」不会生效；落文件才可靠（看门.ps1 / 她手动重启 / 自愈都能读到）。
@@ -190,6 +191,49 @@ def _auth_setting():
 
 
 _AUTH_CACHE = {"t": 0.0, "v": "on", "p": ""}
+
+
+def _auth_read():
+    """一次读齐 (模式, 来源)：env → SPINE_DIR/spine-auth.txt → on / default。
+
+    为什么要合成一次读（review-1 m1）：原来 `auth` 走 auth_mode() 的 2 秒缓存、`auth_source`
+    每次都另开一次文件，同一份 /healthz 回执里两个字段可能一真一旧（`auth=auto source=file` 与
+    `auth=on source=file` 并存），而且每请求一次 open()。这里模式与来源出自同一次 open，值照旧
+    写回 `_AUTH_CACHE`（`auth_mode()` 的结构钉钉住、body 不动，它命中缓存读到的就是这份值），
+    来源记在 `_auth_read._t/_auth_read._src` 上——与缓存同一批写入，时间戳对不上就重读 2 字节，
+    不让两个字段互相打架。
+    """
+    env = (os.environ.get("SPINE_AUTH") or "").strip().lower()
+    if env:
+        return env, "env"
+    p = os.path.join(SPINE_DIR, "spine-auth.txt")
+    now = time.time()
+    if (now - _AUTH_CACHE["t"] < 2.0 and _AUTH_CACHE["p"] == p
+            and getattr(_auth_read, "_t", 0.0) == _AUTH_CACHE["t"]):
+        return _AUTH_CACHE["v"], _auth_read._src
+    raw, src = "", "default"
+    try:
+        with open(p, "r", encoding="utf-8") as f:
+            raw = f.read().strip().lower()
+        if raw:
+            src = "file"
+    except Exception:
+        raw, src = "", "default"
+    v = raw or "on"                 # 文件空 / 读不到 → on（配置缺失也拦）
+    _AUTH_CACHE.update({"t": now, "v": v, "p": p})
+    _auth_read._t, _auth_read._src = now, src
+    return v, src
+
+
+def _auth_state():
+    """(模式, 来源, 是否逃生) 三元组：/healthz、/version、启动横幅同一口径。
+
+    escape ≡ 模式 ∈ {off, auto}（2026-12-13 指挥者裁定 C1）：这两个值**都不拦**请求，所以都必须
+    打 ESCAPE 标记。`auto` 只能被显式点名（SPINE_AUTH=auto 或 spine-auth.txt 写 auto），点名后
+    就不在拦截——运维面必须看得出「现在没拦、是因为点名了 auto」。
+    """
+    m, src = _auth_read()
+    return m, src, (m in ("off", "auto"))
 
 
 def auth_mode():
@@ -2540,7 +2584,10 @@ def _proc_rss_mb():
 
 
 def _healthz_snap():
-    """GET /healthz 的全部取数：只碰 TASKS 与 _Q 的两个计数，无文件 IO、无子进程（<5ms）。
+    """GET /healthz 的全部取数：只碰 TASKS 与 _Q 的两个计数，无子进程（<5ms）。
+    唯一的一处读文件是 auth_state → _auth_read() 的 2 秒缓存（切 on/auto/off 不用重启），
+    命中缓存时不开文件；首次/过期那一次读的是 2 字节的 spine-auth.txt。
+    模式与来源出自同一次读（review-1 m1），所以 auth=… 与 auth_source=… 不会一真一旧。
 
     `sense` 块（2026-12-08 review-2 m2）由 感官.healthz_block() 给：只读标量、非阻塞取锁
     （锁被采样/压实占着时回上一份 + `stale:true`），所以这条口径不含它也不会被它拖慢。
@@ -2590,7 +2637,15 @@ def _healthz_snap():
     # 2026-12-12 fix-batch3b S2：rss 取不到时 rss_mb 仍是 null（不折成 0），另给 rss_ok=0——
     #   看门/告警看 rss_ok 就知道「这一格是没采到」而不是「进程内存真的很小」。
     _rss_mb = _proc_rss_mb()
+    # 2026-12-13（节点 f0bda03d）：鉴权状态要在免 token 的探针上直接读得到——
+    #   auth=模式、auth_source=env|file|default（default＝没有配置、按 on 兜底）、
+    #   auth_escape=true 表示这次**没在拦**：auth ∈ {off, auto}（指挥者裁定 C1：auto 也是放行态，
+    #   只能被显式点名，点名后同样打 ESCAPE）。三者出自 _auth_read() 的同一次读，不会互相打架；
+    #   代价只有 2 秒缓存读（不是每次请求都开文件），毫秒级口径不变。
+    _am, _asrc, _aesc = _auth_state()
     return {"ok": True, "pid": os.getpid(), "version": VERSION,
+            "auth": _am, "auth_source": _asrc, "auth_escape": _aesc,
+            "auth_banner": ("auth=%s%s" % (_am, " ESCAPE" if _aesc else "")),
             "uptime_s": round(now - T_START, 3),
             "queue": active + extra, "active": active,
             "oldest_task_age_s": (None if oldest is None else round(now - oldest, 3)),
@@ -2628,6 +2683,9 @@ def _version_snap():
     else:
         mods = {"ok": False, "error": "模块指纹 导入失败：" + (_MODFP_ERR or "?"),
                 "count": 0, "match": 0, "mismatch": 0, "items": []}
+    # 2026-12-13（节点 f0bda03d）：/version 与 /healthz 报同一组鉴权字段（含来源）。
+    _am, _asrc, _aesc = _auth_state()
+    _ver_auth = {"mode": _am, "source": _asrc, "escape": _aesc}
     return {
         "ok": True,
         "api_version": "spine-version/1",
@@ -2636,7 +2694,8 @@ def _version_snap():
         "version_file": _ver_probe(),
         "started_at": STARTED_ISO, "uptime_s": up,
         "draining": bool(DRAINING),
-        "auth": AUTH_MODE,
+        "auth": _ver_auth["mode"], "auth_source": _ver_auth["source"],
+        "auth_escape": _ver_auth["escape"],
         # M3：三处都只给相对路径/目录名（免 token 接口不交绝对路径）
         "spine_dir": _pub_path(SPINE_DIR),
         "source_root": (os.path.basename(_MODFP.ROOT) if _MODFP is not None else ""),
@@ -4992,25 +5051,46 @@ def main(argv=None):
     except Exception as e:
         log("SIGBREAK 钩子装不上（不影响启动）：%r" % (e,))
 
-    log("反射服务启动 :%d version=%s epoch=%d auth=%s spine_dir=%s token=%s metrics=%s"
-        % (PORT, VERSION, EPOCH["n"], AUTH_MODE, SPINE_DIR, TOKEN_FILE,
+    # 2026-12-13（节点 f0bda03d）：横幅要能回答「这次到底拦不拦、这个值谁给的」。
+    # auth=off 是逃生开关，生效时必须是一眼能看见的两个词（auth=off ESCAPE），不是夹在别的字段里。
+    _bm, _bsrc, _besc = _auth_state()
+    log("反射服务启动 :%d version=%s epoch=%d auth=%s%s source=%s spine_dir=%s token=%s metrics=%s"
+        % (PORT, VERSION, EPOCH["n"], _bm, " ESCAPE" if _besc else "", _bsrc,
+           SPINE_DIR, TOKEN_FILE,
            "on" if _METRICS is not None else ("off:" + _METRICS_ERR)))
-    # 2026-12-11（act-2 F5，只加可见性、不改默认值）：没有 spine-auth.txt 时 auth_mode() 是 auto，
-    # 也就是 POST 实际全放行。默认值改成 on 可能直接打断她正在用的面板/插件，所以这里只显式喊一声：
-    # 一行进日志，一行进 运行\spine-warn.jsonl（pythonw 拉起时 stdout 没人看）。
-    if AUTH_MODE == "auto":
-        log("warn: auth auto —— 未找到 %s，POST 不校验 token（全放行）。默认值是否改 on 待她拍板"
-            % os.path.join(SPINE_DIR, "spine-auth.txt"))
-        try:
-            _wp = os.path.join(BASE, "运行", "spine-warn.jsonl")
-            os.makedirs(os.path.dirname(_wp), exist_ok=True)
-            with open(_wp, "a", encoding="utf-8") as _f:
-                _f.write(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%S+08:00"),
-                                     "kind": "auth-auto", "pid": os.getpid(),
-                                     "why": "auth_mode()=auto，POST 不校验 token",
-                                     "port": PORT}, ensure_ascii=False) + "\n")
-        except Exception as _e:
-            log("warn: auth auto 留痕写不进 spine-warn.jsonl：%r" % (_e,))
+    # 2026-12-13（节点 f0bda03d，review-1 m3）：旧块用启动期 AUTH_MODE 判 auto、文案还写着
+    # 「默认值是否改 on 待她拍板」——默认值早已是 on，而且运行中切模式它一点都看不见。现在两件事分开：
+    #   ① 启动这一刻只报事实：auto 是被点名的、本轮不拦、横幅已打 ESCAPE；
+    #   ② 之后每次模式/来源变化由 _auth_watch 打一行 AUTH-ESCAPE（off 与 auto 同等留痕）。
+    # 结构约定（测试_服务鉴权.py E 项）：auto 的显式告警必须绑在 `AUTH_MODE == "auto"` 这个判定上。
+    # AUTH_MODE 是导入期读到的值、_bm 是 main() 里现读的值，启动这一瞬同源；取「或」是为了
+    # 既满足该判据，又不在两者万一不同（导入到 main 之间文件被改）时漏喊。
+    if AUTH_MODE == "auto" or _bm == "auto":
+        log("AUTH-ESCAPE at start: auth auto 由 %s 点名 —— 本轮不拦 token，横幅/healthz 已标 ESCAPE"
+            % (_bsrc,))
+
+    def _auth_watch():
+        """运行中每 2s 看一眼（与 auth_mode 的缓存同一个窗口）：模式/来源一变就留一行。
+
+        为什么要常驻看：/healthz 是拉取式的，没人看的时候她把文件写成 off/auto 这件事
+        就一点痕迹都没有；intention 要的是每次逃生生效都留痕（review-1 m3）。
+        """
+        _last = (_bm, _bsrc, _besc)
+        while True:
+            time.sleep(2.0)
+            try:
+                _cur = _auth_state()
+            except Exception:
+                continue
+            if _cur == _last:
+                continue
+            _last = _cur
+            if _cur[2]:
+                log("AUTH-ESCAPE mode=%s source=%s —— 不拦 token（POST/GET 全放行）" % (_cur[0], _cur[1]))
+            else:
+                log("AUTH-ENFORCE mode=%s source=%s —— 恢复强制校验" % (_cur[0], _cur[1]))
+
+    threading.Thread(target=_auth_watch, name="spine-auth-watch", daemon=True).start()
     log("健康探针 /healthz 就绪；状态文件 %s（每 5s 心跳）；test_verbs=%s inject_hang=%ss"
         % (STATE_FILE, TEST_VERBS, INJECT_HANG))
     log("同源校验 /version 就绪（免 token）：对账用 python 工具\\界面反射\\版本对账.py")
