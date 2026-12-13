@@ -1259,13 +1259,29 @@ def _release_models():
         log("释放模型时异常（忽略，进程仍退出）：%r" % (e,))
 
 
+def _used_bytes(pr, ws):
+    """内存用量判据（字节）= max(工作集, 私有提交)。预算比的就是它。唯一实现。"""
+    return judge_bytes(int(ws * 1048576), int(pr * 1048576))
+
+
+def _peak_mb(pr, ws):
+    """启动以来峰值（MB）= max(历史峰值, 当前 max(pr,ws))。
+
+    100ms 采样点会漏掉启动瞬峰（旧读数 peak < rss 4.8MB），所以必须与当前值取大。
+    """
+    return max(float(_STATE.get("peak_mb") or 0.0), max(pr, ws))
+
+
+def growth_pct_of(used, base):
+    """相对基线的涨幅（%）；无基线（base<=0）时为 0。唯一实现。"""
+    return 0.0 if base <= 0 else round((used - base) * 100.0 / base, 2)
+
+
 def metrics_text():
     pr, ws = mem_mb()
     up = int(time.time() - _C_START)
     dev = str(_STATE.get("dev") or DEV)
-    # C1/m1：峰值取 max(历史峰值, 当前值)——100ms 采样点可能错过启动瞬峰（旧读数 peak < rss 4.8MB）
-    cur = max(pr, ws)
-    peak = max(float(_STATE.get("peak_mb") or 0), cur)
+    peak = _peak_mb(pr, ws)
     L = []
     L.append("# HELP spine_vision_worker_rss_bytes 视觉 worker 进程当前 RSS（字节）")
     L.append("# TYPE spine_vision_worker_rss_bytes gauge")
@@ -1293,7 +1309,7 @@ def metrics_text():
     L.append("# TYPE spine_vision_worker_calls_total counter")
     L.append("spine_vision_worker_calls_total %d" % int(_STATE.get("calls") or 0))
     # ==== 2026-12-06（节点 1c753d90）：内存预算 5 字段。名字按 spec；上面 worker_* 保留不动 ====
-    used = judge_bytes(int(ws * 1048576), int(pr * 1048576))
+    used = _used_bytes(pr, ws)
     L.append("# HELP spine_vision_rss_bytes 视觉 worker 的内存用量判据（字节）= max(工作集, 私有提交)；预算比的就是它")
     L.append("# TYPE spine_vision_rss_bytes gauge")
     L.append("spine_vision_rss_bytes %d" % used)
@@ -1322,7 +1338,7 @@ def metrics_text():
     L.append("spine_vision_growth_base_bytes %d" % _gb)
     L.append("# HELP spine_vision_growth_pct 当前相对基线的涨幅（百分比；无基线时为 0）")
     L.append("# TYPE spine_vision_growth_pct gauge")
-    L.append("spine_vision_growth_pct %.2f" % (0.0 if _gb <= 0 else round((used - _gb) * 100.0 / _gb, 2)))
+    L.append("spine_vision_growth_pct %.2f" % growth_pct_of(used, _gb))
     L.append("# HELP spine_vision_growth_total 增长回收累计触发次数")
     L.append("# TYPE spine_vision_growth_total counter")
     L.append("spine_vision_growth_total %d" % int(_BUDGET.get("growth_count") or 0))
@@ -1362,11 +1378,11 @@ def metrics_text():
 def health():
     pr, ws = mem_mb()
     idle_exit = float(_STATE.get("idle_exit") or IDLE_EXIT)
-    used = judge_bytes(int(ws * 1048576), int(pr * 1048576))
+    used = _used_bytes(pr, ws)
     budget = int(_BUDGET.get("budget_bytes") or 0)
-    # m1：峰值取 max(历史峰值, 当前)——100ms 采样点会漏掉瞬峰，旧口径下 peak 可能小于同一时刻 rss
-    peak = max(float(_STATE.get("peak_mb") or 0.0), max(pr, ws))
+    peak = _peak_mb(pr, ws)
     _gb = int(_BUDGET.get("growth_base_bytes") or 0)
+    _GP = growth_pct_of(used, _gb)
     return {"ok": True, "ready": bool(_STATE.get("ready")), "pid": os.getpid(), "port": PORT,
             "dev": _STATE.get("dev") or DEV, "ocr_dev": _STATE.get("ocr_dev"),
             "loading": bool(_STATE.get("loading")),
@@ -1383,7 +1399,7 @@ def health():
             "last_action_reason": _BUDGET.get("last_action_reason") or "",
             # 2026-12-06（C1）：增长回收（相对本生命期基线，空闲时才动）
             "growth_base_bytes": _gb,
-            "growth_pct": 0.0 if _gb <= 0 else round((used - _gb) * 100.0 / _gb, 2),
+            "growth_pct": _GP,
             "growth_action": _BUDGET.get("growth_action") or _d("growth_action"),
             "growth_total": int(_BUDGET.get("growth_count") or 0),
             "growth_last_act": _BUDGET.get("growth_last_action") or "none",
@@ -1415,7 +1431,7 @@ def health():
             "drain_wait_s": float(_BUDGET.get("drain_wait_s") or DRAIN_WAIT_S),
             "drain503_total": int(_DRAIN.get("count") or 0),
             "drain_forced_total": int(_DRAIN.get("forced_count") or 0),
-            "growth_pct_now": 0.0 if _gb <= 0 else round((used - _gb) * 100.0 / _gb, 2),
+            "growth_pct_now": _GP,   # 与 growth_pct 同源同值：两个键都在用，只留一份算式
             "sample_interval_s": GROWTH_SAMPLE_S,
             "ready_timeouts": int(_STATE.get("ready_timeouts") or 0),
             "ready_wait_s": float(_BUDGET.get("ready_wait_s") or READY_WAIT_S),
