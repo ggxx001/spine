@@ -91,7 +91,6 @@ PERIODS = {
 _LOCK = threading.RLock()
 _EV = deque()                      # 事件（dict），最老在前；上限 RING_MAX
 _SNAP = {k: {} for k in KINDS}     # 每类源的当前快照：key -> value
-_MISS = {}                         # win：连续几拍没枚举到（1 拍漏见不当关闭，2 拍才算）
 _LAST_SIG = {}                     # win：key -> (change, title, 最近一次记账时刻 ms)，用于同变化去重
 DUP_MS = 300
 _STATS = {k: 0 for k in METRIC_KINDS}   # 累计事件数（= 指标 spine_sense_events_total）
@@ -362,6 +361,8 @@ def sample_win(emit=True):
         gone = [k for k in (_SNAP.get("win") or {}) if k not in new]
     # 单拍漏见不当「关了」：EnumWindows 偶发漏一个窗（判定 2 里新窗被反复 remove→add 重报）。
     # 但也不能拖两拍——直接问 IsWindow：系统说这个 hwnd 还活着就留着，说没了才是真关了。
+    # 2026-12-14 债 sense-sense-miss-dead-state：早先这里是「连续 2 拍没枚举到才算关闭」的计数表
+    # `_MISS`，改成 IsWindow 一次定论后就只剩声明和一个 pop，没人写——已删。漏见判据只有 IsWindow 一份。
     for k in gone:
         if _win_alive(k):
             continue
@@ -494,7 +495,6 @@ def apply_window_event(hwnd, created=False, destroyed=False):
         return None
     key = "hwnd:%d" % int(hwnd)
     if destroyed:
-        _MISS.pop(key, None)          # 钩子报的 DESTROY 是权威的，清掉「漏见计数」
         return _win_update(key, None, destroyed=True)
     row = _hook_row(hwnd)
     if row is None:

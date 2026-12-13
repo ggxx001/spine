@@ -399,6 +399,40 @@ def append_jsonl(path, rec, fsync=True, rotate_bytes=None, seq=None,
             unlock_file()
 
 
+def append_line_atomic(path, rec, fsync=True):
+    """追加**一行** JSON，先写同目录临时文件 + fsync 再 append + fsync。
+
+    写断续行专用（反射服务.py 的中断账本）：**不取号、不注 seq、不轮转、不加文件锁**，
+    调用方给什么写什么——正常账本请用 append_jsonl()。
+    来由：债 core-jsonl-writer-two-impls（2026-12-14）。反射服务.py:3053 原来私有实现一份
+    同样的「tmp+fsync+append+fsync」，那是 `追加一行 jsonl` 的第四份代码。
+    临时文件保证「这一行」在 append 前已完整落盘；解析端仍容忍末行损坏。
+    """
+    d = os.path.dirname(os.path.abspath(path)) or "."
+    try:
+        os.makedirs(d, exist_ok=True)
+    except Exception:
+        pass
+    line = jsonl_line(rec)
+    tmp = os.path.join(d, ".atomic.%d.%d.tmp" % (os.getpid(), threading.get_ident()))
+    try:
+        with open(tmp, "wb") as tf:
+            tf.write(line)
+            tf.flush()
+            os.fsync(tf.fileno())
+        with open(path, "ab") as f:
+            f.write(line)
+            f.flush()
+            if fsync:
+                os.fsync(f.fileno())
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+    return len(line)
+
+
 def append_bytes(path, data, fsync=False, handle=None):
     """追加一段**已序列化**的字节（不碰 seq、不碰锁）。返回是否写上。
 

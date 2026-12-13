@@ -1,6 +1,4 @@
 # 生成物，勿手改；源=工具/界面反射/抓屏.py；生成=工具/同步开源.py
-import os as _os_spine, sys as _sys_spine
-BASE = _os_spine.environ.get("SPINE_HOME") or _os_spine.path.join(_os_spine.path.expanduser("~"), ".spine")
 """抓屏.py —— 「把屏幕上某块地方取成像素」的**唯一实现**（2026-12-13，条目 sense-screenshot-three-impls）。
 
 ## 为什么要收
@@ -53,6 +51,8 @@ BitBlt 那几套互相对不上的原因之一。`meta["screen"]` 会带回本�
 对坐标时用它换算，不要假定 1707。
 """
 from __future__ import annotations
+import os as _os_spine, sys as _sys_spine
+BASE = _os_spine.environ.get("SPINE_HOME") or _os_spine.path.join(_os_spine.path.expanduser("~"), ".spine")
 
 import ctypes
 from ctypes import wintypes

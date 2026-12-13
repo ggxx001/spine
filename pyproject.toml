@@ -17,8 +17,10 @@ classifiers = [
   "Environment :: Win32 (MS Windows)",
 ]
 dependencies = [
-  # 2026-12-06：numpy 只被像素路径（region 动词 / 视觉预热 / 图标检测）使用，
-  # 核心动词（find/click/type/key/scroll/web/serve/heal）一条都不需要它 → 移进 [vision]。
+  # 2026-12-14：numpy 回到核心依赖。原因不是「像素路径要用」，而是 手眼.py:15-16 与
+  # 画面差.py 在**模块顶层**就 import numpy —— 核心装没有它，`import spine` 当场 ImportError，
+  # 包等于装不起来。torch/cv2/ultralytics/onnxruntime 仍在 [vision]（它们是函数内延迟导入）。
+  "numpy>=1.24",
   "pillow>=10",
   "psutil>=5.9",
   "uiautomation>=2.0.20",

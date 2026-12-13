@@ -4,7 +4,7 @@ BASE = _os_spine.environ.get("SPINE_HOME") or _os_spine.path.join(_os_spine.path
 # -*- coding: utf-8 -*-
 """租约.py —— 会话租约（窗口级独占）的唯一实现。
 
-一份事实源：`D:\\嘎嘎大鱼\\运行\\租约.json`
+一份事实源：数据根下的 `运行/租约.json`（本机是工作区根的 运行\租约.json）
   {"version": 1, "denied_total": 0,
    "leases": {"<lease_id>": {"lease_id","owner","window","window_norm","task","pid","ttl_s","acquired_at","expires_at"}}}
 
@@ -49,6 +49,11 @@ BASE = os.path.dirname(os.path.dirname(HERE))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 import 锁 as _文件锁  # noqa: E402
+# 与 `工具\\界面反射\\脊髓归属.json`（归属.py）的分工（2026-12-14 债 act-owner-table-vs-lease）：
+#   · 本文件（租约）：**干活维度**的短租。key=lease_id，带 owner/window/expires_at，
+#     干活期间 `renew()` 续；拿不到锁就降级（lease_degraded，不发牌）。动作结束 release。
+#   · 归属表：**窗口维度**的长期注册。key=hwnd，ttl 默认 120s，过期=空闲谁都能抢。
+#   两边各自过期、互不续期：判「还是不是我的」按你要问的维度查，别混。
 LEASE_FILE = os.path.join(BASE, "运行", "租约.json")
 
 SCHEMA_VERSION = 1
@@ -146,49 +151,10 @@ def _lock_is_stale(p):
     return age is not None and age > LOCK_STALE_LIVE_PID_S
 
 
-def _steal_lock_stale(p, token):
-    """接管一把陈旧锁：**第二次判陈旧 + 删** 这两步只在 `<lock>.steal` 持有者里做。
-
-    为什么非要多这把锁（fix-2 复跑实测）：6 个进程同刻醒来时全都判「pid 999999 已死」，
-    A 删锁→A 建锁→A 进临界区；B 的 os.remove 紧跟其后，删掉的是 **A 刚建好的那把**，B 也进去
-    → 两个写者同时读-改-写（ok=2、条目互丢）。删除动作必须单赢家。
-    """
-    sp = p + ".steal"
-    try:
-        fd = os.open(sp, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    except FileExistsError:
-        try:                                  # 接管者自己死在半路：按 mtime 清掉，别把锁永久钉住
-            if time.time() - os.path.getmtime(sp) > LOCK_STALE_S:
-                os.remove(sp)
-        except Exception:
-            pass
-        return False
-    except Exception:
-        return False
-    try:
-        try:
-            os.write(fd, token.encode("ascii", "ignore"))
-        except Exception:
-            pass
-    finally:
-        try:
-            os.close(fd)
-        except Exception:
-            pass
-    try:
-        if not _lock_is_stale(p):             # 拿到接管权后再确认一次：可能已被上一个接管者换成活锁
-            return False
-        os.remove(p)
-        return True
-    except FileNotFoundError:
-        return True                           # 已经没了，等于接管成功
-    except Exception:
-        return False
-    finally:
-        try:
-            os.remove(sp)
-        except Exception:
-            pass
+# 2026-12-14（core-lock-four-implementations）：原来的 `_steal_lock_stale()`（<lock>.steal
+# 单赢家接管）已删除——它的语义与实现完整搬进了 `锁.steal()`，`_file_lock_acquire` 用
+# `steal_guard=True` 交给 `锁.acquire`。删前确认过：本文件无调用点，`锁.py` 的
+# `steal()` 保留了同样的「第二次判陈旧 + 删」「接管者死在半路按 mtime 清 .steal」两条口径。
 
 
 def _file_lock_acquire(timeout_s, lease_file=None):
@@ -771,7 +737,10 @@ def listing():
                      "pid": e.get("pid"), "task": e.get("task"),
                      "remaining_s": round(max(0.0, float(e.get("expires_at") or 0) - _now()), 1)})
     rows.sort(key=lambda x: x.get("expires_at") or 0)
-    out = {"ok": True, "leases": rows, "count": len(rows)}
+    out = {"ok": True, "leases": rows, "count": len(rows),
+           # 见文件头：租约=干活维度短租，归属表=窗口维度注册，两边各自过期
+           "table": "租约", "ttl_kind": "work-lease",
+           "see_also": "脊髓归属.json：窗口归属（hwnd 维度、默认 120s、过期=空闲）"}
     if warn:
         out["lease_warn"] = warn
     return out
@@ -829,4 +798,5 @@ def metrics_state():
     d, warn = _load()
     return {"active": len(d.get("leases") or {}),
             "denied_total": int(d.get("denied_total") or 0),
-            "warn": warn}
+            "warn": warn,
+            "table": "租约", "ttl_kind": "work-lease"}

@@ -23,6 +23,17 @@ import argparse, hashlib, hmac, io, itertools, json, os, queue, re, secrets, soc
 import urllib.error, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+# 2026-12-14 债 core-start-target-test-fixed-screen-coords 连带发现：本模块 import 同目录模块
+# （日志/落盘/回执…）。被 `spec_from_file_location` 加载（测试_反射服务_鉴权回执.py 起服务就是这样）
+# 或从别的 cwd 起时，脚本目录不在 sys.path 上 → `ModuleNotFoundError: No module named '日志'`。
+# 这里显式补一次，只影响本进程。
+_HERE0 = os.path.dirname(os.path.abspath(__file__))
+if _HERE0 not in sys.path:
+    sys.path.insert(0, _HERE0)
+
+import 日志  # 2026-12-14
+import 落盘 as _落盘  # 2026-12-14 债 core-jsonl-writer-two-impls：一行 JSON 原子落盘只在 落盘.py 实现一次（core-log-file-two-writers-no-rotation）：反射日志.txt 唯一写入口（带轮转、认 SPINE_LOG_FILE）
+
 # ==== DPI 感知（2026-11-20 知鱼知乐补）：保证坐标与截图同坐标系 ====
 try:
     import ctypes as _dpi_ct
@@ -50,37 +61,34 @@ TABLE = os.path.join(HERE, "界面.json")
 LOG = os.environ.get("SPINE_LOG_FILE") or os.path.join(BASE, "反射日志.txt")
 DATA = os.path.join(BASE, "训练", "ui-detect", "实验数据.jsonl")
 
+def _opt_import(modname):
+    """可选依赖的导入口：失败不拖垮服务，返回 `(模块|None, 错误摘要)`。
+
+    2026-12-14（core-optional-import-five-templates）：原来 指标/感官/租约/模块指纹/_spawn_pinned
+    五处各抄一遍 `try: sys.path.insert(0,HERE); import X as _X; _X_ERR="" / except: _X=None;
+    _X_ERR=repr(e)[:300]`，截断长度和变量命名全靠人肉对齐，加第六个依赖就要再抄一遍，
+    拼写不齐时降级状态会被静默丢掉。现在只有这一个模板，报错截断也在这里统一。
+    """
+    try:
+        sys.path.insert(0, HERE)
+        return __import__(modname), ""
+    except Exception as e:
+        return None, repr(e)[:300]
+
+
 # ==== 可观测指标（2026-12-05）：/metrics 的注册表在 指标.py ====
 # 导入失败不拖垮服务：任务照跑，只让 /metrics 报 500 并说明原因（绝不静默假绿）。
-try:
-    sys.path.insert(0, HERE)
-    import 指标 as _METRICS
-    _METRICS_ERR = ""
-except Exception as _e:
-    _METRICS = None
-    _METRICS_ERR = repr(_e)[:300]
+_METRICS, _METRICS_ERR = _opt_import("指标")
 
 # ==== 感官总线（2026-12-08 节点 e4bdc0d8）：/sense 的只读增量感知 ====
 # 导入失败不拖垮服务：/sense 报 500 说明原因；采样线程只在 serve 前 start()（见 main）。
 # 它自己的状态全在 感官.py（事件历史 + 五类源快照），服务这边只做「起线程 + 转发查询」。
-try:
-    sys.path.insert(0, HERE)
-    import 感官 as _SENSE
-    _SENSE_ERR = ""
-except Exception as _e:
-    _SENSE = None
-    _SENSE_ERR = repr(_e)[:300]
+_SENSE, _SENSE_ERR = _opt_import("感官")
 
 # ==== 会话租约（2026-12-09 节点 1b13efe7）：/lease 四路由 + /metrics 两条（spine_lease_active / _denied_total）====
 # 真值全在 租约.py（单文件 运行\租约.json，写临时文件再 os.replace）。导入失败不拖垮服务：
 # /lease 回 500 说明原因；动作侧（序列/脊髓统）自己 import 失败时按「无租约」继续，动作不会全挂。
-try:
-    sys.path.insert(0, HERE)
-    import 租约 as _LEASE
-    _LEASE_ERR = ""
-except Exception as _e:
-    _LEASE = None
-    _LEASE_ERR = repr(_e)[:300]
+_LEASE, _LEASE_ERR = _opt_import("租约")
 
 
 def _lease_metrics_state():
@@ -96,13 +104,7 @@ def _lease_metrics_state():
 # ==== 关键模块指纹（2026-12-07 节点 ec8afb28）：/version 要能回答「跑着的是不是磁盘上这份代码」====
 # 口径在 模块指纹.py；这里只负责「启动时登记一次 + 起后台线程补登记」。导入失败不拖垮服务，
 # 但 /version 会带 modules.error 说明原因（不静默假绿：对账脚本看见 error 就当不一致）。
-try:
-    sys.path.insert(0, HERE)
-    import 模块指纹 as _MODFP
-    _MODFP_ERR = ""
-except Exception as _e:
-    _MODFP = None
-    _MODFP_ERR = repr(_e)[:300]
+_MODFP, _MODFP_ERR = _opt_import("模块指纹")
 
 # ==== 绑核/绑核拉起这两个模块改成模块级导入（2026-12-08 fix-8）====
 # 为什么：看门.ps1 的换版预检要求「影子登记的模块集合 ⊇ 换版前主进程」，影子以 SPINE_VISION_PORT=0
@@ -111,12 +113,7 @@ except Exception as _e:
 # 绑核是核心侧能力、与端口配置无关；而且视觉 worker 是懒起的，主进程的登记集合还会随 uptime
 # 从 9 变 11（基线读数不稳定）。模块级导入一次，两边在任何配置/任何时刻都一致。
 # 导入失败不拖垮服务：拉起路径本来就有回退（见 _VW spawn 那段的 try/except）。
-try:
-    import _spawn_pinned as _SPAWN_PINNED_MOD  # noqa: F401  （连带 load _cpu_affinity）
-    _SPAWN_PINNED_ERR = ""
-except Exception as _e:
-    _SPAWN_PINNED_MOD = None
-    _SPAWN_PINNED_ERR = repr(_e)[:300]
+_SPAWN_PINNED_MOD, _SPAWN_PINNED_ERR = _opt_import("_spawn_pinned")  # 连带 load _cpu_affinity
 
 # ==== 2026-12-01 t1：py-uia 兜底层被 1000ms 硬超时误杀（详见 交接\团队\spine-hardening-svc.md）====
 # 病灶链：Win11 新版记事本这类 WinUI 壳窗口，L1 的 .NET helper（uia_helper.exe）只数得到 8 个壳节点
@@ -538,7 +535,11 @@ def _own_stats(windows=None):
     names |= {str((_JOBS.get(t) or {}).get("owner") or "?") for t in jobs}
     return {"total": len(w) + len(jobs), "live": len(live) + len(jobs),
             "claims_live": len(live), "jobs_live": len(jobs),
-            "file": OWNF, "owners": sorted(names)}
+            "file": OWNF, "owners": sorted(names),
+            # 2026-12-14（债 act-owner-table-vs-lease）：点名这张表问的是**哪个维度**，
+            # 并把另一张表指出来——两套「谁在用」并存，看指标的人得知道该查哪个。
+            "table": "归属", "ttl_kind": "window-registry",
+            "see_also": "运行\\租约.json：短租（lease_id 维度、干活期间 renew、动作结束 release）"}
 
 
 def _fg_hwnd():
@@ -954,20 +955,23 @@ def log(m):
     HTTP handler 的调用链上 → 请求本身被打成 500。日志是旁路，写不出去顶多丢一行。
     因此：文件写失败吞、stdout 写失败吞，两条都失败时把原因落到 stderr——
     绝不让调用者（submit/resume/worker）看到异常。
+
+    2026-12-14（core-log-file-two-writers-no-rotation）：落盘改走 `日志.append(..., p=LOG)`，
+    路径仍是 LOG（`--log-file` 照旧可换），多了超 8MB 自动滚 `.1/.2/.3`。
     """
     try:
-        line = time.strftime("%m-%d %H:%M:%S") + "  " + m
-    except Exception:
-        line = str(m)
-    try:
-        with open(LOG, "a", encoding="utf-8") as f: f.write(line + "\n")
+        日志.append(m, p=LOG)
     except Exception:
         pass
+    # 2026-12-14：这里原来写的 `line` 没有定义（stdout 那半永远 NameError 被吞掉），
+    # 于是「日志只进文件、不进 stdout」——测试_反射服务_鉴权回执 的 A6 就是靠 stdout 找
+    # AUTH-ESCAPE/AUTH-ENFORCE 留痕的，一直红。先取一次字符串，文件/stdout/stderr 三处同源。
+    _line = m if isinstance(m, str) else str(m)
     try:
-        print(line, flush=True)
+        print(_line, flush=True)
     except Exception as _e:
         try:
-            sys.stderr.write("[log-degraded] " + line + "  (" + repr(_e) + ")\n")
+            sys.stderr.write("[log-degraded] " + _line + "  (" + repr(_e) + ")\n")
             sys.stderr.flush()
         except Exception:
             pass
@@ -2275,6 +2279,10 @@ def _vision_job_worker(body):
 
 
 _VMS = {"at": 0.0, "j": None, "m": None}   # /metrics 视觉段的 1s 快照（避免每次请求都去问 worker）
+# 债 service-events-metrics-ttl-race（2026-12-14）：TTL 判定 + 三次赋值原来不持锁，
+# ThreadingHTTPServer 下并发 /metrics 会各自向 worker 发一次内层 HTTP 再互相覆写（惊群 + 结果撕裂）。
+# 现在刷新权单飞：抢到锁的才算 TTL、进锁后再查一次（别人可能刚刷完），其余线程最多等 2s 拿新值。
+_VMS_LOCK = threading.Lock()
 
 
 def _spine_metrics_state():
@@ -2287,23 +2295,27 @@ def _spine_metrics_state():
     _now = time.time()
     if (_now - _SPS.get("at", 0.0)) < 0.5 and _SPS.get("j") is not None:
         return _SPS["j"]
-    j = None
-    try:
-        with open(os.path.join(BASE, "运行", "守护", "pwsh通道.json"), "r", encoding="utf-8") as f:
-            j = json.load(f)
-    except Exception:
+    with _SPS_LOCK:                      # 债 service-events-metrics-ttl-race：刷新单飞 + 进锁双检
+        if (_now - _SPS.get("at", 0.0)) < 0.5 and _SPS.get("j") is not None:
+            return _SPS["j"]
         j = None
-    if not isinstance(j, dict):
-        j = {}
-    out = {"up": 1 if j.get("up") else 0, "restarts": int(j.get("restarts_total") or 0),
-           "pid": int(j.get("pid") or 0), "last_src": j.get("last_src") or j.get("why") or "",
-           "last_used": j.get("last_used") or j.get("at") or "", "src": "file"}
-    _SPS["j"] = out
-    _SPS["at"] = _now
-    return out
+        try:
+            with open(os.path.join(BASE, "运行", "守护", "pwsh通道.json"), "r", encoding="utf-8") as f:
+                j = json.load(f)
+        except Exception:
+            j = None
+        if not isinstance(j, dict):
+            j = {}
+        out = {"up": 1 if j.get("up") else 0, "restarts": int(j.get("restarts_total") or 0),
+               "pid": int(j.get("pid") or 0), "last_src": j.get("last_src") or j.get("why") or "",
+               "last_used": j.get("last_used") or j.get("at") or "", "src": "file"}
+        _SPS["j"] = out
+        _SPS["at"] = _now
+        return out
 
 
 _SPS = {}
+_SPS_LOCK = threading.Lock()
 
 
 def _vision_metrics_state():
@@ -2326,9 +2338,19 @@ def _vision_metrics_state():
     # 1s TTL：/metrics 会被压测（回归里 100 次 p95 <=30ms 门限），每次真去问 worker 会多一发 HTTP 往返。
     _now = time.time()
     if (_now - _VMS.get("at", 0.0)) >= 1.0:
-        _VMS["j"] = _vw_health(timeout=0.4)
-        _VMS["m"] = _vw_metrics_fields(timeout=0.6) if _VMS["j"] is not None else None
-        _VMS["at"] = _now
+        # 债 service-events-metrics-ttl-race：只让一个线程去问 worker（单飞），其余等它刷完再读。
+        # 等不到（有别的线程正在刷超过 2s）就先用旧值——旧值有 j 时最坏只差一个刷新周期，
+        # 没有 j 时也仍然按「没问到」报 0，不编造。
+        if _VMS_LOCK.acquire(timeout=2.0):
+            try:
+                if (time.time() - _VMS.get("at", 0.0)) >= 1.0:
+                    j_new = _vw_health(timeout=0.4)
+                    m_new = _vw_metrics_fields(timeout=0.6) if j_new is not None else None
+                    _VMS["j"] = j_new
+                    _VMS["m"] = m_new
+                    _VMS["at"] = time.time()
+            finally:
+                _VMS_LOCK.release()
     j = _VMS.get("j")
     m = _VMS.get("m") or {}
     _own, _ownwhy = _vw_owns_worker(j)
@@ -2479,6 +2501,9 @@ def _start_vision_prewarm():
     threading.Thread(target=_run, name="spine-vision-prewarm", daemon=True).start()
 
 
+_CODE_YIELD_MS = None   # 闸门.MIN_USER_IDLE 的代码现值（毫秒），首次 _yield_gate 时记下
+
+
 def _yield_gate():
     """让位闸：问她是不是在动键鼠。返回 (ok, why)。
 
@@ -2494,6 +2519,17 @@ def _yield_gate():
         if HERE not in sys.path:
             sys.path.insert(0, HERE)
         import 闸门 as _gate_mod
+        # 2026-12-14 债 act-declared-only-policy-keys：yield_gate_ms 真接线。
+        # 每次调用都按当前策略显式设（有值用值、没值恢复代码现值）：只设不还原，会在
+        # 「策略改回默认/删掉」后把旧阈值留在进程里。阈值判据本身仍归 闸门.py。
+        global _CODE_YIELD_MS
+        try:
+            if _CODE_YIELD_MS is None:
+                _CODE_YIELD_MS = int(round(float(getattr(_gate_mod, "MIN_USER_IDLE", 4.0)) * 1000))
+            _ms = _pos_int((_POLICY_RAW or {}).get("yield_gate_ms")) if POLICY_SRC == "file" else None
+            _gate_mod.MIN_USER_IDLE = (_ms if _ms is not None else _CODE_YIELD_MS) / 1000.0
+        except Exception:
+            pass
         rc, why = _gate_mod.check()
         return (rc == 0), (why or "")
     except Exception as e:
@@ -3067,29 +3103,6 @@ def _drain_jobs():
         return 0
 
 
-def _append_jsonl_atomic(path, obj):
-    """一行 JSON 原子落盘：先写同目录临时文件 + fsync，再 append 到目标 + fsync。
-
-    2026-12-05 M5：原来直接 open("a")+write+flush，强杀/断电时末行可能截断。
-    临时文件保证「这一行」本身在 append 之前已经完整落盘；解析端仍容忍末行损坏。
-    """
-    rec = json.dumps(obj, ensure_ascii=False) + "\n"
-    d = os.path.dirname(path) or "."
-    tmp = os.path.join(d, ".interrupt.%d.%d.tmp" % (os.getpid(), threading.get_ident()))
-    with open(tmp, "w", encoding="utf-8") as tf:
-        tf.write(rec)
-        tf.flush()
-        os.fsync(tf.fileno())
-    with open(path, "a", encoding="utf-8") as f:
-        f.write(rec)
-        f.flush()
-        os.fsync(f.fileno())
-    try:
-        os.remove(tmp)
-    except OSError:
-        pass
-
-
 def _interrupt_unfinished(reason):
     """把还没终态的任务各写一行 JSONL（临时文件 + fsync 后 append，不靠进程退出的缓冲）。
     返回写入条数。tag 与 serial 的任务标签同构（task/<verb>@<owner>），方便和 反射日志.txt 对行。
@@ -3132,7 +3145,7 @@ def _interrupt_unfinished(reason):
                 "reason": "interrupted_by_shutdown",
                 "how": str(reason or "shutdown")}
         try:
-            _append_jsonl_atomic(INTERRUPT_LOG, line)
+            _落盘.append_line_atomic(INTERRUPT_LOG, line)
             n += 1
             log("DRAIN 中断任务 %s（%s，%s，age=%ss）已记入 %s" % (tid, line["tag"], line["was"], _age, INTERRUPT_LOG))
         except Exception as e:
@@ -3184,7 +3197,7 @@ def _job_drain_record(reason):
                      % (owner, tid)) if alive else
                     ("没有活的 runner 握锁：落盘 running 是残留，重启后 GET /job 会判 interrupted，可 POST /job/%s/resume 续跑" % tid)}
     try:
-        _append_jsonl_atomic(INTERRUPT_LOG, line)
+        _落盘.append_line_atomic(INTERRUPT_LOG, line)
         log("DRAIN job %s（step=%s，runner=%s）已记入 %s"
             % (tid, line["step"] or "-", ("活 pid=%d" % owner) if alive else "无锁主", INTERRUPT_LOG))
         return 1
@@ -3247,7 +3260,7 @@ def _request_drain_record(reason, snaps):
                 "how": str(reason or "shutdown"),
                 "note": _note}
         try:
-            _append_jsonl_atomic(INTERRUPT_LOG, line)
+            _落盘.append_line_atomic(INTERRUPT_LOG, line)
             n += 1
             log("DRAIN 界面动作 %s（seq=%s，%s，age=%ss，%s）已记入 %s"
                 % (line["tag"], seq, _was, _age, line["outcome"], INTERRUPT_LOG))
@@ -3366,8 +3379,11 @@ def _parse_max_jobs(raw):
 # ==== 2026-12-09（节点 b37afe1a）：策略.json 层 ====
 # 口径（整个服务只在这一处读这份文件，别处不要再读一遍）：
 #   · 只有 max_jobs 真生效：SPINE_MAX_JOBS > 策略.json:max_jobs > 默认 4；source 如实报 env/file/default。
-#   · danger_words / memory_budget_mb / yield_gate_ms / vision_mode **只声明、不接线**：
-#     回执里 effective 一律报代码现值，note 写明 declared-only；不改闸门判据、不改任何动词行为。
+#   · yield_gate_ms **真接线**（2026-12-14 债 act-declared-only-policy-keys）：策略.json 给了
+#     正整数就覆盖 闸门.MIN_USER_IDLE（进程内，_yield_gate 每次调用前设），回执 effective 报生效值。
+#   · danger_words / memory_budget_mb / vision_mode **不接**：它们在别的进程/别的层生效
+#     （危险词在 恢复.DANGER_WORDS、视觉模式在 SPINE_VISION_MODE/视觉分档.json、内存预算无实现），
+#     策略.json 写它们只进 policy_unsupported_keys，回执 supported:false + 真值出处，不当旋钮。
 #   · forbid_zero_concurrency 代码恒 true：策略写 false 也不采纳，回执 override_refused:true。
 #   · 文件缺失 / 坏 JSON / 字段缺 → 默认值 + policy_src="default"，不抛、不阻断启动。
 POLICY_FILE = os.path.join(SPINE_DIR, "策略.json")
@@ -3483,17 +3499,27 @@ def _policy_report():
     if MAX_JOBS_SRC == "env" and POLICY_SRC == "file" and _pos_int(_POLICY_RAW.get("max_jobs")) is not None:
         note += "；策略.json 的 %s 被 env 覆盖" % _POLICY_RAW.get("max_jobs")
     out["max_jobs"] = {"value": MAX_JOBS, "source": MAX_JOBS_SRC, "effective": MAX_JOBS, "note": note}
-    for key in ("danger_words", "memory_budget_mb", "yield_gate_ms", "vision_mode"):
+    # yield_gate_ms：真接线（_yield_gate 每次调用前写 闸门.MIN_USER_IDLE）。value/source/effective 同值。
+    _code_ms = _code_policy_value("yield_gate_ms")
+    _want_ms = _pos_int(_POLICY_RAW.get("yield_gate_ms")) if POLICY_SRC == "file" else None
+    _eff_ms = _want_ms if _want_ms is not None else _code_ms
+    out["yield_gate_ms"] = {
+        "value": _eff_ms, "source": ("file" if _want_ms is not None else "default"),
+        "effective": _eff_ms,
+        "note": ("真接线：覆盖 闸门.MIN_USER_IDLE=%dms（判据仍在 闸门.py，fail-closed 不变）" % _eff_ms)
+                if _want_ms is not None
+                else "策略.json 未声明；报代码现值（写正整数即生效）"}
+    # 这三个不接：真值在别的进程/别的层，写进策略.json 不算数 —— supported:false + 出处
+    for key, home in (("danger_words", "恢复.DANGER_WORDS（脊髓统进程内生效，反射服务改不到）"),
+                      ("memory_budget_mb", "代码里没有强制预算实现（注释里的 <300MB 只是目标）"),
+                      ("vision_mode", "SPINE_VISION_MODE 环境变量 / 视觉分档.json（启动期解析，早于 策略.json）")):
         code = _code_policy_value(key)
-        if POLICY_SRC == "file" and key in _POLICY_RAW:
-            val = _POLICY_RAW.get(key)
-            same = (val == code)
-            out[key] = {"value": val, "source": "file", "effective": code,
-                        "note": ("declared-only（本节点不接线；与代码现值%s）"
-                                 % ("相同" if same else "不同，真值仍是 effective"))}
-        else:
-            out[key] = {"value": code, "source": "default", "effective": code,
-                        "note": "策略.json 未声明；报代码现值（只声明项，不接线）"}
+        declared = (POLICY_SRC == "file" and key in _POLICY_RAW)
+        out[key] = {"value": (_POLICY_RAW.get(key) if declared else code),
+                    "source": ("file" if declared else "default"),
+                    "effective": code, "supported": False,
+                    "note": ("策略.json 写了 %r 但不支持：真值在 %s" % (_POLICY_RAW.get(key), home))
+                            if declared else ("不支持这个旋钮；真值在 %s" % home)}
     # forbid_zero_concurrency：代码恒 true
     fc = {"value": True, "source": "code", "effective": True,
           "note": "并发预算恒为正数（0 不是「不限」，是「关掉预算」）"}
@@ -3506,9 +3532,33 @@ def _policy_report():
     return out
 
 
+def _caps_row(row, src):
+    """把一行能力归一成同一种形状（2026-12-14 core-capabilities-two-row-shapes）。
+
+    两种来源字段名并不一致：`能力清单.json`（脊髓统.py `verbs --json --write` 的 ast 扫描行）
+    带 danger/danger_level/reads/writes/zh/source；`能力表.py` 的登记行只有 verb/danger/zh。
+    以前退化路径在字典字面量里**手工改名**（`"danger": r["danger"] != "read"`），等于第三条
+    换算规则。现在「危险与否」只有一条真源：`danger_level`——由它派生 danger/writes，
+    两条路径读同一个动词必须得到同一个结论。
+    """
+    r = dict(row or {})
+    lvl = r.get("danger_level")
+    if not isinstance(lvl, str) or not lvl:
+        # 缺 level 的来源：用布尔反推（read=只读，其余一律按不可逆算，宁可多拦）
+        lvl = "irreversible" if r.get("danger") else "read"
+    r["danger_level"] = lvl
+    r["danger"] = lvl != "read"
+    r["writes"] = r["danger"]
+    r.setdefault("reads", True)
+    r.setdefault("zh", "")
+    r.setdefault("source", src)
+    return r
+
+
 def _caps_rows():
     """能力清单：优先读 工具\\界面反射\\能力清单.json（脊髓统.py verbs --json --write 生成）；
-    缺失/坏掉 → 退到 能力表.py 的登记表（44 条，缺未登记动词），并在 src 里写清楚退到了什么。"""
+    缺失/坏掉 → 退到 能力表.py 的登记表（条数以登记表自身为准，别在这里写死数字），
+    并在 src 里写清楚退到了什么。两条路径的行都过 `_caps_row()` 归一，形状一致。"""
     path = os.path.join(SPINE_DIR, "能力清单.json")
     if os.path.exists(path):
         try:
@@ -3516,7 +3566,7 @@ def _caps_rows():
                 d = json.load(f)
             vs = d.get("verbs") if isinstance(d, dict) else d
             if isinstance(vs, list) and vs:
-                return vs, "file:能力清单.json"
+                return [_caps_row(x, "能力清单.json") for x in vs], "file:能力清单.json"
             return [], "file:能力清单.json（空表）"
         except Exception as e:
             err = repr(e)[:120]
@@ -3524,9 +3574,9 @@ def _caps_rows():
         err = "文件不存在"
     try:
         import 能力表 as _CAP
-        rows = [{"name": r["verb"], "danger": r["danger"] != "read", "danger_level": r["danger"],
-                 "reads": True, "writes": r["danger"] != "read", "zh": r.get("zh") or "",
-                 "source": "能力表.py", "note": "能力清单.json 不可用，退到能力表登记"}
+        rows = [_caps_row({"name": r["verb"], "danger_level": r["danger"],
+                           "zh": r.get("zh") or "", "source": "能力表.py",
+                           "note": "能力清单.json 不可用，退到能力表登记"}, "能力表.py")
                 for r in _CAP.rows()]
         return rows, "fallback:能力表.py（%s）" % err
     except Exception as e2:
@@ -3589,7 +3639,8 @@ def _capabilities_doc():
             "ms": int((time.time() - _t0) * 1000) % 100000}
 _JOBS = {}          # tid -> {"owner","started","pid","resume"}：本服务里在飞的 job（唯一权威）
 # 2026-12-08（review-1 m5）：启动扫描的收口结果，/health 里能看（每次启动重算）。
-_SWEEP = {"at": "", "scanned": 0, "cleared": [], "interrupted": [], "skipped_alive": []}
+_SWEEP = {"at": "", "scanned": 0, "cleared": [], "interrupted": [], "skipped_alive": [],
+          "reaped": [], "reap_scanned": 0}
 PY_SRV = sys.executable or "python"     # 任务子进程用它拉起（服务是 pythonw 就用 pythonw，和 _run_job 一致）
 
 
@@ -4061,96 +4112,32 @@ def _job_view(tid):
     return s
 
 
-def _sweep_orphans(max_age_s=6 * 3600):
-    """服务启动收口（review-1 m5）：有 signal 文件、却没有活 runner 的任务。
+def _sweep_stale(max_age_s=6 * 3600):
+    """服务启动扫一遍任务目录，把两种僵死形态一次收干净（债 act-sweep-two-passes）。
 
-    场景：pause 就地挂住（序列.py 里 3600s 那段，现已改 60s），服务一重启，runner 成了
-    没人认领的孤儿——signal=pause 留在盘上，任务状态还挂着，ps 里看不出来该不该动它。
-    （实证 运行\任务\t-b094417-probe-p pid=44604。）
+    以前是两轮各扫一遍同一棵树：_sweep_orphans 只管「有 signal 没有活 runner」，
+    _sweep_reap_stale 只管「running 却没人管」。同一份 task.json 读两次、transition 走两条
+    路径，将来加一种僵死形态要同时改两处。现在一次读完，按年龄窗口分别判：
 
-    口径收得很窄，只动「有 signal + 本服务没有它 + 落盘 pid 已不在」这三种同时成立的任务：
-      · 清 signal（孤儿信号没有接收者，留着只会让下一条 runner 一进门就被 pause）；
-      · 状态还是 running 的 → 按中断收口（这就是 _job_view 判据的同一句话）；
-      · paused 的**不动状态**（人真的在暂停，续跑走 POST /job/<id>/resume）。
-    扫描只碰 6 小时内有写过的任务目录，历史 642 个目录一次也不读。
+      · 近期（<= max_age_s，默认 6h）：看 signal —— 有 signal、本服务没有它、落盘 pid 已死
+        → 清 signal（孤儿信号没有接收者，留着会让下一条 runner 一进门就被 pause）；
+        状态 running 的按中断收口（与 _job_view 同一句话）；paused 的**不动状态**。
+      · 高龄窗口（60s ~ 7d）：status=running、不在在飞表、不是运行锁持有者、pid 缺失或已死、
+        且目录 60s 内没再被写过（正在起跑的不会被碰）→ transition(INTERRUPTED) +
+        set_runtime(kill_reason/ended_at)（尸体也要有收尾证据；done 是终态，只读不碰）。
+
+    「宁可漏，不许误杀」不变：两条路径各自的存活判据都保留，只是共用一次读盘。
+    scanned = 读了几份 task.json（两个窗口覆盖到的），reap_scanned = 参与收尸判定的。
     """
-    out = {"at": time.strftime("%Y-%m-%d %H:%M:%S"), "scanned": 0,
-           "cleared": [], "interrupted": [], "skipped_alive": [], "err": ""}
+    out = {"at": time.strftime("%Y-%m-%d %H:%M:%S"),
+           "scanned": 0, "cleared": [], "interrupted": [], "skipped_alive": [],
+           "reaped": [], "reap_scanned": 0, "err": "", "reap_err": ""}
     try:
         T = _job_mod()
         root = T.TASK_ROOT
         names = os.listdir(root)
     except Exception as e:
         out["err"] = repr(e)
-        return out
-    now = time.time()
-    for name in names:
-        tj = os.path.join(root, name, "task.json")
-        try:
-            if not os.path.isfile(tj) or now - os.path.getmtime(tj) > max_age_s:
-                continue
-            t = T.load(name)
-        except Exception:
-            continue
-        out["scanned"] += 1
-        # 信号有两个落点：task.json 的 signal 字段（set_runtime 写的）和同目录的 signal 文件
-        # （任务.py:write_signal 写的，runner 真正读的是这个）。两个都要看——只看字段的话
-        # 实测的孤儿（t-b094417-probe-p：字段空、signal 文件里是 pause）会被整条漏掉。
-        _sig = ""
-        try:
-            _sig = str(T.read_signal(name) or "")
-        except Exception:
-            _sig = ""
-        _sig = _sig or str(t.get("signal") or "")
-        if not _sig:
-            continue
-        tid = str(t.get("task_id") or name)
-        if tid in _JOBS:
-            continue
-        pid = int(t.get("pid") or 0)
-        if pid and _task_pid_alive(pid):
-            out["skipped_alive"].append(tid)
-            continue
-        try:
-            T.clear_signal(tid)
-            out["cleared"].append(tid)
-            if str(t.get("status") or "") == T.RUNNING:
-                T.transition(T.load(tid), T.INTERRUPTED,
-                             "服务启动扫描：有 signal 没有活 runner，按残留收口")
-                out["interrupted"].append(tid)
-        except Exception as e:
-            out.setdefault("warn", []).append("%s: %r" % (tid, e))
-    if out["cleared"] or out["interrupted"]:
-        log("启动扫描收口：清信号 %s；判中断 %s" % (out["cleared"], out["interrupted"]))
-    out.update(_sweep_reap_stale(names, max_age_s))
-    if out.get("reaped"):
-        log("启动扫描收尸：running 但没有活 runner → interrupted %s（kill_reason 已写）" % (out["reaped"],))
-    return out
-
-
-def _sweep_reap_stale(names, max_age_s):
-    """第二轮收尸（review-3 m4）：状态写着 running、其实早就没人管的行。
-
-    实证：12-07 留了两条 `longrun-20261207-163709-r1-b04-a3` 与
-    `longrun-20261207-175130-r1-b43-a0` —— status=running、pid=0、没有 signal。
-    第一轮只处理「有 signal」的孤儿，所以这两条永远挂着：`ps --all` 数得到它们，
-    真跑的 runner 一个也没有（判 7 的假绿也吃这一口）。
-
-    判据四条同时成立才动（宁可漏，不许误杀）：
-      ① status == running；
-      ② 不在本服务的在飞表、也不是运行锁的持有者；
-      ③ pid 缺失或那个 pid 已经不在了（"running 却没有活进程"）；
-      ④ 目录 60s 内没再被写过（正在起跑的不会被碰），且在高龄窗口内（默认 ≥6h、≤7 天）。
-    动法：transition(INTERRUPTED) + set_runtime(kill_reason=..., ended_at=...) —— 尸体也要有
-    收尾证据，不能只改状态留空字段。done 是终态，这里只读不碰。
-    """
-    out = {"reaped": [], "reap_scanned": 0, "reap_err": ""}
-    _horizon = max(float(max_age_s or 0.0), 7 * 24 * 3600.0)
-    try:
-        T = _job_mod()
-        root = T.TASK_ROOT
-    except Exception as e:
-        out["reap_err"] = repr(e)
         return out
     try:
         _lock = _job_lock_state()
@@ -4159,32 +4146,65 @@ def _sweep_reap_stale(names, max_age_s):
     _lock_tid = str(_lock.get("task_id") or "")
     _lock_pid = int(_lock.get("pid") or 0)
     _lock_alive = bool(_lock_pid) and _task_pid_alive(_lock_pid)
+
+    _age_max = float(max_age_s or 0.0)
+    _horizon = max(_age_max, 7 * 24 * 3600.0)
     now = time.time()
+
     for name in names:
         tj = os.path.join(root, name, "task.json")
         try:
             if not os.path.isfile(tj):
                 continue
             _age = now - os.path.getmtime(tj)
-            if _age < 60.0 or _age > _horizon:
+            if _age > _horizon:        # 两个窗口都不覆盖的历史目录，一次也不读
                 continue
             t = T.load(name)
         except Exception:
             continue
-        out["reap_scanned"] += 1
+        out["scanned"] += 1
         tid = str(t.get("task_id") or name)
-        if str(t.get("status") or "") != T.RUNNING:
+
+        # ① 有 signal 却没活 runner（只碰近期；paused 的只清信号、不动状态）
+        if _age <= _age_max:
+            _sig = ""
+            try:
+                _sig = str(T.read_signal(name) or "")
+            except Exception:
+                _sig = ""
+            _sig = _sig or str(t.get("signal") or "")
+            if _sig and tid not in _JOBS:
+                _pid = int(t.get("pid") or 0)
+                if _pid and _task_pid_alive(_pid):
+                    out["skipped_alive"].append(tid)
+                else:
+                    try:
+                        T.clear_signal(tid)
+                        out["cleared"].append(tid)
+                        if str(t.get("status") or "") == T.RUNNING:
+                            T.transition(T.load(tid), T.INTERRUPTED,
+                                         "服务启动扫描：有 signal 没有活 runner，按残留收口")
+                            out["interrupted"].append(tid)
+                    except Exception as e:
+                        out.setdefault("warn", []).append("%s: %r" % (tid, e))
+
+        # ② running 却没人管（60s 内刚写过的正在起跑，不碰）
+        if _age < 60.0 or str(t.get("status") or "") != T.RUNNING:
             continue
+        if tid in out["interrupted"]:      # ① 已按残留收口过，别重复 transition
+            continue
+        out["reap_scanned"] += 1
         if tid in _JOBS:
             continue
         if _lock_alive and _lock_tid == tid:
             continue
-        pid = int(t.get("pid") or 0)
-        if pid and _task_pid_alive(pid):
+        _pid = int(t.get("pid") or 0)
+        if _pid and _task_pid_alive(_pid):
             continue
         try:
             _why = ("服务启动扫描收尸：状态 running 但%s，没有活 runner（最后写入 %.0f 分钟前）"
-                    % (" pid=0（落盘时就没写 pid）" if not pid else (" pid=%d 已不在" % pid), _age / 60.0))
+                    % (" pid=0（落盘时就没写 pid）" if not _pid else (" pid=%d 已不在" % _pid),
+                       _age / 60.0))
             T.transition(T.load(tid), T.INTERRUPTED, _why)
             T.set_runtime(tid, kill_reason=_why, ended_at=T.now())
             try:
@@ -4194,6 +4214,11 @@ def _sweep_reap_stale(names, max_age_s):
             out["reaped"].append(tid)
         except Exception as e:
             out.setdefault("reap_warn", []).append("%s: %r" % (tid, e))
+
+    if out["cleared"] or out["interrupted"]:
+        log("启动扫描收口：清信号 %s；判中断 %s" % (out["cleared"], out["interrupted"]))
+    if out["reaped"]:
+        log("启动扫描收尸：running 但没有活 runner -> interrupted %s（kill_reason 已写）" % (out["reaped"],))
     return out
 
 
@@ -5469,7 +5494,7 @@ def main(argv=None):
     def _sweep_bg():
         global _SWEEP
         try:
-            _SWEEP = _sweep_orphans()
+            _SWEEP = _sweep_stale()
         except Exception as _e:
             _SWEEP = dict(_SWEEP, err=repr(_e))
     threading.Thread(target=_sweep_bg, name="spine-sweep", daemon=True).start()

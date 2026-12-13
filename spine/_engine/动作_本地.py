@@ -7,6 +7,8 @@ BASE = _os_spine.environ.get("SPINE_HOME") or _os_spine.path.join(_os_spine.path
 # 这里用 ctypes 直接调 user32：鼠标轨迹/按键/滚轮/粘贴，毫秒级；规则与让位闸仍在 脊髓统.py 里过（那边已经查过）。
 # 口径：动作.ps1 仍是后备（SPINE_MOTOR=ps），两边输出同形：一行 JSON。
 import os, sys, json, time, ctypes, functools
+import 回执
+import 落地
 from ctypes import wintypes
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -705,8 +707,14 @@ def _clip_set(text):
 
 
 @_entry_gate("type", keyboard=True)
-def human_type(text):
-    """走剪贴板粘贴（中文/特殊字符安全），存→贴→尽力恢复，与 输入序列.ps1 一致。"""
+def human_type(text, verify_hwnd=0):
+    """走剪贴板粘贴（中文/特殊字符安全），存→贴→尽力恢复，与 输入序列.ps1 一致。
+
+    2026-12-14（债 act-type-proof-two-standards）：本函数自己只证明「剪贴板写进去了、^v 发出去了」。
+    「字有没有真进窗口」的判据在 落地.py：给了 verify_hwnd 就当场读前后文本并写 landed，
+    没给就 landed=None（＝**没验**，不是绿）。以前回执只有 ok:True，调用方分不清「发了」和「落了」。
+    """
+    before = 落地.读窗口文本(verify_hwnd) if verify_hwnd else ""
     saved, saved_ok = None, False
     try:
         saved = _clip_get()
@@ -725,8 +733,18 @@ def human_type(text):
             restored = True
     except Exception:
         pass
-    _log_i("TYPE %d chars (clipboard); saved=%s restored=%s" % (len(text), saved_ok, restored))
-    return {"chars": len(text), "clipboard_saved": saved_ok, "clipboard_restored": restored}
+    landed, after = (None, "")
+    if verify_hwnd:
+        landed, after = 落地.等落定(verify_hwnd, before, text, 0.6)
+    _log_i("TYPE %d chars (clipboard); saved=%s restored=%s verified=%s landed=%s"
+           % (len(text), saved_ok, restored, bool(verify_hwnd), landed))
+    out = {"chars": len(text), "clipboard_saved": saved_ok,
+           "clipboard_restored": restored, "verified": bool(verify_hwnd), "landed": landed}
+    if verify_hwnd:
+        out["text_before_len"] = len(before or "")
+        out["text_after_len"] = len(after or "")
+        out["want_n"] = 落地.WANT_N
+    return out
 
 
 def probe():
@@ -802,7 +820,9 @@ def run_cli(argv):
                 "ELEV-ABORT" if _r.get("rc") == 7 else "YIELD-ABORT", action, _why))
             return int(_r.get("rc", 3)), json.dumps(_r, ensure_ascii=False)
     if action in MOVING and not _lock_take():
-        return 6, json.dumps({"ok": False, "why": "lock_blocked：另一个进程正在驱动", "motor": "local"}, ensure_ascii=False)
+        return 6, json.dumps(回执.build(action, "action", False,
+                                        why="lock_blocked：另一个进程正在驱动",
+                                        motor="local"), ensure_ascii=False)
     try:
         # 2026-12-13（债 act-local-motor-entry-no-gate）：这一次动作的闸已经在上面对面过完了，
         # 把深度抬起来——内层公开函数（_click_btn / human_move / human_key / human_type）看到
@@ -812,7 +832,13 @@ def run_cli(argv):
         if action == "probe":
             # 2026-12-13（债 act-probe-fake-gate-green）：rc 不再恒 0，随闸的实测值走（0 放行 / 3 拦）
             _p = probe()
-            return int(_p.get("rc", 0)), json.dumps(_p, ensure_ascii=False)
+            # 2026-12-14 债 act-receipt-missing-layer-contract-state：probe 也过同一个构造点，
+            # 回执要能说出 layer/contract/state；state 显式给 _p 的（没有就是 null＝不适用）。
+            _ex = {k: v for k, v in _p.items()
+                   if k not in ("ok", "state", "ms", "action", "verb", "layer", "contract")}
+            _r = 回执.build(action, "action", bool(_p.get("ok")),
+                            ms=int((_now() - t0) * 1000), state=_p.get("state"), **_ex)
+            return int(_p.get("rc", 0)), json.dumps(_r, ensure_ascii=False)
         if action == "click":
             out = _click_btn(int(g("-X", "0")), int(g("-Y", "0")), g("-Button", "left"), int(g("-Count", "1")))
         elif action == "move":
@@ -828,21 +854,25 @@ def run_cli(argv):
         elif action == "key":
             out = human_key(g("-Keys", ""))
         elif action == "type":
-            out = human_type(g("-Text", ""))
+            out = human_type(g("-Text", ""), int(g("-VerifyHwnd", "0") or 0))
         else:
-            return 2, json.dumps({"ok": False, "why": "未知动作：%s" % action}, ensure_ascii=False)
+            return 2, json.dumps(回执.build(action, "action", False,
+                                            why="未知动作：%s" % action), ensure_ascii=False)
         _mark()
-        out.update({"ok": True, "action": action, "motor": "local", "ms": int((_now() - t0) * 1000)})
+        out.update(回执.build(action, "action", True, ms=int((_now() - t0) * 1000),
+                              motor="local", action=action))
         return 0, json.dumps(out, ensure_ascii=False)
     except StopInterrupt as e:
         # 加固②：注入前最后一刻踩了刹车 → 结构化 stopped（上层不用去猜 rc 的含义）
         _log_i("STOPPED %s（%s）moved=%s injected=%d" % (action, e.why, e.moved, _ACT["injected"]))
-        return 3, json.dumps({"ok": False, "stopped": True, "action": action, "motor": "local",
-                              "why": e.why, "moved": bool(e.moved), "injected": _ACT["injected"],
-                              "ms": int((_now() - t0) * 1000)}, ensure_ascii=False)
+        return 3, json.dumps(回执.build(action, "action", False, why=e.why, stopped=True,
+                                        motor="local", moved=bool(e.moved),
+                                        injected=_ACT["injected"],
+                                        ms=int((_now() - t0) * 1000)), ensure_ascii=False)
     except Exception as e:
-        return 1, json.dumps({"ok": False, "action": action, "motor": "local",
-                              "why": str(e)[:200], "ms": int((_now() - t0) * 1000)}, ensure_ascii=False)
+        return 1, json.dumps(回执.build(action, "action", False, why=str(e)[:200],
+                                        motor="local",
+                                        ms=int((_now() - t0) * 1000)), ensure_ascii=False)
     finally:
         if action in MOVING:
             _GATE_DEPTH[0] -= 1

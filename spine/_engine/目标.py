@@ -37,6 +37,11 @@ import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+import 名字匹配 as _名字   # 名字判据唯一实现（债 locate-name-match-scatter）
+import 几何 as _几何
+import 硬守卫 as _守卫       # 子进程 + 硬超时唯一骨架（债 locate-guarded-subprocess-dupe）           # 矩形几何唯一实现（area/iou/contains/inside/center/has_point/center_dist）
 PY = sys.executable
 HELPER = os.path.join(HERE, "uia_helper.exe")
 LEARNED = os.path.join(BASE, "学习到的元素.json")
@@ -58,14 +63,12 @@ try:
     if _XY is not None:
         # 2026-12-06：原来这里是 shcore v1（per-monitor v1）。本模块常比 脊髓统 先被导入，
         # 一旦 v1 先设上，后面再设 pmv2 会失败——档位就永远停在 v1。统一走 pmv2。
+        # 2026-12-14（债 locate-dpi-second-writer）：这里原来还有 shcore(2) 与 SetProcessDPIAware()
+        # 两层退路。那两套会让进程档位悄悄停在 v1/v0；DPI 只该由 坐标.ensure_aware 一处设，
+        # 真失败就该在 坐标 那边报错，不在调用方默默兜底。
         _XY.ensure_aware("pmv2")
-    else:
-        ctypes.windll.shcore.SetProcessDpiAwareness(2)
 except Exception:
-    try:
-        u32.SetProcessDPIAware()
-    except Exception:
-        pass
+    pass
 
 # 2026-12-13（locate-token-policy-divergent P1）：服务凭据的文件名/读法统一在 凭据.py。
 # 这里只 import，不改本模块对外行为——_svc_token 仍然返回字符串，_svc_vision 仍然只发 Bearer。
@@ -433,6 +436,22 @@ class Helper:
         return j, None
 
 
+def _keep(key, make):
+    """把 make() 造的对象挂在 sys.modules[key] 上，跨「重 exec 目标.py」复用。
+
+    脊髓统 每次 find 都用 spec 重新执行本模块，模块级变量随之重置；常驻对象（helper 管道、
+    语义模块、缓存容器、按路径加载的子模块）必须挂在 sys.modules 上才不会被重建。
+
+    （债 locate-singleton-keep-keys，2026-12-14：这条绕法原来在 _get_helper / _sem /
+    _ctrl_store / _l0_store / _mod_by_path 各手写一遍，现在只此一处。新加缓存请走它。）
+    """
+    m = sys.modules.get(key)
+    if m is None:
+        m = make()
+        sys.modules[key] = m
+    return m
+
+
 _HELPER_KEEP = "_spine_target_helper_v1"
 
 
@@ -440,11 +459,7 @@ def _get_helper():
     """helper 常驻对象挂在 sys.modules：脊髓统 每次 find 都用 spec 重新执行 目标.py，
     如果 Helper 跟着模块重建，每次都要重新 spawn uia_helper.exe（60–150ms）——
     那 L0 省下的 UIA 搜索又被启动成本吃掉。挂到 sys.modules 上，跨模块加载复用同一根管道。"""
-    h = sys.modules.get(_HELPER_KEEP)
-    if h is None:
-        h = Helper()
-        sys.modules[_HELPER_KEEP] = h
-    return h
+    return _keep(_HELPER_KEEP, Helper)
 
 
 _HELP = _get_helper()
@@ -551,15 +566,13 @@ def _sem():
     挂在 sys.modules 上复用：脊髓统 每次 find 都会重载 目标.py，而 语义.py 里
     `import uiautomation; auto.SetGlobalSearchTimeout(...)` 的初始化 ~30–60ms——
     L0 校验只要 1–3ms，不该被这份初始化摊回来。"""
-    m = sys.modules.get(_SEM_KEEP)
-    if m is not None:
+    def _load():
+        import importlib.util as _ilu
+        spec = _ilu.spec_from_file_location("spine_sem", os.path.join(HERE, "语义.py"))
+        m = _ilu.module_from_spec(spec)
+        spec.loader.exec_module(m)
         return m
-    import importlib.util as _ilu
-    spec = _ilu.spec_from_file_location("spine_sem", os.path.join(HERE, "语义.py"))
-    m = _ilu.module_from_spec(spec)
-    spec.loader.exec_module(m)
-    sys.modules[_SEM_KEEP] = m
-    return m
+    return _keep(_SEM_KEEP, _load)
 
 
 _CTRL_KEEP = "_spine_ctrl_v1"
@@ -568,12 +581,11 @@ _CTRL_KEEP = "_spine_ctrl_v1"
 def _ctrl_store():
     """ControlFromHandle 的缓存挂在 sys.modules 上：脊髓统 每次 find 都会重新 exec 目标.py，
     模块级的 dict 会被重置，挂 sys.modules 才能跨调用复用（服务预热也往这里塞）。"""
-    m = sys.modules.get(_CTRL_KEEP)
-    if m is None:
+    def _make():
         m = type(sys)(_CTRL_KEEP)
         m.cache = {}
-        sys.modules[_CTRL_KEEP] = m
-    return m
+        return m
+    return _keep(_CTRL_KEEP, _make)
 
 
 def _ctrl_of(win):
@@ -640,7 +652,9 @@ def name_dfs(win, needle, cap_nodes=140, budget_ms=120):
     # limit 说明「没扫完」是预算到点(budget)还是节点上限(cap)；blocked 是哪支子树 GetChildren 不返回。
     diag.update(ms=int((time.perf_counter() - t0) * 1000),
                 nodes_seen=stat.get("nodes") or 0,
+                nodes_scanned=stat.get("nodes") or 0,
                 truncated=bool(stat.get("truncated")),
+                truncated_by=stat.get("limit"),
                 limit=stat.get("limit"), blocked=stat.get("blocked"),
                 named=stat.get("named"))
     if hit is None:
@@ -877,15 +891,7 @@ sys.stdout.flush()
 
 def _uia_hard_timeout_ms():
     """硬超时毫秒数；<=0 表示关闭守卫（退回旧的内联行为）。"""
-    env = (os.environ.get("SPINE_UIA_HARD_TIMEOUT") or "").strip()
-    if not env:
-        return UIA_HARD_TIMEOUT_MS
-    if env.lower() in ("0", "off", "false", "no"):
-        return 0
-    try:
-        return max(200, min(10000, int(float(env))))
-    except Exception:
-        return UIA_HARD_TIMEOUT_MS
+    return _守卫.timeout_ms("SPINE_UIA_HARD_TIMEOUT", UIA_HARD_TIMEOUT_MS)
 
 
 def py_uia_find_guarded(win, name, type_=None, cls=None, budget_ms=1500, from_desktop=False,
@@ -904,17 +910,9 @@ def py_uia_find_guarded(win, name, type_=None, cls=None, budget_ms=1500, from_de
         diag = dict(diag or {})
         diag["guard"] = "off"
         return nodes, diag, err
-    try:
-        if budget_ms and int(budget_ms) > 0:
-            hard = max(hard, int(budget_ms) + BUDGET_LAUNCH_MS)
-    except Exception:
-        pass
-    if hard_ms:
-        # 2026-12-02（t6 审 H1）：原来是 hard = max(200, int(hard_ms)) —— 上面刚按
-        # budget+BUDGET_LAUNCH_MS 算好的余量被这一行整个盖掉。死线紧时调用方给的 300
-        # 会让子进程在预算 1200 还没跑完时被杀，diag 记 hard_timeout，回执降级成
-        # 「UIA 层硬超时」——正是 t1 要治的冷启动形态。这里改成三者取大。
-        hard = max(200, int(hard_ms or 0), int(budget_ms or 0) + BUDGET_LAUNCH_MS)
+    # 2026-12-02（t6 审 H1）：调用方给的 hard_ms 不许把 budget+launch 的余量盖掉，
+    # 三者取大——逻辑现在只在 硬守卫.deadline_ms 一处。
+    hard = _守卫.deadline_ms(hard, budget_ms, BUDGET_LAUNCH_MS, hard_ms)
     t0 = time.perf_counter()
     payload = json.dumps({"here": HERE, "file": os.path.basename(__file__),
                           "hwnd": int(win.get("hwnd") or 0), "win_cls": win.get("cls"),
@@ -922,23 +920,8 @@ def py_uia_find_guarded(win, name, type_=None, cls=None, budget_ms=1500, from_de
                           "name": name, "type": type_, "cls_opt": cls,
                           "budget_ms": budget_ms, "from_desktop": bool(from_desktop)},
                          ensure_ascii=False)
-    out, err = None, None
-    try:
-        r = subprocess.run([PY, "-c", _UIA_WORKER_SRC], input=payload.encode("utf-8"),
-                           capture_output=True, timeout=hard / 1000.0,
-                           creationflags=NOSPAWN)
-        txt = (r.stdout or b"").decode("utf-8", "replace")
-        for line in reversed(txt.splitlines()):
-            if line.startswith("__JSON__"):
-                out = json.loads(line[len("__JSON__"):])
-                break
-        if out is None:
-            err = "子进程没吐出结果（rc=%s）：%s" % (
-                r.returncode, ((r.stderr or b"").decode("utf-8", "replace") or txt)[-400:])
-    except subprocess.TimeoutExpired:
-        err = "UIA 层硬超时 %dms：子进程 COM 调用挂死，已杀进程，按 uia miss 降级" % hard
-    except Exception as e:
-        err = "UIA 层子进程失败：%s: %s" % (type(e).__name__, e)
+    out, err, _wall = _守卫.run_guarded(_UIA_WORKER_SRC, payload, hard, "UIA 层",
+                                       py=PY, creationflags=NOSPAWN)
     ms = int((time.perf_counter() - t0) * 1000)
     if out is None:
         diag = {"engine": "uia-py", "ms": ms, "guard": "hard", "hard_ms": hard,
@@ -1114,13 +1097,14 @@ def win32_children(hwnd, budget_ms=None, diag=None):
     「只枚举了一部分」这个事实原先随返回值一起丢了，调用方只能按「没有」处理。
     传 diag（dict）进来就把这件事写进去：truncated=True / nodes_scanned=已枚举数；
     不传就与旧行为完全一致（老调用方一行都不用改）。"""
+    import 遍历预算 as _预算
     rows = []
-    t0 = time.perf_counter()
+    _b = _预算.预算(budget_ms=budget_ms, mode="hwnd-enum")
 
     def cb(h, lp):
-        if budget_ms and (time.perf_counter() - t0) * 1000.0 > budget_ms:
+        if not _b.tick():
             if isinstance(diag, dict):
-                diag.update(truncated=True, nodes_scanned=len(rows), budget_ms=budget_ms)
+                diag.update(_b.diag(nodes_scanned=len(rows)))
             return False
         c = ctypes.create_unicode_buffer(256)
         u32.GetClassNameW(h, c, 256)
@@ -1135,9 +1119,8 @@ def win32_children(hwnd, budget_ms=None, diag=None):
 
     u32.EnumChildWindows(wt.HWND(hwnd), EnumProc(cb), 0)
     if isinstance(diag, dict):
-        diag.setdefault("truncated", False)
-        diag.setdefault("nodes_scanned", len(rows))
-        diag.setdefault("budget_ms", budget_ms)
+        for _k, _v in _b.diag(nodes_scanned=len(rows)).items():
+            diag.setdefault(_k, _v)
     return rows
 
 
@@ -1376,6 +1359,8 @@ def registered_ports():
 
 def _register_debug_port(port, pid, exe, window, url):
     """web_page_for_window 成功绑定 page 后，登记这个调试端口（覆盖更新）。"""
+    if locate_readonly():
+        return
     try:
         d = _read_debug_ports()
         d[str(port)] = {"pid": pid, "exe": exe or "", "window": (window or "")[:80],
@@ -1388,6 +1373,8 @@ def _register_debug_port(port, pid, exe, window, url):
 
 def _register_debug_port_fail(port, err):
     """端口绑定失败（超时/拒绝/复位，DEAD）时记 last_fail（不覆盖成功记录）。"""
+    if locate_readonly():
+        return
     try:
         d = _read_debug_ports()
         e = d.setdefault(str(port), {})
@@ -1971,6 +1958,45 @@ def _web_gate_refused(action, why, gate_kind, **扩展):
         return _d
 
 
+# ==== 定位层只读闸（2026-12-14 债 locate-persist-side-effects）====
+# 定位（find/resolve/web_*）本该是只读动作，但历史上它会顺手落两份持久状态：
+# 调试端口.json（CDP 绑定成功/失败）与 学习到的元素.json（L0 缓存、视觉/UIA 回填）。
+# 这两处写的开关原来只靠「每个调用点自己记得传 dry / no_write」，新加一条查找路径忘传，
+# dry 试跑就会污染知识库。现在把 dry 提成进程内的显式状态：resolve 一进来就设，
+# 写入函数自己问 locate_readonly()，不再依赖调用点记不记得。
+_LOCATE_DRY = [False]
+
+def locate_readonly():
+    """此刻定位层是否只读（dry 上下文，或 SPINE_LOCATE_READONLY=1 强制全只读）。"""
+    if _LOCATE_DRY[0]:
+        return True
+    return os.environ.get("SPINE_LOCATE_READONLY", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+RECLICK_TOL_PX = 2.0   # 点完复核的像素容差：tag 相同 + 四边最大偏差 <= 2px 才算「还是同一个」
+
+def _same_after_click(el, hit_after):
+    """点完再问「这个点上现在是谁」，把结论整理成 (hit_after, hit_same)。
+
+    2026-12-14（债 locate-post-click-recheck-dupe）：这段原来在 `web_click_selector`
+    与 `web_click` 各写一遍——连 2.0 像素容差、tag 大写比较、`rect_delta` 四舍五入都是
+    各写各的，任一处调容差就会让两条点击路径的「可核对程度」不同。现在容差与判据只留
+    这一份，receipt 字段名（hit_after / hit_same / rect_delta）也在这里定死。
+    返回 None 表示「判不了」（没有 rect / rect 不是四元组），不是「不一样」。
+    """
+    _ha = hit_after or {}
+    _same = None
+    if isinstance(_ha, dict) and _ha.get("tag") and isinstance(_ha.get("rect"), list):
+        try:
+            _der = max(abs(float(_ha["rect"][i]) - float(el["rect"][i])) for i in range(4))
+        except Exception:
+            return _ha, None
+        _same = (str(_ha.get("tag") or "").upper() == str(el.get("tag") or "").upper()) \
+            and _der <= RECLICK_TOL_PX
+        _ha["rect_delta"] = round(_der, 2)
+    return _ha, _same
+
+
 def web_click_selector(win, css_sel, dry=True):
     """按 CSS 选择器 CDP 直点（2026-11-28.33）。只对网页壳有效，点前 STOP 检查照旧。"""
     t0 = time.perf_counter()
@@ -2025,12 +2051,7 @@ def web_click_selector(win, css_sel, dry=True):
             c.close()
         except Exception:
             pass
-    _ha = hit_after or {}
-    _same = None
-    if isinstance(_ha, dict) and _ha.get("tag") and isinstance(_ha.get("rect"), list):
-        _der = max(abs(float(_ha["rect"][i]) - float(el["rect"][i])) for i in range(4))
-        _same = (str(_ha.get("tag") or "").upper() == str(el.get("tag") or "").upper()) and _der <= 2.0
-        _ha["rect_delta"] = round(_der, 2)
+    _ha, _same = _same_after_click(el, hit_after)
     return dict(base, dry=False, clicked=True, click_via="cdp", at=center,
                 css_point=[round(css[0], 1), round(css[1], 1)],
                 hit_after=_ha, hit_same=_same, ms=int((time.perf_counter() - t0) * 1000))
@@ -2171,20 +2192,45 @@ def web_find(win, name, fuzzy=False, timeout_ms=800):
             "bind_ok": bind_ok, "alts_tried": tried, "url": d.get("url")}
 
 
-def _bind_ok(d, win, dpr, scale=None):
-    """CDP page 是否属于这个窗口：screenX/screenY（窗口左上角的 CSS 坐标）×比例 ≈ 窗口 rect 左上角。
+BIND_TOL_PX = 24.0     # 屏幕 px：Chromium 报的 screenX 是窗口「内容原点」，窗口 rect 含边框/阴影
+                       # （实测差 7px）；真属于另一个窗口时差的是整个窗宽，24 足够区分。
 
-    比例优先用视口实测的 scale（客户区反推时它未必等于 dpr）。"""
+
+def _bind_scale(dpr, scale=None):
+    """比例元组。优先用视口实测的 scale——客户区反推时它未必等于 dpr。"""
     sc = scale if scale else (dpr, dpr)
     try:
-        sx, sy = float(sc[0]), float(sc[1])
+        return float(sc[0]), float(sc[1])
     except Exception:
-        sx = sy = float(dpr or 1)
+        _v = float(dpr or 1)
+        return _v, _v
+
+
+def _bind_probe(d, win, dpr, scale=None):
+    """页面是否属于这个窗口 → (ok, diag)。窗口归属判据的唯一实现（债 locate-window-bind-dupe）。
+
+    CDP 的 screenX/screenY 是「这个 page 所在窗口」左上角的 CSS 坐标，乘比例必须等于窗口
+    rect 左上角。只按标题匹配时，同一个页面在两个窗口各开一份会匹配错，换算出来的坐标就整体
+    偏一个窗口的位移（点别处）。容差 BIND_TOL_PX 是**屏幕**像素——两边都先乘回屏幕坐标再比，
+    这样 150% 缩放下容差不会跟着放大（旧内联版按 CSS 像素比，等于容差乘了 scale）。
+    """
+    sx, sy = _bind_scale(dpr, scale)
+    diag = {"sx": d.get("sx"), "sy": d.get("sy"), "scale": [sx, sy], "tol": BIND_TOL_PX}
     try:
-        return (abs(float(d.get("sx", 0)) * sx - float(win["rect"][0])) <= 24
-                and abs(float(d.get("sy", 0)) * sy - float(win["rect"][1])) <= 24)
-    except Exception:
-        return False
+        dx = abs(float(d.get("sx", 0)) * sx - float(win["rect"][0]))
+        dy = abs(float(d.get("sy", 0)) * sy - float(win["rect"][1]))
+    except Exception as e:
+        diag["err"] = repr(e)
+        return False, diag
+    diag.update({"dx": round(dx, 1), "dy": round(dy, 1),
+                 "exp_x": round(float(win["rect"][0]) / sx, 1),
+                 "exp_y": round(float(win["rect"][1]) / sy, 1)})
+    return (dx <= BIND_TOL_PX and dy <= BIND_TOL_PX), diag
+
+
+def _bind_ok(d, win, dpr, scale=None):
+    """只要结论的老入口：_bind_probe 的 bool 面。"""
+    return _bind_probe(d, win, dpr, scale)[0]
 
 
 def _web_one_page(win, page, name, fuzzy, timeout_ms=800):
@@ -2458,17 +2504,14 @@ def _web_pick(win, name, nth, fuzzy=False, pick=None):
     # 乘比例必须等于窗口 rect 左上角。只按标题匹配时，同一个页面在两个窗口各开一份会匹配错，
     # 换算出来的坐标就整体偏一个窗口的位移（点别处）——所以这里再核一次，不符就判 miss。
     d = wf.get("data") or {}
-    try:
-        if d.get("sx") is not None and d.get("sy") is not None:
-            exp_x = float(win["rect"][0]) / float(_sc[0])
-            exp_y = float(win["rect"][1]) / float(_sc[1])
-            # 容差 24 CSS px：Chromium 报的 screenX 是窗口「内容原点」，窗口 rect 是含边框/阴影的外框，
-            # 实测差 7px（DSH/Electron 上就是这样）；真属于另一个窗口时差的是整个窗宽，24 足够区分。
-            if abs(float(d["sx"]) - exp_x) > 24 or abs(float(d["sy"]) - exp_y) > 24:
-                return None, {"why": "同标题 page 属于另一个窗口（screenX/screenY=%.0f/%.0f，期望 %.0f/%.0f），不点"
-                                      % (d["sx"], d["sy"], exp_x, exp_y), "wf": wf, "window_mismatch": True}
-    except Exception:
-        pass
+    if d.get("sx") is not None and d.get("sy") is not None:
+        _bok, _bdiag = _bind_probe(d, win, dpr, _sc)      # 与 _bind_ok 同一判据、同一容差
+        if not _bok:
+            return None, {"why": "同标题 page 属于另一个窗口（screenX/screenY=%r/%r，期望 %r/%r，"
+                                  "差 %r/%r px > 容差 %r），不点"
+                                  % (d.get("sx"), d.get("sy"), _bdiag.get("exp_x"), _bdiag.get("exp_y"),
+                                     _bdiag.get("dx"), _bdiag.get("dy"), BIND_TOL_PX),
+                          "wf": wf, "window_mismatch": True, "bind_diag": _bdiag}
     if not el.get("hit_check"):
         _ax = _web_ax_one(wf, name)          # DOM 自检被覆盖 → 可访问树兜底（2026-11-26）
         if _ax:
@@ -2572,12 +2615,7 @@ def web_click(win, name, nth=0, dry=True, fuzzy=False):
             c.close()
         except Exception:
             pass
-    _ha = hit_after or {}
-    _same = None
-    if isinstance(_ha, dict) and _ha.get("tag") and isinstance(_ha.get("rect"), list):
-        _der = max(abs(float(_ha["rect"][i]) - float(el["rect"][i])) for i in range(4))
-        _same = (str(_ha.get("tag") or "").upper() == str(el.get("tag") or "").upper()) and _der <= 2.0
-        _ha["rect_delta"] = round(_der, 2)
+    _ha, _same = _same_after_click(el, hit_after)
     return dict(base, dry=False, clicked=True, click_via="cdp",
                 at=pick["center"], css_point=[round(css[0], 1), round(css[1], 1)],
                 hit_after=_ha, hit_same=_same,
@@ -2604,15 +2642,14 @@ _L0_KEEP = "_spine_target_l0_v1"
 def _l0_store():
     """缓存容器挂在 sys.modules 上：目标.py 每次被 spec 重新加载也不会把缓存清空
     （服务进程常驻时这就是 L0 能跨任务命中的关键）。"""
-    m = sys.modules.get(_L0_KEEP)
-    if m is None:
+    def _make():
         m = type(sys)(_L0_KEEP)
         m.entries = {}
         m.loaded = False
         m.dirty = False
         m.stat = {"hit": 0, "stale": 0, "miss": 0, "put": 0}
-        sys.modules[_L0_KEEP] = m
-    return m
+        return m
+    return _keep(_L0_KEEP, _make)
 
 
 def _l0_enabled():
@@ -2686,6 +2723,8 @@ def _l0_load():
 
 
 def _l0_save():
+    if locate_readonly():
+        return
     st = _l0_store()
     if not st.dirty:
         return
@@ -2795,9 +2834,7 @@ def validate_point(x, y, want=None, level="strict", sources=None, receipt=None, 
             # explorer.exe 崩溃对话框盖住，落点其实属于 explorer.exe）。
             return False, "落点属于另一个进程（pid %d，目标是 pid %d）——目标被遮挡或挪走" % (np_, ep), "none"
 
-        def _nn(v):
-            # UIA 名字常带装饰：落点回读可能是「/确定」而缓存是「确定」。
-            return (v or "").strip().strip("/\\|·•-—_ ").strip()
+        _nn = _名字.norm   # 判据本体在 名字匹配.py（债 locate-name-match-scatter）
 
         def _agree(a, b):
             # 点出来的元素常常读不到 class/type；一边为空就当「不知道」，不拿它判否。
@@ -2922,7 +2959,7 @@ def _l0_put(win, name, cls_opt, type_opt, nth, fuzzy, rect, center, source, iden
     if _nm_want:
         if not _nm_got:
             return None
-        if _nm_want not in _nm_got and _nm_got not in _nm_want:
+        if not _名字.loose(_nm_want, _nm_got):
             return None
     _l0_load()
     st = _l0_store()
@@ -3171,6 +3208,10 @@ def _lib_load():
 
 
 def _lib_save(d, why):
+    if locate_readonly():
+        return {"action": why, "items": len(d.get("items") or []),
+                "version": d.get("version"), "windows": len(d.get("windows") or {}),
+                "backup": os.path.basename(BACKFILL_BAK), "skipped": "locate_readonly"}
     if not os.path.exists(BACKFILL_BAK):
         try:
             with open(LEARNED, "rb") as f:
@@ -3488,6 +3529,10 @@ def _text_probe(win, needle, timeout_ms=TEXT_TIMEOUT_MS, cap=TEXT_CAP_NODES, ign
     if walk_stop:
         out["walk_truncated"] = True
         out["walk_stop"] = walk_stop
+        # 统一口径（债 locate-dfs-budget-skeleton）：别处用 truncated/truncated_by，这里同义
+        out["truncated"] = True
+        out["truncated_by"] = {"deadline": "budget", "cap": "cap"}.get(walk_stop, walk_stop)
+        out["nodes_scanned"] = seen
     if root is None:
         if walk_stop == "deadline":
             out.update(kind="unsupported",
@@ -3638,15 +3683,7 @@ sys.stdout.flush()
 
 def _text_hard_timeout_ms():
     """硬超时毫秒数；<=0 表示关闭守卫（退回旧行为）。"""
-    env = (os.environ.get("SPINE_TEXT_HARD_TIMEOUT") or "").strip()
-    if not env:
-        return TEXT_HARD_TIMEOUT_MS
-    if env.lower() in ("0", "off", "false", "no"):
-        return 0
-    try:
-        return max(200, min(10000, int(float(env))))
-    except Exception:
-        return TEXT_HARD_TIMEOUT_MS
+    return _守卫.timeout_ms("SPINE_TEXT_HARD_TIMEOUT", TEXT_HARD_TIMEOUT_MS)
 
 
 def text_find_guarded(win, needle, nth=0, timeout_ms=TEXT_TIMEOUT_MS, cap=TEXT_CAP_NODES,
@@ -3657,11 +3694,8 @@ def text_find_guarded(win, needle, nth=0, timeout_ms=TEXT_TIMEOUT_MS, cap=TEXT_C
     调用方照旧走 text_miss 降级。SPINE_TEXT_HARD_TIMEOUT=0 → 与 text_find 完全一致（加 guard=off）。
     hard_ms：调用方给更小的上限（总预算到点时用），不给就用 _text_hard_timeout_ms()。
     """
-    hard = _text_hard_timeout_ms()
-    if hard_ms:
-        # 2026-12-02（t6 审 H1 同源）：这里也曾把 hard_ms 直接当上限，子进程连
-        # 「探测时长 + 启动开销」都跑不完就被杀 → 必然 hard_timeout。至少留够 timeout+launch。
-        hard = max(200, int(hard_ms or 0), int(timeout_ms or 0) + BUDGET_LAUNCH_MS)
+    # 2026-12-02（t6 审 H1 同源）：调用方 hard_ms 不许盖掉 timeout+launch 的余量。
+    hard = _守卫.deadline_ms(_text_hard_timeout_ms(), timeout_ms, BUDGET_LAUNCH_MS, hard_ms)
     if hard <= 0:
         tr = text_find(win, needle, nth, timeout_ms=timeout_ms, cap=cap, ignore_case=ignore_case,
                        collect_nodes=collect_nodes)
@@ -3674,23 +3708,8 @@ def text_find_guarded(win, needle, nth=0, timeout_ms=TEXT_TIMEOUT_MS, cap=TEXT_C
                           "needle": needle, "timeout_ms": timeout_ms, "cap": cap,
                           "ignore_case": bool(ignore_case),
                           "collect_nodes": bool(collect_nodes)}, ensure_ascii=False)
-    tr, err = None, None
-    try:
-        r = subprocess.run([PY, "-c", _TEXT_WORKER_SRC], input=payload.encode("utf-8"),
-                           capture_output=True, timeout=hard / 1000.0,
-                           creationflags=NOSPAWN)
-        txt = (r.stdout or b"").decode("utf-8", "replace")
-        for line in reversed(txt.splitlines()):
-            if line.startswith("__JSON__"):
-                tr = json.loads(line[len("__JSON__"):])
-                break
-        if tr is None:
-            err = "子进程没吐出结果（rc=%s）：%s" % (
-                r.returncode, ((r.stderr or b"").decode("utf-8", "replace") or txt)[-400:])
-    except subprocess.TimeoutExpired:
-        err = "文本层硬超时 %dms：子进程 COM 调用挂死，已杀进程，按 text_miss 降级" % hard
-    except Exception as e:
-        err = "文本层子进程失败：%s: %s" % (type(e).__name__, e)
+    tr, err, _wall = _守卫.run_guarded(_TEXT_WORKER_SRC, payload, hard, "文本层",
+                                      py=PY, creationflags=NOSPAWN)
     if tr is None:
         tr = {"ok": False, "budget_mode": "hard", "hard_ms": hard, "err": err,
               "kind": "hard_timeout" if (err or "").startswith("文本层硬超时") else "helper_error"}
@@ -3738,24 +3757,17 @@ def _scan_named_nodes(win, *, budget_ms=TEXT_RESCAN_BUDGET_MS, cap=TEXT_CAP_NODE
 
     返回 (nodes, diag, err)；diag: ms / nodes_seen / named / truncated / cap / budget_ms。
     """
-    t0 = time.perf_counter()
-    diag = {"ms": 0, "nodes_seen": 0, "named": 0, "truncated": False,
-            "cap": cap, "budget_ms": budget_ms}
+    import 遍历预算 as _预算
+    _b = _预算.预算(budget_ms=budget_ms, cap=cap, mode="uia-bfs")
     try:
         root = _ctrl_of(win)
     except Exception as e:
-        diag["ms"] = int((time.perf_counter() - t0) * 1000)
-        return [], diag, "拿不到窗口控件：%s: %s" % (type(e).__name__, e)
-    out, q, seen = [], [root], 0
+        return [], _b.diag(nodes_seen=0, named=0), "拿不到窗口控件：%s: %s" % (type(e).__name__, e)
+    out, q = [], [root]
     while q:
-        if seen >= cap:
-            diag["truncated"] = True
-            break
-        if (time.perf_counter() - t0) * 1000.0 > budget_ms:
-            diag["truncated"] = True
+        if not _b.tick():
             break
         c = q.pop(0)
-        seen += 1
         try:
             nm = c.Name or ""
         except Exception:
@@ -3767,10 +3779,7 @@ def _scan_named_nodes(win, *, budget_ms=TEXT_RESCAN_BUDGET_MS, cap=TEXT_CAP_NODE
             q.extend(c.GetChildren() or [])
         except Exception:
             pass
-    diag["ms"] = int((time.perf_counter() - t0) * 1000)
-    diag["nodes_seen"] = seen
-    diag["named"] = len(out)
-    return out, diag, None
+    return out, _b.diag(nodes_seen=_b.n, named=len(out)), None
 
 
 def _name_controls(win, needle, deadline_ms=220, cap=TEXT_CAP_NODES + 200):
@@ -3782,7 +3791,9 @@ def _name_controls(win, needle, deadline_ms=220, cap=TEXT_CAP_NODES + 200):
     t0 = time.perf_counter()
     rows, d, err = _scan_named_nodes(win, budget_ms=deadline_ms, cap=cap)
     diag = {"ms": int((time.perf_counter() - t0) * 1000), "nodes_seen": d.get("nodes_seen", 0),
-            "named": d.get("named", 0), "truncated": bool(d.get("truncated"))}
+            "nodes_scanned": d.get("nodes_scanned", d.get("nodes_seen", 0)),
+            "named": d.get("named", 0), "truncated": bool(d.get("truncated")),
+            "truncated_by": d.get("truncated_by")}
     if err:
         diag["ms"] = int((time.perf_counter() - t0) * 1000)
         return [], diag, err
@@ -3798,22 +3809,22 @@ def _name_controls(win, needle, deadline_ms=220, cap=TEXT_CAP_NODES + 200):
     return out, diag, None
 
 
+# 矩形几何的唯一实现在 几何.py（债 locate-geometry-private-helpers，2026-12-14）。
+# 这四个名字保留成薄转发：本文件 4 处调用点不用改，但语义不再各写一遍。
 def _box_area(b):
-    return max(0, b[2]) * max(0, b[3])
+    return _几何.area(b)
 
 
 def _box_has_point(b, x, y, pad=0):
-    return (b[0] - pad) <= x <= (b[0] + b[2] + pad) and (b[1] - pad) <= y <= (b[1] + b[3] + pad)
+    return _几何.has_point(b, x, y, pad)
 
 
 def _box_center(b):
-    return (b[0] + b[2] / 2.0, b[1] + b[3] / 2.0)
+    return _几何.center(b)
 
 
 def _center_dist(a, b):
-    ax, ay = _box_center(a)
-    bx, by = _box_center(b)
-    return ((ax - bx) ** 2 + (ay - by) ** 2) ** 0.5
+    return _几何.center_dist(a, b)
 
 
 def _substr_rows(rows, needle, win):
@@ -4068,16 +4079,14 @@ def _mod_by_path(key, fname):
     都直接失败。实测 `_测试_t12_H3` 这类走 /task 的路径会绕开 vision_locate 的守卫把模型拖回核心。"""
     if fname == "视觉定位.py" and _vision_worker_mode():
         raise RuntimeError("worker 档：核心进程不加载 视觉定位.py（模型在视觉 worker 里）")
-    m = sys.modules.get(key)
-    if m is not None:
+    def _load():
+        import importlib.util as _ilu
+        spec = _ilu.spec_from_file_location(key, os.path.join(HERE, fname))
+        m = _ilu.module_from_spec(spec)
+        m.__name__ = key
+        spec.loader.exec_module(m)
         return m
-    import importlib.util as _ilu
-    spec = _ilu.spec_from_file_location(key, os.path.join(HERE, fname))
-    m = _ilu.module_from_spec(spec)
-    m.__name__ = key
-    spec.loader.exec_module(m)
-    sys.modules[key] = m
-    return m
+    return _keep(key, _load)
 
 
 def _spine_dir():
@@ -4491,6 +4500,7 @@ def resolve(opt):
         except Exception:
             return _json({"ok": False, "why": "nth=%s 不是非负整数" % nth_raw, "next": "--nth 0"}, 2)
     dry = bool(opt.get("dry"))
+    _LOCATE_DRY[0] = dry          # 定位层只读闸：写入函数自己问，不靠调用点传参
     # 2026-11-30：整次查找的总预算（毫秒）。脊髓统.py 传下来；到点就跳过后面更贵的层，
     # 而不是让「视觉冷启 5s / 文本扫描 3s」把一条 find 拖到十几秒。
     try:
@@ -5051,7 +5061,7 @@ def resolve(opt):
                                                                           int(_r0[1] + _r0[3] / 2)],
                              "why": "元素库按 class 借线索命中，但无名，仅供人工确认"})
                         n2 = []
-                    elif _w0 and _w0 not in _nm and _nm not in _w0:
+                    elif _w0 and not _名字.loose(_w0, _nm):
                         why.append("L1(uia): class=%s 唯一命中叫「%s」，和目标「%s」不是一个——这条线索不用"
                                    % (hint.get("class"), _nm, _w0))
                         base["lib_hint_rejected"] = {"class": hint.get("class"), "name": _nm,

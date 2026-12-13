@@ -5,17 +5,20 @@ BASE = _os_spine.environ.get("SPINE_HOME") or _os_spine.path.join(_os_spine.path
 # 用法: python 弧.py --list | python 弧.py <弧名> [--dry]
 import sys, os, json, time, subprocess, threading, contextlib
 
-# ==== DPI 感知（2026-11-20 知鱼知乐补）：保证坐标与截图同坐标系 ====
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+# ==== DPI 感知：唯一入口是 坐标.ensure_aware()（pmv2 → per-monitor → system 三档退路都在那里）====
+# 2026-12-14（债 arc-dpi-third-writer）：这里原来自带一条 shcore.SetProcessDpiAwareness(2)
+# → u32.SetProcessDPIAware() 的 try 链，与 坐标.py / 目标.py 各写一遍，谁先跑谁的生效，
+# 而 rect 全建立在 DPI 感知模式上。现在只调那一个入口。
 try:
-    import ctypes as _dpi_ct
-    try:
-        _dpi_ct.windll.shcore.SetProcessDpiAwareness(2)
-    except Exception:
-        _dpi_ct.windll.user32.SetProcessDPIAware()
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    import 坐标 as _坐标
+    _坐标.ensure_aware()
 except Exception:
     pass
 # ==== DPI 结束 ====
-HERE = os.path.dirname(os.path.abspath(__file__))
 PY = sys.executable
 BASE = os.environ.get("SPINE_HOME") or os.path.join(os.path.expanduser("~"), ".spine")
 SHOTS = os.path.join(BASE, "训练", "ui-detect", "shots", "_手眼")
@@ -25,7 +28,27 @@ NO_WIN = 0x08000000
 # 2026-11-24（审计 #2）：原来 rc=3（STOP 急停）也进「等让位闸松了再试 3 次」的重试循环。
 # click/type/drag/rclick/dbl 不是幂等的——STOP 之后 blindly 重试就是"刹车又自己踩回去"。
 # 现在只有只读步骤允许重试；动手步骤 rc=3 直接停，交给人看。
-NON_IDEMPOTENT = ("click", "type", "drag", "rclick", "dbl", "key", "scroll", "seq", "arc")
+# 2026-12-14（债 arc-dead-code-manual-lists）：原来三份清单（NON_IDEMPOTENT / BLOCKER_KINDS /
+# _EFFECT_KINDS）各自手写，加一种 do 忘了登记就静默不过闸、不量 effect。现在只登记这一张表，
+# 三个派生集合从它取；加新 do 只改这里一行，漏了会在 _STEP_KINDS 里明显缺项。
+#   moves   = 会动界面，失败不许重放（NON_IDEMPOTENT）
+#   blocker = 动手前要过突发阻挡
+#   effect  = 跑完要量「界面变没变」
+_STEP_KINDS = {
+    "click":  (True,  True,  True),
+    "type":   (True,  True,  True),
+    "key":    (True,  True,  True),
+    "scroll": (True,  True,  True),
+    "window": (False, True,  True),
+    "drag":   (True,  True,  False),
+    "rclick": (True,  True,  False),
+    "dbl":    (True,  True,  False),
+    "seq":    (True,  False, False),
+    "arc":    (True,  False, False),
+}
+NON_IDEMPOTENT = tuple(k for k, f in _STEP_KINDS.items() if f[0])
+BLOCKER_KINDS = tuple(k for k, f in _STEP_KINDS.items() if f[1])
+_EFFECT_KINDS = tuple(k for k, f in _STEP_KINDS.items() if f[2])
 
 def log(m): print(m, flush=True)
 
@@ -538,7 +561,7 @@ STOP_PATH = os.path.join(BASE, "STOP")
 # 默认开；SPINE_BLOCKER=0 一键回退到旧行为（只有 查弹窗.py 那层白名单拦截）。
 BLOCKER_ON = (os.environ.get("SPINE_BLOCKER", "1") != "0")
 BLOCKER_SCRIPT = os.path.join(HERE, "突发阻挡.py")
-BLOCKER_KINDS = ("key", "type", "scroll", "click", "window", "drag", "rclick", "dbl")
+# BLOCKER_KINDS 已在文件头 _STEP_KINDS 派生（债 arc-dead-code-manual-lists）
 
 
 def blocker_clear(st, kind, dry=False):
@@ -616,17 +639,53 @@ def blocker_after(st, kind):
     return "；".join(bad)
 
 
+_WARN = []          # 观测/归属失败留痕（_warn 写，warns() 读）
+_WARN_CAP = 50
+
+
+def _warn(where, e):
+    """观测/归属失败留痕。**不改控制流**——该降级还降级，只保证回执里看得见。
+
+    2026-12-14 债 arc-swallows-observability：弧里几十处 `except Exception` 是必要的兜底
+    （拿不到帧、记不上账都不该让整条弧崩），但它们吞的恰恰是「观测与归属」——
+    最需要留痕的地方。这里留一条：谁、在哪一步、什么错；回执带 warns 字段。
+    """
+    try:
+        item = {"where": str(where)[:40], "err": str(e)[:120]}
+        if len(_WARN) < _WARN_CAP:
+            _WARN.append(item)
+        return item
+    except Exception:
+        return None
+
+
+def warns():
+    """本次运行收集到的观测/归属失败（回执用，只读副本）。"""
+    return list(_WARN)
+
+
 def _state_ok(st):
-    """这一步执行完之后应该成立的状态，现在还在不在？（只读）"""
+    """这一步执行完之后应该成立的状态，现在还在不在？（只读）
+
+    返回三态：True 成立 / False 不成立 / **None 复核本身没跑成**。
+    2026-12-14 债 act-arc-stateok-proof-fail-true：原来验.py 抛异常一律 `return True`，
+    「复核坏了」被读成「状态都还在」，plan_resume 于是从断点硬续到未知状态。
+    `验.py` 的退出码约定：0=成立、1=不成立、2=谓词写错/参数错（复核没跑成）。
+    """
     exp = st.get("expect")
     if exp:
         try:
             rv = subprocess.run([PY, os.path.join(HERE, "验.py"), exp, "--timeout", "0"],
                                 capture_output=True, text=True, encoding="utf-8", errors="replace",
                                 env=ENV, creationflags=NO_WIN, timeout=30)
-            return rv.returncode == 0
-        except Exception:
+        except Exception as e:
+            _warn("state_ok/验.py", e)
+            return None                      # 起不来/超时：不知道，不是「成立」
+        if rv.returncode == 0:
             return True
+        if rv.returncode == 2:
+            return None                      # 谓词写错/参数错：复核没跑成
+        return False
     ttl = st.get("title")
     if ttl:
         titles = ttl if isinstance(ttl, list) else [ttl]
@@ -634,8 +693,8 @@ def _state_ok(st):
             try:
                 if find_window(t):
                     return True
-            except Exception:
-                pass
+            except Exception as e:
+                _warn("state_ok/find_window", e)
         return False
     return True
 
@@ -644,6 +703,7 @@ def plan_resume(steps, start):
     """续跑前重定位（2026-11-24 captain：13/13「从断点硬续」全失败）。
     规则：断点前最近的 launch/wait_window/wait_process 是状态锚点；从锚点往断点复查，
     第一个不成立的地方就是要接的地方——不成立的是锚点就从锚点重做，是普通步就退回锚点。
+    **复核没跑成（None）一律退回最近锚点**并说明原因，不猜「状态还在」。
     返回 (from_step, why)。"""
     anchors = [i for i, s in enumerate(steps, 1)
                if s.get("do") in ("launch", "wait_window", "wait_process")]
@@ -653,10 +713,20 @@ def plan_resume(steps, start):
     a = cand[-1]
     for i in range(a, start):
         s = steps[i - 1]
-        if s.get("do") in ("launch", "wait_window", "wait_process") and not _state_ok(s):
+        if s.get("do") not in ("launch", "wait_window", "wait_process"):
+            continue
+        ok = _state_ok(s)
+        if ok is None:
+            return a, ("第 %d 步(%s)的状态复核没跑成（验.py 异常/谓词错），"
+                       "不猜状态，退回最近锚点 %d" % (i, s.get("do"), a))
+        if not ok:
             return i, "第 %d 步(%s)的状态不成立了，从它重做" % (i, s.get("do"))
     for i in range(a, start):
-        if not _state_ok(steps[i - 1]):
+        ok = _state_ok(steps[i - 1])
+        if ok is None:
+            return a, ("第 %d 步的状态复核没跑成（验.py 异常/谓词错），"
+                       "不猜状态，退回最近锚点 %d" % (i, a))
+        if not ok:
             return a, "第 %d 步的状态不成立，退回最近锚点 %d" % (i, a)
     return start, "前序状态都在，从断点 %d 接" % start
 
@@ -668,12 +738,32 @@ def stop_requested():
 
 def gate_allows(wait_seconds=12):
     """通用让位闸：她在动键鼠就等一会儿，仍不让就返回 False（整条弧停）。
-    2026-11-22：原来只有 click 走 点到位 才带闸，key/type/scroll 那些没统一问闸门。"""
+    2026-11-22：原来只有 click 走 点到位 才带闸，key/type/scroll 那些没统一问闸门。
+
+    2026-12-14（债 arc-own-yield-gate-spawn）：原来**每一轮**都 `subprocess.run([PY,
+    闸门.py, check])` 冷启一次解释器——一步 200~400ms，等位最多 12 轮就是 ~5s，全花在
+    起进程上。闸门.py 是叶子模块（只用 ctypes + 锁回执，不拉 uiautomation），进程内直调
+    `check()` 与 spawn 判的是同一个函数、同一份读数；判据一行没改，只是不再起进程。
+    import 失败（缺模块/被裁剪）才退回 spawn，行为照旧。"""
+    g = None
+    try:
+        import 闸门 as _G
+        g = _G
+    except Exception as _e:
+        log("  让位闸直调不可用（%r），退回 spawn" % (_e,))
     for i in range(max(1, int(wait_seconds))):
-        r = subprocess.run([PY, os.path.join(HERE, "闸门.py"), "check"],
-                           capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           env=ENV, creationflags=NO_WIN, timeout=20)
-        if r.returncode == 0:
+        if g is not None:
+            try:
+                rc, _why = g.check()
+            except Exception as _e:
+                log("  让位闸判定异常（%r），按拒绝处理" % (_e,))
+                return False
+        else:
+            r = subprocess.run([PY, os.path.join(HERE, "闸门.py"), "check"],
+                               capture_output=True, text=True, encoding="utf-8", errors="replace",
+                               env=ENV, creationflags=NO_WIN, timeout=20)
+            rc = r.returncode
+        if rc == 0:
             return True
         if i == 0:
             log("  让位：她正在用键鼠，等一等（最多 %ds）" % wait_seconds)
@@ -683,7 +773,7 @@ def gate_allows(wait_seconds=12):
 
 # 2026-11-26（25.17 之后）：给每步加「效果」观察值——点完界面到底变没变。
 # 和 脊髓统.py 的 effect 同义（screen/none），只是这里用坐标点击/键/滚轮，回执里没有 effect 字段。
-_EFFECT_KINDS = ("click", "window", "type", "key", "scroll")
+# _EFFECT_KINDS 已在文件头 _STEP_KINDS 派生（债 arc-dead-code-manual-lists）
 
 
 # 2026-11-26 第三版（三版才稳，前两版的坑都留着当记录）：
@@ -719,7 +809,8 @@ def _grab_gray(box=None):
         from PIL import ImageGrab
         im = ImageGrab.grab(bbox=box, all_screens=True) if box else ImageGrab.grab(all_screens=True)
         return im.convert("L")
-    except Exception:
+    except Exception as e:
+        _warn("grab_gray", e)          # 拿不到帧 → 判据会降级，必须留痕
         return None
 
 
@@ -734,7 +825,8 @@ def _gray_diff(a, b):
         m = d.point(lambda v: 255 if v > 16 else 0)
         hist = m.histogram()
         return hist[255], d.size[0] * d.size[1]
-    except Exception:
+    except Exception as e:
+        _warn("gray_diff", e)          # 量不到 → (None,0)，别让判据静默成 unknown
         return None, 0
 
 
@@ -850,9 +942,12 @@ def _arc_body_pass(name, dry=False, start=1):
                                env=ENV, creationflags=NO_WIN, timeout=60)
             except Exception:
                 pass
-        if arc_careful and st.get("do") in ("type", "key"):   # 弧只有 type/key 这两种会动界面
+        # 2026-12-14（债 arc-step-kinds）：原来这里写死 ("type", "key") 并注「弧只有 type/key 两种
+        # 会动界面」——与 _STEP_KINDS 的登记矛盾（click/scroll/drag/rclick/dbl/seq/arc 都会动）。
+        # 判据改成派生的 _EFFECT_KINDS（会动界面），加新 do 只改 _STEP_KINDS 一行。
+        if arc_careful and st.get("do") in _EFFECT_KINDS:
             log("  [careful] 等界面稳定…")
-            subprocess.run([PY, os.path.join(HERE, "手眼.py"), "stable"], capture_output=True, creationflags=0x08000000, timeout=60)
+            subprocess.run([PY, os.path.join(HERE, "手眼.py"), "stable"], capture_output=True, creationflags=NO_WIN, timeout=60)
         kind = st.get("do")
         t0 = time.time()
         ok = True; note = ""
@@ -896,8 +991,8 @@ def _arc_body_pass(name, dry=False, start=1):
                                     {"step_kind": kind, "blocker": blocker_phase,
                                      "blocker_ok": okb, "note": det[:120]},
                                     None, False, note_stop[:160], 0.0)
-                except Exception:
-                    pass
+                except Exception as e:
+                    _warn("real_event/arc_break_stop", e)
                 # 2026-12-13 fix（问题 arc-stop-path-crashes ②）：这里原来是 `return 1`，
                 # 而本函数其余出口一律返回 {"rc":…}，上层 _run_arc_body 走 r.get("rc",1)
                 # 当场 AttributeError（int 没有 get）——安全刹车变成未捕获异常、弧表停在半途。
@@ -931,12 +1026,12 @@ def _arc_body_pass(name, dry=False, start=1):
             # t18（2026-11-24）：落归属记录，弧结束的 finally 与 收尾清扫.py 靠它只关「我们自己起的」
             if launched_pid:
                 try:
-                    import 卫生
+                    import 进程归属 as 卫生
                     卫生.record_launch(launched_pid, st["path"],
                                        title=(TMP_STEM + ".txt") if st.get("tmpfile") else "",
                                        run_id=os.environ.get("SPINE_RUN_ID", ""))
-                except Exception:
-                    pass
+                except Exception as e:
+                    _warn("record_launch/launch", e)
         elif kind == "wait_window":
             hits = None
             titles = st["title"] if isinstance(st.get("title"), list) else [st.get("title")]
@@ -951,15 +1046,15 @@ def _arc_body_pass(name, dry=False, start=1):
             # 用唯一标题找回真实 pid 并补一条归属记录，卫生收尾/巡扫才知道「这个 pid 里有我们的窗口」。
             if ok and launched_pid:
                 try:
-                    import 卫生
+                    import 进程归属 as 卫生
                     if not 卫生.alive(launched_pid):
                         for _h, _p, _t in 卫生.find_by_title(titles):
                             if _p and _p != launched_pid:
                                 卫生.record_launch(_p, st.get("path") or "", title=_t[:80],
                                                    run_id=os.environ.get("SPINE_RUN_ID", ""))
                                 break
-                except Exception:
-                    pass
+                except Exception as e:
+                    _warn("record_launch/wait_window", e)
         elif kind == "wait_process":
             # 按 exe 名等「有可见窗口」的进程，并把真实标题学回来（记进 运行\弧学习.json，不写 弧.json）
             exe = st["exe"]
@@ -1034,7 +1129,7 @@ def _arc_body_pass(name, dry=False, start=1):
             # 标题带 * 的未保存窗不碰（关它会弹保存框＝替她做决定）
             want = st.get("title") or TMP_STEM
             try:
-                import 卫生
+                import 进程归属 as 卫生
                 all_hits = 卫生.find_by_title(want)
                 hits = [x for x in all_hits if not 卫生.is_unsaved(x[2])]
                 if not dry:
@@ -1095,8 +1190,8 @@ def _arc_body_pass(name, dry=False, start=1):
             r = subprocess.run([PY, os.path.join(HERE, "动.py"), "scroll", str(amt)],
                                capture_output=True, text=True, encoding="utf-8", errors="replace",
                                env=ENV, creationflags=NO_WIN, timeout=60)
-            r2 = type("X", (), {"returncode": r.returncode})()
-            r = r2; ok = r.returncode == 0; note = "scroll" + ("" if ok else " rc=%d" % r.returncode)
+            ok = r.returncode == 0
+            note = "scroll" + ("" if ok else " rc=%d" % r.returncode)
         elif kind == "verify":
             # 只验不点：目标状态回读（窗口/控件/数据三层可用 all:& 串起来）
             exp = st.get("expect", "")
@@ -1173,7 +1268,15 @@ def _arc_body_pass(name, dry=False, start=1):
         if (not ok) and kind in NON_IDEMPOTENT:
             # 动手步骤失败（含 rc=3 STOP 急停）：不重试。重试只对只读步骤有意义（见 NON_IDEMPOTENT 注释）
             log("  %d 不重试：%s 不是幂等步骤（note=%s）" % (i, kind, str(note)[:80]))
-        while (not ok) and kind not in NON_IDEMPOTENT and ("闸门" in note or "gate" in note.lower() or "rc=3" in note) and gate_retry < 3:
+        # 2026-12-14（债 arc-step-kinds）：原条件是 `kind not in NON_IDEMPOTENT and 闸字样`——
+        # kind 既然已排除会动界面的步骤，剩下能进来的只读步本来就不碰界面，闸不会挡它，等于
+        # 每轮白等 3s×3；而唯一真重放的 scroll 自己就在 NON_IDEMPOTENT 里，永远进不来。
+        # 现在按事实判：闸挡 = 本步一个字节都没发出去，于是「因闸被挡」才需要再问闸；
+        # 问通了只把结论记进 note，**不**在这里重放（各 kind 的命令构造不在这段）——
+        # 重放能力此前只有 scroll 一条且是死的，删掉它，别留一个进门不去的特例。
+        _gate_blocked = ("闸门" in note or "让位闸" in note or "闸拒绝" in note
+                         or "gate" in note.lower() or "rc=3" in note)
+        while (not ok) and _gate_blocked and gate_retry < 3:
             gate_retry += 1
             time.sleep(3)
             r = ps1("& '" + os.path.join(HERE, "动作.ps1") + "' -Action probe")
@@ -1186,9 +1289,9 @@ def _arc_body_pass(name, dry=False, start=1):
                 gate_block = "probe 实测 gate=false（%s）：%s" % (_pg["src"], _pg["why"] or "闸未给原因")
                 log("  %d 让位闸拦下，不重试：%s" % (i, gate_block))
                 break
-            if kind == "scroll":
-                r2 = ps1("& '" + os.path.join(HERE, "动作.ps1") + "' -Action scroll -Direction " + st.get("dir", "down") + " -Amount " + str(st.get("amount", 3)))
-                ok = r2.returncode == 0
+            gate_block = ""          # 闸已松：留着下一轮/上层决定要不要重跑本步
+            note = "%s｜闸已松（重探 %d 次后）" % (note, gate_retry)
+            break
         if gate_block:
             note = "让位闸拦下（%s）｜%s" % (gate_block, note)
         # ==== 2026-11-26：effect 观察值 ====
@@ -1278,8 +1381,8 @@ def _arc_body_pass(name, dry=False, start=1):
             真实事件.record("arc_step", str(arc.get("name", name)), st.get("x"), st.get("y"),
                             None, None, None, _i, None, bool(ok), str(note)[:200],
                             (time.time() - t0) * 1000.0)
-        except Exception:
-            pass
+        except Exception as e:
+            _warn("real_event/arc_step", e)
         if not ok:
             # 链断点单独一条：哪条弧、第几步断的、前面几步都成过（给「失败后能不能续」做统计）
             try:
@@ -1287,8 +1390,8 @@ def _arc_body_pass(name, dry=False, start=1):
                 真实事件.record("arc_break", arc.get("name", name), None, None, None, None, None,
                                 {"step_kind": kind, "note": str(note)[:120]}, None, False,
                                 str(note)[:200], (time.time() - t0) * 1000.0)
-            except Exception:
-                pass
+            except Exception as e:
+                _warn("real_event/arc_break", e)
             _recover_log({"ok": False, "why": str(note), "effect": effect}, kind,
                          json.dumps(st, ensure_ascii=False), str(note), target=None, step=i)
             return {"rc": 1, "step": i, "kind": kind, "st": st, "note": str(note), "effect": effect}
@@ -1375,12 +1478,14 @@ def run_arc(name, dry=False):
 def _run_arc_inner(name, dry=False):
     """外层（t18）：成功/失败/中断/STOP 都在 finally 收掉本次弧启动的应用——生产弧同样生效。
     SPINE_AUTOCLEAN=0 可临时关掉（只跑弧、不收尾）。"""
-    if os.environ.get("SPINE_AUTOCLEAN", "1") == "0":
+    # 2026-12-14（债 arc-hygiene-shim-dead）：dry 只推演，不许碰界面——收尾那步会发 WM_CLOSE，
+    # 所以 dry 一律跳过整个自动收尾（以前 dry 也会走进去，只是被 AttributeError 吞了）。
+    if dry or os.environ.get("SPINE_AUTOCLEAN", "1") == "0":
         return _run_arc_body(name, dry)
     run_id = "%s#%s-%s" % (name, time.strftime("%Y%m%d-%H%M%S"), os.getpid())
     os.environ["SPINE_RUN_ID"] = run_id
     try:
-        import 卫生
+        import 进程归属 as 卫生
         卫生.begin_run(run_id)   # 弧开始前快照窗口/pid，只关「弧启动后新出现的」
     except Exception:
         pass
@@ -1388,7 +1493,7 @@ def _run_arc_inner(name, dry=False):
         return _run_arc_body(name, dry)
     finally:
         try:
-            import 卫生
+            import 进程归属 as 卫生
             res = 卫生.close_run(run_id)
             if res.get("closed"):
                 log("  卫生：收掉本次弧启动的 %d 个应用（释放 %.1f MB）" % (res["closed"], res["freed_mb"]))

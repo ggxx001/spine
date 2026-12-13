@@ -144,12 +144,12 @@ def _box_of(window_title, box):
     return [x, y, x + w, y + h], None
 
 
-def _grab(l, t, r, b):
-    """屏幕一块 → PIL.Image（实现见 抓屏.py）；抓不到返回 None。"""
-    return 抓屏.抓成PIL((l, t, r, b))
+def _norm_loose(s):
+    """宽松归一化：去标点/空白后 lower，只用于相似度比较。
 
-
-def _norm(s):
+    不返回下标映射（要映射去用 识屏._norm_with_index）——两者原本同名不同义，
+    2026-12-14 改名分开（债 locate-ocr-grab-norm-duplicate）。
+    """
     s = str(s or "")
     for ch in " \t\r\n　:：·.,，。-—_|/\\()（）[]【】'\"“”‘’":
         s = s.replace(ch, "")
@@ -157,7 +157,7 @@ def _norm(s):
 
 
 def _sim(want, text):
-    a, b = _norm(want), _norm(text)
+    a, b = _norm_loose(want), _norm_loose(text)
     if not a or not b:
         return 0.0
     if a == b:
@@ -364,7 +364,8 @@ def locate(want, window_title=None, box=None, topk=5, use_yolo=True, budget_ms=N
 
     t0 = time.time()
     try:
-        im = im0 if im0 is not None else _grab(l, t, r, b)
+        # 2026-12-14 债 locate-ocr-grab-norm-duplicate：_grab 薄壳已删，直接调 抓屏 的唯一实现。
+        im = im0 if im0 is not None else 抓屏.抓成PIL((l, t, r, b))
     except Exception as e:
         return _bad(out, "unknown", "截屏失败：%s" % e, t_start)
     stages["capture_ms"] = int((time.time() - t0) * 1000)

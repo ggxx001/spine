@@ -184,6 +184,47 @@ def inject(receipt, verb, schema=None):
     return receipt
 
 
+_UNSET = object()
+
+
+def norm_ms(v):
+    """耗时的唯一口径（毫秒整数，非负）。
+
+    2026-12-14 债 events-emit-fields-vs-receipt：`事件流._ms` 与 `回执.build` 原来各写一份
+    ——一边 None/bool→None、负数→None、`int(float(v))`；另一边只要不是 None 就 `int(ms)`
+    （负数留着、True 变 1、字符串直接抛）。同一次调用在事件流里报 0、在回执里报 -5，
+    HUD 与 /metrics 就对不上。现在两处都走这里。
+    """
+    try:
+        if v is None or isinstance(v, bool):
+            return None
+        n = int(float(v))
+        return n if n >= 0 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def build(verb, layer, ok, why="", state=_UNSET, ms=None, **extra):
+    """动作层回执的唯一构造点（2026-12-14 债 act-receipt-missing-layer-contract-state）。
+
+    contract / layer / state 三字段不再靠每个出口自己记得写：
+      ok=True 且没显式给 state → state=True；ok=False 且没给 → state=False。
+    要表达三态里的 null（「不适用/没读到」）就显式传 state=None——这里不把 None 折成 False。
+    verb 与 layer 是必填位置参数：回执必须能说出「谁在哪一层、做了什么」。
+    只做字段拼装，不校验（热路径）：校验走 validate()，补 api_version 走 inject()。
+    """
+    d = {"ok": bool(ok), "verb": verb, "layer": layer,
+         "contract": api_version(),
+         "state": (bool(ok) if state is _UNSET else state)}
+    if why:
+        d["why"] = why
+    _m = norm_ms(ms)
+    if _m is not None:
+        d["ms"] = _m
+    d.update(extra)
+    return d
+
+
 def _main(argv):
     args = list(argv)
     path = None

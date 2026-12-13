@@ -2,13 +2,13 @@
  "api_version": "spine-receipt/1",
  "contract": "spine-receipt/1",
  "title": "脊髓回执公开契约 schema v1",
- "updated": "2026-12-11",
+ "updated": "2026-12-14",
  "notes": [
   "api_version 是唯一来源：回执.py、指标.py/stats 都从这里读，不写第二份常量；本文件与 contract 同值，避免两套版本号漂移。加载时 schema_problems 会拒绝「顶层改了、contract 或 fields.api_version.const 没跟上」的半改版本。",
   "只冻结公开字段。动词内部字段（rows/evidence/effect/...）允许出现，默认模式放行；strict 模式才拒多余字段。",
   "校验默认关闭（热路径只注入 api_version/verb）；SPINE_SCHEMA_CHECK=1 或显式参数才做全量校验。",
   "折叠白名单 fold.keep 必须含 api_version 与 verb —— 大回执折叠后版本和动词还得看得见。",
-  "verbs 是派生清单，不是来源：唯一来源是 脊髓统.py 的 _VERB_TABLE（quick=True 的动词），由 动词来源.py 单向给出；指标.py / 能力表.py / 契约测试.py / spine_mcp.py 都从同一条路取。改动词先改表，本文件 verbs 与 fields.verb.enum 随之对齐。",
+  "verbs 是派生清单，不是来源：唯一来源是 脊髓统.py 的 _VERB_TABLE 里 dispatch 的动词（quick 只是 --help 展示子集，不代表可回执的范围），由 动词来源.py 单向给出；指标.py / 能力表.py / 契约测试.py / spine_mcp.py 都从同一条路取。改动词先改表，本文件 verbs 与 fields.verb.enum 随之对齐。2026-12-14 债 ability-capability-list-drift：原口径写 quick=True(45)，使 os/verbs/window/list-windows/pixeldiff/pixel/menupath 七个可回执动词在 strict 校验下被判 enum_mismatch；已改为 dispatch 全集(52)。",
   "2026-12-11（fix-core-4）：mem 已恢复。上一路 issue-repair T2 把 mem 当幻动词删了，方向反了——mem 是 2026-12-08 节点 50989bb3 交付的任务工作记忆，12-09 改动把实现整段丢了（脊髓统.py mem 段 + 任务.py scratch 层），只剩清单里几行。现在按 12-08 备份补齐实现（_VERB_TABLE 加 quick=True 的 mem 行，dispatch 在 sense 之后），本文件 verbs 与 fields.verb.enum 只是跟着单一来源回来，不是新的手抄来源。"
  ],
  "verbs": [
@@ -56,7 +56,14 @@
   "ps",
   "sense",
   "lease",
-  "mem"
+  "mem",
+  "os",
+  "verbs",
+  "window",
+  "list-windows",
+  "pixeldiff",
+  "pixel",
+  "menupath"
  ],
  "fields": {
   "api_version": {
@@ -112,7 +119,14 @@
     "ps",
     "sense",
     "lease",
-    "mem"
+    "mem",
+    "os",
+    "verbs",
+    "window",
+    "list-windows",
+    "pixeldiff",
+    "pixel",
+    "menupath"
    ],
    "desc": "产生这份回执的动词"
   },

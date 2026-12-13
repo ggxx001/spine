@@ -16,7 +16,8 @@ library 只写 宏\ 下的模板/索引，不改引擎文件（弧.py / 脊髓�
 import argparse, contextlib, glob, io, json, os, re, statistics, subprocess, sys, tempfile, time
 
 SP = os.path.dirname(os.path.abspath(__file__))
-RE = os.path.join(os.path.join(BASE, "D:", "嘎嘎大鱼"), "训练", "ui-detect", "真实事件")
+import 子进程尾 as _尾  # 债 flow-subprocess-json-tail-parse-dup：stdout 末个 JSON 回执只在这一处解析
+RE = os.path.join(os.path.join(BASE), "训练", "ui-detect", "真实事件")
 ARCF = os.path.join(SP, "弧.json")
 OUTD = os.path.join(SP, "宏")
 # 2026-12-13（flow-danger-verb-lists-divergent）：写/危险/可重做只查 动词属性.py，本文件不再自带名单。
@@ -172,21 +173,39 @@ def _step_to_op(st):
     return op
 
 
-def compile_arc(name, out=None, dry=False, window=None):
+def _arc_ops(name, window=None):
+    """弧名 → (ops, skipped, arcs, near)。唯一实现（债 flow-macro-compile-duplicated，2026-12-14）。
+
+    `compile_arc` 与 `_lib_compile` 原来各写一遍：取弧、判空、`_step_to_op` 过滤、窗口
+    `setdefault`。两处跳过判定与产物字段一旦改一处就分叉。现在都从这里取；
+    `_step_to_op` 每步只调一次（原来 ops 与 skipped 各算一遍）。
+    找不到弧时返回 `(None, None, arcs, near)`，`near` 是名字前四字相近的候选。
+    """
     arcs = _arc_names()
     a = arcs.get(name)
     if not a:
         near = [n for n in arcs if name and name[:4] in (n or "")]
-        print(json.dumps({"ok": False, "why": "没有这条弧", "near": near}, ensure_ascii=False))
-        return 2
-    steps = a.get("steps") or []
-    ops = [op for op in (_step_to_op(s) for s in steps) if op]
+        return None, None, arcs, near
+    ops, skipped = [], []
+    for st in (a.get("steps") or []):
+        op = _step_to_op(st)
+        if op is None:
+            skipped.append(st.get("do"))
+        else:
+            ops.append(op)
     # 弧里每个动作都跑在「这条弧自己的窗口上下文」里，脊髓统的 CLI 不会继承这个上下文；
     # 编译时必须把窗口显式写进每个动作，否则 scroll/click 会以「缺 --window」被拒。
     if window:
         for op in ops:
             op.setdefault("window", window)
-    skipped = [s.get("do") for s in steps if _step_to_op(s) is None]
+    return ops, skipped, arcs, None
+
+
+def compile_arc(name, out=None, dry=False, window=None):
+    ops, skipped, _arcs, near = _arc_ops(name, window)
+    if ops is None:
+        print(json.dumps({"ok": False, "why": "没有这条弧", "near": near}, ensure_ascii=False))
+        return 2
     payload = {"arc": name, "ops": ops, "skipped": skipped,
                "note": "只编动手步骤；launch/wait_window/verify/close_window 这类等界面的事留在弧里做"}
     p = out or os.path.join(OUTD, ((name.replace("\\", "_").replace("/", "_")[:40]) or "arc") + ".ops.json")
@@ -203,8 +222,16 @@ def compile_arc(name, out=None, dry=False, window=None):
         # key/type 没有 --dry（真发键、真打字），所以含这两类动词时只做静态校验，绝不执行
         unsafe = [o["do"] for o in ops if o["do"] in ("key", "type", "msg", "drag")]
         if unsafe:
-            res["dry_run"] = {"mode": "static_only", "why": "含 %s，无 --dry 语义，不执行" % ",".join(sorted(set(unsafe))),
-                              "n_ops": len(ops)}
+            # 2026-12-14 债 act-macro-dry-static-only：不再只给一句 mode——把「哪几步不可预演、
+            # 为什么、能预演几步」列成显式清单，改一次参数不用先真跑一遍才知道覆盖到哪。
+            _blocked = [{"i": i, "do": o.get("do"), "why": "该动词没有 --dry 语义（会真发键/真打字/真拖/发消息）"}
+                        for i, o in enumerate(ops) if o.get("do") in ("key", "type", "msg", "drag")]
+            res["dry_run"] = {"mode": "static_only",
+                              "why": "含 %s，无 --dry 语义，不执行" % ",".join(sorted(set(unsafe))),
+                              "n_ops": len(ops),
+                              "not_previewable": _blocked,
+                              "previewable_n": max(0, len(ops) - len(_blocked)),
+                              "hint": "要整条预演：删掉/替换这些步再 dry；它们只能在真跑时验证"}
             print(json.dumps(res, ensure_ascii=False))
             return 0
         flat = []
@@ -233,8 +260,31 @@ _CLICKY = ("click", "rclick", "dbl", "hover", "drag")
 # 脊髓统里支持 --handle 的点击类动词（drag 不支持 --handle，走 v2 慢路）
 _HANDLE_CLICKY = ("click", "rclick", "dbl", "hover")
 
+def _env_on(name, default=True):
+    """宏自己的开关口径（与 序列._env_flag 同一张真值表）：没设=默认；0/off/false/no=关；其余=开。
+
+    2026-12-14（债 flow-config-scattered-env-reads）：原来三处各写各的（一处 `!= "0"`、
+    一处 `== "1"`、一处 `!= "1"`），同一个「开」在不同变量上含义都不一样。
+    """
+    v = os.environ.get(name)
+    if v is None or str(v).strip() == "":
+        return bool(default)
+    return str(v).strip().lower() not in ("0", "off", "false", "no")
+
+
+def _env_float(name, default):
+    """浮点型开关（如 SPINE_LOCK_WAIT_S）：设了就用，没设/解析不了用默认。"""
+    v = os.environ.get(name)
+    if v is None or str(v).strip() == "":
+        return float(default)
+    try:
+        return float(v)
+    except Exception:
+        return float(default)
+
+
 def _handle_mode():
-    return os.environ.get("SPINE_MACRO_HANDLE", "1") != "0"
+    return _env_on("SPINE_MACRO_HANDLE", True)
 
 def _dpi_scale():
     try:
@@ -266,13 +316,7 @@ def _live_probe(op):
         r = subprocess.run([sys.executable, "-X", "utf8", os.path.join(SP, "目标.py"), "resolve",
                             "--window", str(op["window"]), "--name", str(op["name"])],
                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
-        tail = (r.stdout or "").strip().splitlines()
-        d = {}
-        for L in reversed(tail):
-            try:
-                d = json.loads(L); break
-            except Exception:
-                continue
+        d = _尾.last_json(r.stdout) or {}
         cen = d.get("center") or d.get("at")
         return {"rc": r.returncode, "ok": bool(d.get("ok")), "at": cen, "rect": d.get("rect"),
                 "why": d.get("why"), "ms": d.get("ms"), "via": "resolve"}
@@ -286,14 +330,7 @@ def _live_probe(op):
             args += ["--" + k, str(v)]
     args.append("--dry")
     r = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
-    tail = (r.stdout or "").strip().splitlines()
-    d = {}
-    for L in reversed(tail):
-        try:
-            d = json.loads(L)
-            break
-        except Exception:
-            continue
+    d = _尾.last_json(r.stdout) or {}
     res = d.get("resolved") or {}
     return {"rc": r.returncode, "ok": bool(d.get("ok")), "at": d.get("at") or res.get("center"),
             "rect": res.get("rect"), "why": d.get("why"), "ms": d.get("ms")}
@@ -309,14 +346,7 @@ def _bake_probe(op):
             _args += ["--by", str(op["by"])]  # 网页/Electron 目标必须显式 --by web，否则 auto 不走网页层
         r = subprocess.run(_args,
                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
-        tail = (r.stdout or "").strip().splitlines()
-        d = {}
-        for L in reversed(tail):
-            try:
-                d = json.loads(L)
-                break
-            except Exception:
-                continue
+        d = _尾.last_json(r.stdout) or {}
         res = d.get("resolved") or {}
         return {"rc": r.returncode, "ok": bool(d.get("ok")), "at": d.get("at") or res.get("center"),
                 "rect": res.get("rect"), "handle": d.get("handle"), "by": res.get("by"),
@@ -332,14 +362,7 @@ def _probe_handle(op, handle, refind=False):
     if refind:
         args += ["--refind", "1"]
     r = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
-    tail = (r.stdout or "").strip().splitlines()
-    d = {}
-    for L in reversed(tail):
-        try:
-            d = json.loads(L)
-            break
-        except Exception:
-            continue
+    d = _尾.last_json(r.stdout) or {}
     res = d.get("resolved") or {}
     return {"rc": r.returncode, "ok": bool(d.get("ok")), "at": d.get("at") or res.get("center"),
             "rect": res.get("rect"), "why": d.get("why"), "reason": d.get("reason"),
@@ -480,13 +503,9 @@ def _ops_local(ops):
     r = subprocess.run([sys.executable, "-X", "utf8", os.path.join(SP, "脊髓统.py"), "ops",
                         "--ops", json.dumps({"ops": ops}, ensure_ascii=False), "--allow-write"],
                        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
-    lines = (r.stdout or "").strip().splitlines()
-    for ln in reversed(lines):
-        if ln.startswith("{"):
-            try:
-                return json.loads(ln)
-            except Exception:
-                continue
+    v = _尾.last_json(r.stdout)
+    if v is not None:
+        return v
     return {"ok": False, "rc": r.returncode, "why": "ops 子进程没有回 JSON：%s" % (r.stderr or "")[:300]}
 
 
@@ -563,7 +582,7 @@ def run(path, owner="macrorun"):
                         "iou": round(iou, 3) if iou is not None else None})
     # 安全闸（verifier 2026-11-27 抓到）：任何一步身份无法确认/无法重定位，一律不发 ops。
     # 旧行为是「保留原坐标继续发」，窗口关了/换了页面就会点到旧坐标上，还报 identity=ok。
-    if bad and os.environ.get("SPINE_MACRO_FORCE", "0") != "1":
+    if bad and not _env_on("SPINE_MACRO_FORCE", False):
         _rec = _recover_receipt({"ok": False, "reason": "identity_changed",
                                  "why": "有 %d 步身份无法确认或重定位" % len(bad)},
                                 "ops", "", "identity_changed：%d 步身份无法确认或重定位" % len(bad))
@@ -577,7 +596,7 @@ def run(path, owner="macrorun"):
         return 3
     try:
         sys.path.insert(0, SP)
-        if os.environ.get("SPINE_OPS_INPROC") == "1":
+        if _env_on("SPINE_OPS_INPROC", False):
             # 从 8814 服务里调进来时，服务是单线程：再走 Client 等于让服务等它自己，必失败。
             # 所以在本进程里另起一个 python 跑 ops（跟 dry-run 同一条路），结果形状对齐 Client。
             r = {"result": _ops_local(ops)}
@@ -931,18 +950,10 @@ def _lib_compile(a):
     if not a.arc or not a.id:
         print(json.dumps({"ok": False, "why": "compile 要 --arc 和 --id"}, ensure_ascii=False))
         return 2
-    arcs = _arc_names()
-    arc = arcs.get(a.arc)
-    if not arc:
-        near = [n for n in arcs if a.arc and a.arc[:4] in (n or "")]
+    ops, skipped, arcs, near = _arc_ops(a.arc, a.window)
+    if ops is None:
         print(json.dumps({"ok": False, "why": "没有这条弧", "near": near}, ensure_ascii=False))
         return 2
-    steps = arc.get("steps") or []
-    ops = [op for op in (_step_to_op(s) for s in steps) if op]
-    skipped = [s.get("do") for s in steps if _step_to_op(s) is None]
-    if a.window:
-        for op in ops:
-            op.setdefault("window", a.window)
     risk = a.risk or ("write" if ops else "read")
     t = {"schema": 1, "id": a.id, "title": a.title or ("宏库·" + a.arc),
          "business": a.business or "未分类", "risk": risk, "source_arc": a.arc,
@@ -991,14 +1002,7 @@ def _run_sub(cmd, timeout):
     r = _sp.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
     lines = [L for L in (r.stdout or "").strip().splitlines() if L.strip()]
     tail = lines[-3:]
-    d = {}
-    for L in reversed(tail):
-        try:
-            d = json.loads(L)
-            break
-        except Exception:
-            continue
-    return r, d, tail
+    return r, (_尾.last_json(r.stdout) or {}), tail
 
 
 def _merge_params(t, sets):
@@ -1036,13 +1040,7 @@ def _ops_inline(ops, identity, owner):
         with contextlib.redirect_stdout(buf):
             rc = run(p, owner)
         txt = buf.getvalue().strip()
-        d = {}
-        for L in reversed(txt.splitlines()):
-            try:
-                d = json.loads(L)
-                break
-            except Exception:
-                continue
+        d = _尾.last_json(txt) or {}
         after = _read_json(p, {}) or {}
         return {"rc": rc, "ok": bool(d.get("ok")), "out": d,
                 "identity": after.get("identity"), "tail": txt[-400:]}
@@ -1150,10 +1148,11 @@ def _macro_kind_steps(steps):
 def _run_ok(rc, blob, expect=None):
     """子进程步的成败：rc==0 且（声明了 expect 时）输出里含它。
 
-    与 序列.py:2039（run 分支）同一条规则。序列 没把这条规则抽成模块级函数，本轮又不许改 序列.py，
-    所以它在 宏 里只留这**一处**拷贝——两边改动要一起看（报告里记了这条残差）。
+    2026-12-14（flow-macro-run-ok-last-copy）：这条规则现在只有一份实现——序列.run_step_ok。
+    这里只做转发，不再自带一份拷贝（原来两份并存，改一边忘另一边就会两个入口给相反答案）。
     """
-    return rc == 0 and ((expect in blob) if expect else True)
+    import 序列 as _S
+    return _S.run_step_ok(rc, blob, expect)
 
 
 def _macro_finish_step(T, S, tid, i, st, norm, item, ok, ms, run_id, started_at):
@@ -1431,6 +1430,7 @@ def _lib_run(a):
 
     # —— dry：只出计划。不建任务、不落盘、不执行（回执照旧，键一个不少）——
     if a.dry:
+        would_pause = False
         for i, st in enumerate(steps, 1):
             do = st.get("do")
             item = {"i": i, "do": do}
@@ -1450,12 +1450,18 @@ def _lib_run(a):
                 args = [str(x) for x in (st.get("args") or [])]
                 item.update({"verb": verb, "args": args, "ok": True, "would": _spine_cmd(verb, args)})
             elif do == "human":
-                item.update({"ok": True, "would": "停链交回人：" + str(st.get("text"))})
+                # 2026-12-14 债 act-macro-dry-step-ok-true：真跑时 human 步是 ok=False、paused=True
+                # 后 break 停链；dry 下原来记 ok=True 且 out.paused 恒 False，下游按 step.ok 汇总
+                # 会把「会停链」的计划读成全部通过。dry 只出计划，不给 pass——ok 记 None。
+                item.update({"ok": None, "would": "停链交回人：" + str(st.get("text")),
+                             "paused": True})
+                would_pause = True
             res.append(item)
         if post:
             post_res = [{"kind": p.get("kind"), "ok": None, "would": p} for p in post]
         out = {"ok": True, "dry": True, "id": t["id"], "risk": risk, "params": params, "n": n,
-               "ok_n": 0, "paused": False, "total_ms": int((time.time() - t0) * 1000),
+               "ok_n": 0, "paused": would_pause, "plan_paused": would_pause,
+               "total_ms": int((time.time() - t0) * 1000),
                "steps": res, "warnings": warns, "post": post_res, "post_fail": False,
                "note": "dry：只出计划，没有执行任何脚本/动作"}
         print(json.dumps(out, ensure_ascii=False, indent=1))
@@ -1603,7 +1609,7 @@ def _lib_run(a):
         _lock_here = False
         if (norm or {}).get("write"):
             if T.lock_owner() != os.getpid():
-                _wait = float(os.environ.get("SPINE_LOCK_WAIT_S") or 30.0)
+                _wait = _env_float("SPINE_LOCK_WAIT_S", 30.0)
                 _dl = time.time() + _wait
                 _got, _lwhy = False, ""
                 while True:

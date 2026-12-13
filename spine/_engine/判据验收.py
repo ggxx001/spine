@@ -240,10 +240,35 @@ def _条(名, 绿, why, 级别="同绿", 判据id=None):
     2026-12-13（sense-judge-name-as-contract-key）：`判据id` 是契约键（见 判据键），
     关卡只按 id 查表；`名` 只是显示用中文文案，改文案不影响匹配。"""
     级别 = 绿 if 级别 == "同绿" else 级别
+    # 债 sense-judge-check-shape-two（2026-12-14）：条只有一种形状，且 `判据` 必须是非空串——
+    # 下游按 判据 做前缀匹配/去重（判据验收.py:1451-1530、脊髓统.py:8998），空串既进不了
+    # 必需表也不会被识别，只会在回执里当一行噪音。这里兜底，防以后新增的条又变成无名条。
+    if not str(名 or "").strip():
+        名 = "（未命名判据）"
     c = {"判据": 名, "绿": 绿, "级别": 级别, "why": why}
     if 判据id:
         c["id"] = 判据id
     return c
+
+
+def 条形状自检(条):
+    """检查一批 check 条的形状：每条必须有非空「判据」，且「绿」∈{True,False,None}。
+
+    返回违规列表 [{i, 名, 缺}]；空列表＝形状合规。给测试与离线核对用，不参与关卡判定。
+    """
+    bad = []
+    for i, c in enumerate(条 or []):
+        if not isinstance(c, dict):
+            bad.append({"i": i, "名": None, "缺": ["不是 dict"]})
+            continue
+        lack = []
+        if not str(c.get("判据") or "").strip():
+            lack.append("判据")
+        if c.get("绿") not in (True, False, None):
+            lack.append("绿不是三态")
+        if lack:
+            bad.append({"i": i, "名": c.get("判据"), "缺": lack})
+    return bad
 
 
 def _待(名, why, 判据id=None):
@@ -293,37 +318,57 @@ def _分区指纹(d):
 
 
 # ================================================================== 生产关卡：click
-def _点击身份(d):
-    """期望=这次该是哪个窗口（独立信源才写 identity_expected：侧车/注入器）；
-    实际=证据属于哪个窗口（点后 Win32 全量属性 / 像素归属的最顶层 / 前台窗口）。
+def _身份解析(d, fg_pid_key="fg_pid", fg_label="fg_after（前台窗口）", pixel=True, 期望必须pid=True):
+    """窗口身份的唯一解析器：返回 (实际, 期望, 来源)。
+
+    期望=这次该是哪个窗口（只有独立信源才写 identity_expected：侧车/注入器）；
+    实际=证据属于哪个窗口。证据顺序：identity_actual → pixel_owners → fg_after → 兜底。
+
+    两个动词的真实差异都变成参数，而不是各写一遍：
+    - `fg_pid_key`：前台窗口 pid 取自哪个字段。click 是 `fg_pid`；type 是 `fg_pid_after`
+      ——打字会换焦点，执行器只在打字后记一次。
+    - `fg_label`：回执 why 里的来源说明（「打字后前台窗口」vs「前台窗口」）。
+    - `pixel`：是否采用 pixel_owners。点击看变化像素；打字不改像素，只看前台。
+      影响最后一档：有像素口径时兜底回期望（`dict(期望)`），没有时给一个 hwnd=None 的实际。
+    - `期望必须pid`：`identity_expected` 里没有 pid 就当没给，回退 window_*（click 口径）。
+
     2026-12-05（C1）：没有独立期望时回退 window_*，来源字符串必须说「同源兜底」——
-    同一函数解析两次得到的一致不叫核对（复审 C1 的原洞）。
-    返回 (实际, 期望, 来源)；来源写进 why，免得读回执的人以为两边都是独立测的。"""
+    同一函数解析两次得到的一致不叫核对。
+    """
     期望 = d.get("identity_expected")
     期望来源 = "identity_expected"
-    if not isinstance(期望, dict) or not 期望.get("pid"):
+    if not isinstance(期望, dict) or (期望必须pid and not 期望.get("pid")):
         期望 = {"hwnd": d.get("window_hwnd"), "pid": d.get("window_pid"),
                 "title": d.get("window_title"), "build": d.get("window_build")}
         期望来源 = "window_*（同源兜底，无独立信源）"
     实际 = d.get("identity_actual")
     if isinstance(实际, dict):
         return 实际, 期望, "identity_actual|期望取自%s" % 期望来源
-    po = d.get("pixel_owners") if isinstance(d.get("pixel_owners"), dict) else {}
-    owners = [o for o in (po.get("owners") or []) if isinstance(o, dict) and o.get("count")]
-    if owners:
-        top = max(owners, key=lambda o: o.get("count") or 0)
-        same = top.get("hwnd") == d.get("window_hwnd")
-        return ({"pid": top.get("pid"), "hwnd": top.get("hwnd"),
-                 "title": d.get("window_title") if same else None,
-                 "build": d.get("window_build") if same else None},
-                期望, "pixel_owners（变化像素最顶层）|期望取自%s" % 期望来源)
+    if pixel:
+        po = d.get("pixel_owners") if isinstance(d.get("pixel_owners"), dict) else {}
+        owners = [o for o in (po.get("owners") or []) if isinstance(o, dict) and o.get("count")]
+        if owners:
+            top = max(owners, key=lambda o: o.get("count") or 0)
+            same = top.get("hwnd") == d.get("window_hwnd")
+            return ({"pid": top.get("pid"), "hwnd": top.get("hwnd"),
+                     "title": d.get("window_title") if same else None,
+                     "build": d.get("window_build") if same else None},
+                    期望, "pixel_owners（变化像素最顶层）|期望取自%s" % 期望来源)
     if d.get("fg_after"):
         same = d.get("fg_after") == d.get("window_hwnd")
-        return ({"pid": d.get("fg_pid"), "hwnd": d.get("fg_after"),
+        return ({"pid": d.get(fg_pid_key), "hwnd": d.get("fg_after"),
                  "title": d.get("window_title") if same else None,
                  "build": d.get("window_build") if same else None},
-                期望, "fg_after（前台窗口）|期望取自%s" % 期望来源)
-    return dict(期望), 期望, "window_*（兜底：回执没带像素归属/前台窗口）|期望取自%s" % 期望来源
+                期望, "%s|期望取自%s" % (fg_label, 期望来源))
+    if pixel:
+        return dict(期望), 期望, "window_*（兜底：回执没带像素归属/前台窗口）|期望取自%s" % 期望来源
+    return ({"hwnd": None, "pid": d.get(fg_pid_key), "title": None, "build": None},
+            期望, "%s|期望取自%s" % (fg_label, 期望来源))
+
+
+def _点击身份(d):
+    """click 口径：像素归属优先，前台 pid 取 fg_pid，无 pid 的 identity_expected 不算数。"""
+    return _身份解析(d)
 
 
 def _抓帧(矩形):
@@ -877,19 +922,9 @@ def 字面文本(输入):
 
 
 def _打字身份(d):
-    期望 = d.get("identity_expected")
-    期望来源 = "identity_expected"
-    if not isinstance(期望, dict):
-        期望 = {"hwnd": d.get("window_hwnd"), "pid": d.get("window_pid"),
-                "title": d.get("window_title"), "build": d.get("window_build")}
-        期望来源 = "window_*"
-    实际 = d.get("identity_actual")
-    if isinstance(实际, dict):
-        return 实际, 期望, "identity_actual|期望取自%s" % 期望来源
-    实际 = {"hwnd": d.get("fg_after"), "pid": d.get("fg_pid_after"),
-            "title": d.get("window_title") if d.get("fg_after") == d.get("window_hwnd") else None,
-            "build": d.get("window_build") if d.get("fg_after") == d.get("window_hwnd") else None}
-    return 实际, 期望, "fg_after（打字后前台窗口）|期望取自%s" % 期望来源
+    """type 口径：打字不改像素，只看打字后前台；pid 取 fg_pid_after。"""
+    return _身份解析(d, fg_pid_key="fg_pid_after", fg_label="fg_after（打字后前台窗口）",
+                    pixel=False, 期望必须pid=False)
 
 
 def 验打字(d, 输入="", 前文本=None, 后文本=None, 期望=None, 替换=False, 稳定=None, 轮询=None,
@@ -1100,27 +1135,45 @@ def _找期望(期望名=None, 期望类=None, 期望模板=None):
     return None, ""
 
 
-def _类名证据(d, items):
-    """回执里能拿来比对类名的地方（命中项 cls/class → 回执 cls/class/win_cls → ident.cls）。"""
+def _串证据(d, items, 项键=(), 回执键=(), 子对象=()):
+    """从三处同构位置收集「同一类字符串证据」，去重保序。
+
+    2026-12-14（债 core-evidence-fn-triplet）：`_类名证据` / `_名字证据` 原来各写一遍
+    「遍历 items → 回执顶层 → 子对象 → 去重」，取数路径与空值处理都靠复制。这里只留一份，
+    两个取证函数降成一行声明（键位不同才是它们的全部差异）。
+
+    三处：items（命中列表）→ d 的顶层键 → d 的具名子对象（ident / uia_identity …）。
+    空值、纯空白、非 dict 的子对象一律跳过；去重按首次出现顺序（判定要稳定的第一命中）。
+    """
     值 = []
-    for it in items:
-        for k in ("cls", "class"):
+    for it in items or ():
+        if not isinstance(it, dict):
+            continue
+        for k in 项键:
             v = str(it.get(k) or "").strip()
             if v:
                 值.append(v)
-    for k in ("cls", "class", "win_cls"):
+    for k in 回执键:
         v = str(d.get(k) or "").strip()
         if v:
             值.append(v)
-    ident = d.get("ident") if isinstance(d.get("ident"), dict) else {}
-    v = str(ident.get("cls") or "").strip()
-    if v:
-        值.append(v)
+    for name, keys in 子对象:
+        sub = d.get(name) if isinstance(d.get(name), dict) else {}
+        for k in keys:
+            v = str(sub.get(k) or "").strip()
+            if v:
+                值.append(v)
     out = []
     for x in 值:
         if x not in out:
             out.append(x)
     return out
+
+
+def _类名证据(d, items):
+    """回执里能拿来比对类名的地方（命中项 cls/class → 回执 cls/class/win_cls → ident.cls）。"""
+    return _串证据(d, items, 项键=("cls", "class"), 回执键=("cls", "class", "win_cls"),
+                   子对象=(("ident", ("cls",)),))
 
 
 def _名字证据(d, items):
@@ -1130,24 +1183,8 @@ def _名字证据(d, items):
     `uia_identity`/`candidates`，**从不带 items**；只认 items 会把合法的 `find --name` 判红。
     裸 `uia_name` 仍不算证据（fix-6：执行器自报的名字不许顶替期望名）。
     """
-    值 = []
-    for it in items:
-        v = str(it.get("name") or "").strip()
-        if v:
-            值.append(v)
-    ident = d.get("ident") if isinstance(d.get("ident"), dict) else {}
-    v = str(ident.get("name") or "").strip()
-    if v:
-        值.append(v)
-    ui = d.get("uia_identity") if isinstance(d.get("uia_identity"), dict) else {}
-    v = str(ui.get("uia_name") or "").strip()
-    if v:
-        值.append(v)
-    out = []
-    for x in 值:
-        if x not in out:
-            out.append(x)
-    return out
+    return _串证据(d, items, 项键=("name",),
+                   子对象=(("ident", ("name",)), ("uia_identity", ("uia_name",))))
 
 
 _TPL_MIN = 0.75      # 模板匹配度下限；调用方传 --min-score 时以调用方的为准
@@ -1159,6 +1196,9 @@ def _模板匹配度(d):
 
     fix-9（C1）：`--tpl` 的证据也允许从 `ident`/`uia_identity` 取（与 `--cls` 同构）；
     `ident.tpl` 只是模板文件名、不是匹配度，撑不起「像不像」的判断，所以不拿它当证据。
+
+    2026-12-14（债 core-evidence-fn-triplet）：**不**并进 `_串证据`——这里取的是数值（还要跟
+    `min_score` 比大小），不是字符串集合，硬塞进同一个取数器只会多一层类型分派。
     """
     sc = None
     for k in ("score", "best_score"):

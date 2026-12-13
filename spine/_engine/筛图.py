@@ -10,7 +10,7 @@ try:
 except Exception:
     pass
 from PIL import Image, ImageDraw, ImageGrab
-OUT = os.path.join(BASE, "D:", "嘎嘎大鱼", "训练", "ui-detect", "shots", "_手眼", "_pick_sheet.png")
+OUT = os.path.join(BASE, "训练", "ui-detect", "shots", "_手眼", "_pick_sheet.png")
 WIN = None
 for _i, _a in enumerate(sys.argv):
     if _a == '--window' and _i + 1 < len(sys.argv): WIN = sys.argv[_i + 1]
@@ -26,7 +26,7 @@ def main():
     wr = None
     if WIN:
         import importlib.util
-        spec = importlib.util.spec_from_file_location('tt', os.path.join(BASE, "D:", "嘎嘎大鱼", "工具", "界面反射", "探针.py"))
+        spec = importlib.util.spec_from_file_location('tt', os.path.join(BASE, "工具", "界面反射", "探针.py"))
         tt = importlib.util.module_from_spec(spec); spec.loader.exec_module(tt)
         wr = tt.win_rect(WIN)
         if not wr:

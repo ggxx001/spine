@@ -428,9 +428,19 @@ def judge_bytes(ws_bytes, private_bytes):
     return max(int(ws_bytes or 0), int(private_bytes or 0))
 
 
+def _in_window(hist, now, window_s):
+    """只留 `now - window_s` 之内的时间戳，统一转 float。
+
+    债 sense-window-filter-triplicate（2026-12-14）：这段列表推导原来在 restart_plan / growth_step /
+    growth_hist_prune 三处各写一遍（其中一处忘了转 float），窗口边界有三个实现机会。现在只有这一份；
+    三处的差别只在 window_s 从哪取（模块默认 / 状态文件 / 调用方传入），由调用点决定。
+    """
+    return [float(t) for t in (hist or []) if (float(now) - float(t)) < float(window_s)]
+
+
 def restart_plan(history, now, max_n=RESTART_MAX, window_s=RESTART_WINDOW_S, steps=RESTART_BACKOFF_S):
     """重启预算：窗口内已重启 max_n 次就不许再重启（只告警）；否则给出第 n+1 次的退避秒数。"""
-    hist = [t for t in (history or []) if (float(now) - float(t)) < float(window_s)]
+    hist = _in_window(history, now, window_s)
     n = len(hist)
     if n >= int(max_n):
         return {"allow": False, "in_window": n, "nth": n + 1, "wait_s": 0}
@@ -675,7 +685,7 @@ def growth_step(st, *, used_bytes, now, dev, ready, loading, inflight, apply_act
     if int(st["growth_streak"]) < GROWTH_STREAK:
         return "none", "growth_streak(%d/%d)" % (int(st["growth_streak"]), GROWTH_STREAK), pct
     win = float(st.get("growth_window_s") or GROWTH_WINDOW_S)
-    hist = [t for t in (st.get("growth_actions") or []) if (float(now) - float(t)) < win]
+    hist = _in_window(st.get("growth_actions"), now, win)
     st["growth_actions"] = hist
     # 冷却也要认「上一代进程」做过的动作（历史文件里带过来的时间戳）
     last = max([float(st.get("growth_last_at") or 0.0)] + [float(t) for t in hist])
@@ -802,7 +812,7 @@ def growth_reset_lifetime(st):
 
 def growth_hist_prune(hist, now, window_s=GROWTH_WINDOW_S):
     """只留窗口内的动作时间戳（跨进程也用这一份口径）。"""
-    return [float(t) for t in (hist or []) if (float(now) - float(t)) < float(window_s)]
+    return _in_window(hist, now, window_s)
 
 
 def growth_hist_load(path=None):
@@ -923,14 +933,30 @@ def _schedule_restart(wait_s, reason, force=False):
     return True
 
 
+def _downgrade_or_pend(reason):
+    """降档；被推迟（加载中/在飞）就记一笔 `_pending_downgrade`，ready 后由 _budget_watch 补做。
+
+    债 sense-pending-downgrade-dupe（2026-12-14）：这段「ok = _downgrade_to_cpu(...)；
+    if not ok and dev != cpu: _STATE["_pending_downgrade"] = reason」原来在 _budget_apply 与
+    _drain_fire 各写一遍，判据（dev 非 cpu 才记）有两个实现机会。现在只有这一处写 pending；
+    **消费**在 `_pending_take()`，也只一处。
+    """
+    ok = _downgrade_to_cpu(reason)
+    if not ok and str(_STATE.get("dev") or DEV).lower() != "cpu":
+        _STATE["_pending_downgrade"] = reason
+    return ok
+
+
+def _pending_take():
+    """取走待补做的降档原因（原子取+清）。没有就回 None——清理只在这里。"""
+    return _STATE.pop("_pending_downgrade", None)
+
+
 def _budget_apply(action, reason, plan):
     if action == "downgrade":
         # C3 配套：启动加载中/在飞请求中被推迟的降档要记一笔，ready 后由 _budget_watch 补做，
         # 否则「启动时已超限」会被 budget_step 记成已执行、实际上永远停在 cuda。
-        ok = _downgrade_to_cpu(reason)
-        if not ok and str(_STATE.get("dev") or DEV).lower() != "cpu":
-            _STATE["_pending_downgrade"] = reason
-        return ok
+        return _downgrade_or_pend(reason)
     elif action == "restart":
         return _schedule_restart(float((plan or {}).get("wait_s") or 0), reason)
     return False
@@ -968,9 +994,7 @@ def _drain_fire(phase, *, now, inflight):
             ok = _schedule_restart(0.0, reason + ("｜drain_wait_s 超时强制回收" if forced
                                                    else "｜已排空 inflight==0"), force=forced)
         elif act == "downgrade":
-            ok = _downgrade_to_cpu(reason + ("｜drain_wait_s 超时强制回收" if forced else ""))
-            if not ok and str(_STATE.get("dev") or DEV).lower() != "cpu":
-                _STATE["_pending_downgrade"] = reason
+            ok = _downgrade_or_pend(reason + ("｜drain_wait_s 超时强制回收" if forced else ""))
         else:
             log("增长回收动作 alert（只告警，不动手）：%s" % reason)
     except Exception as e:
@@ -1011,7 +1035,7 @@ def _budget_watch():
             pend = _STATE.get("_pending_downgrade")
             if pend and ready and not loading and inflight == 0 \
                     and str(_STATE.get("dev") or DEV).lower() != "cpu":
-                _STATE.pop("_pending_downgrade", None)
+                pend = _pending_take()
                 if _downgrade_to_cpu("补做（ready 后）：" + str(pend)):
                     log("超限降档补做成功：%s" % str(pend)[:120])
                     continue
@@ -1238,13 +1262,29 @@ def _release_models():
         log("释放模型时异常（忽略，进程仍退出）：%r" % (e,))
 
 
+def _used_bytes(pr, ws):
+    """内存用量判据（字节）= max(工作集, 私有提交)。预算比的就是它。唯一实现。"""
+    return judge_bytes(int(ws * 1048576), int(pr * 1048576))
+
+
+def _peak_mb(pr, ws):
+    """启动以来峰值（MB）= max(历史峰值, 当前 max(pr,ws))。
+
+    100ms 采样点会漏掉启动瞬峰（旧读数 peak < rss 4.8MB），所以必须与当前值取大。
+    """
+    return max(float(_STATE.get("peak_mb") or 0.0), max(pr, ws))
+
+
+def growth_pct_of(used, base):
+    """相对基线的涨幅（%）；无基线（base<=0）时为 0。唯一实现。"""
+    return 0.0 if base <= 0 else round((used - base) * 100.0 / base, 2)
+
+
 def metrics_text():
     pr, ws = mem_mb()
     up = int(time.time() - _C_START)
     dev = str(_STATE.get("dev") or DEV)
-    # C1/m1：峰值取 max(历史峰值, 当前值)——100ms 采样点可能错过启动瞬峰（旧读数 peak < rss 4.8MB）
-    cur = max(pr, ws)
-    peak = max(float(_STATE.get("peak_mb") or 0), cur)
+    peak = _peak_mb(pr, ws)
     L = []
     L.append("# HELP spine_vision_worker_rss_bytes 视觉 worker 进程当前 RSS（字节）")
     L.append("# TYPE spine_vision_worker_rss_bytes gauge")
@@ -1272,7 +1312,7 @@ def metrics_text():
     L.append("# TYPE spine_vision_worker_calls_total counter")
     L.append("spine_vision_worker_calls_total %d" % int(_STATE.get("calls") or 0))
     # ==== 2026-12-06（节点 1c753d90）：内存预算 5 字段。名字按 spec；上面 worker_* 保留不动 ====
-    used = judge_bytes(int(ws * 1048576), int(pr * 1048576))
+    used = _used_bytes(pr, ws)
     L.append("# HELP spine_vision_rss_bytes 视觉 worker 的内存用量判据（字节）= max(工作集, 私有提交)；预算比的就是它")
     L.append("# TYPE spine_vision_rss_bytes gauge")
     L.append("spine_vision_rss_bytes %d" % used)
@@ -1301,7 +1341,7 @@ def metrics_text():
     L.append("spine_vision_growth_base_bytes %d" % _gb)
     L.append("# HELP spine_vision_growth_pct 当前相对基线的涨幅（百分比；无基线时为 0）")
     L.append("# TYPE spine_vision_growth_pct gauge")
-    L.append("spine_vision_growth_pct %.2f" % (0.0 if _gb <= 0 else round((used - _gb) * 100.0 / _gb, 2)))
+    L.append("spine_vision_growth_pct %.2f" % growth_pct_of(used, _gb))
     L.append("# HELP spine_vision_growth_total 增长回收累计触发次数")
     L.append("# TYPE spine_vision_growth_total counter")
     L.append("spine_vision_growth_total %d" % int(_BUDGET.get("growth_count") or 0))
@@ -1341,11 +1381,11 @@ def metrics_text():
 def health():
     pr, ws = mem_mb()
     idle_exit = float(_STATE.get("idle_exit") or IDLE_EXIT)
-    used = judge_bytes(int(ws * 1048576), int(pr * 1048576))
+    used = _used_bytes(pr, ws)
     budget = int(_BUDGET.get("budget_bytes") or 0)
-    # m1：峰值取 max(历史峰值, 当前)——100ms 采样点会漏掉瞬峰，旧口径下 peak 可能小于同一时刻 rss
-    peak = max(float(_STATE.get("peak_mb") or 0.0), max(pr, ws))
+    peak = _peak_mb(pr, ws)
     _gb = int(_BUDGET.get("growth_base_bytes") or 0)
+    _GP = growth_pct_of(used, _gb)
     return {"ok": True, "ready": bool(_STATE.get("ready")), "pid": os.getpid(), "port": PORT,
             "dev": _STATE.get("dev") or DEV, "ocr_dev": _STATE.get("ocr_dev"),
             "loading": bool(_STATE.get("loading")),
@@ -1362,7 +1402,7 @@ def health():
             "last_action_reason": _BUDGET.get("last_action_reason") or "",
             # 2026-12-06（C1）：增长回收（相对本生命期基线，空闲时才动）
             "growth_base_bytes": _gb,
-            "growth_pct": 0.0 if _gb <= 0 else round((used - _gb) * 100.0 / _gb, 2),
+            "growth_pct": _GP,
             "growth_action": _BUDGET.get("growth_action") or _d("growth_action"),
             "growth_total": int(_BUDGET.get("growth_count") or 0),
             "growth_last_act": _BUDGET.get("growth_last_action") or "none",
@@ -1394,7 +1434,7 @@ def health():
             "drain_wait_s": float(_BUDGET.get("drain_wait_s") or DRAIN_WAIT_S),
             "drain503_total": int(_DRAIN.get("count") or 0),
             "drain_forced_total": int(_DRAIN.get("forced_count") or 0),
-            "growth_pct_now": 0.0 if _gb <= 0 else round((used - _gb) * 100.0 / _gb, 2),
+            "growth_pct_now": _GP,   # 与 growth_pct 同源同值：两个键都在用，只留一份算式
             "sample_interval_s": GROWTH_SAMPLE_S,
             "ready_timeouts": int(_STATE.get("ready_timeouts") or 0),
             "ready_wait_s": float(_BUDGET.get("ready_wait_s") or READY_WAIT_S),
@@ -1407,104 +1447,9 @@ def health():
             "cpu_affinity": _AFFINITY, "job": _job_state()}
 
 
-def _throttle_state(unthrottle=False):
-    """读（可选：清掉）本进程与当前线程的 PowerThrottling（EcoQoS）状态，纯诊断用。
-
-    两个坑（2026-12-05 都踩过）：结构必须是 12 字节 {Version, ControlMask, StateMask}，
-    8 字节直接 err24；PROCESS_INFORMATION_CLASS 里 ProcessPowerThrottling = **4**（不是 2）。
-    """
-    out = {}
-    try:
-        class _PT(ctypes.Structure):
-            _fields_ = [("Version", ctypes.c_uint32), ("ControlMask", ctypes.c_uint32),
-                        ("StateMask", ctypes.c_uint32)]
-        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        k32.GetCurrentProcess.restype = wt.HANDLE
-        k32.GetCurrentThread.restype = wt.HANDLE
-        k32.GetProcessInformation.argtypes = [wt.HANDLE, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
-        k32.GetProcessInformation.restype = wt.BOOL
-        k32.SetProcessInformation.argtypes = [wt.HANDLE, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
-        k32.SetProcessInformation.restype = wt.BOOL
-        k32.GetThreadInformation.argtypes = [wt.HANDLE, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
-        k32.GetThreadInformation.restype = wt.BOOL
-        hp = k32.GetCurrentProcess(); ht = k32.GetCurrentThread()
-        if unthrottle:
-            s = _PT(); s.Version = 1; s.ControlMask = 1; s.StateMask = 0   # 1=EXECUTION_SPEED，0=不限速
-            okw = k32.SetProcessInformation(hp, 4, ctypes.byref(s), ctypes.sizeof(s))
-            out["set"] = {"ok": bool(okw), "err": 0 if okw else ctypes.get_last_error()}
-        p = _PT(); p.Version = 1
-        ok = k32.GetProcessInformation(hp, 4, ctypes.byref(p), ctypes.sizeof(p))
-        out["proc"] = {"ok": bool(ok), "ctrl": int(p.ControlMask), "state": int(p.StateMask),
-                       "err": 0 if ok else ctypes.get_last_error()}
-        t = _PT(); t.Version = 1
-        ok2 = k32.GetThreadInformation(ht, 3, ctypes.byref(t), ctypes.sizeof(t))
-        out["thread"] = {"ok": bool(ok2), "ctrl": int(t.ControlMask), "state": int(t.StateMask),
-                         "err": 0 if ok2 else ctypes.get_last_error()}
-    except Exception as e:
-        out["err"] = str(e)
-    return out
-
-
-def _job_state():
-    """本进程是否在 job 里、job 有没有 CPU 速率上限（JobObjectCpuRateControlInformation）。"""
-    out = {}
-    try:
-        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        k32.GetCurrentProcess.restype = wt.HANDLE
-        k32.IsProcessInJob.argtypes = [wt.HANDLE, wt.HANDLE, ctypes.POINTER(wt.BOOL)]
-        k32.QueryInformationJobObject.argtypes = [wt.HANDLE, ctypes.c_int, ctypes.c_void_p,
-                                                  ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32)]
-        k32.QueryInformationJobObject.restype = wt.BOOL
-        hp = k32.GetCurrentProcess()
-        in_job = wt.BOOL(0)
-        if not k32.IsProcessInJob(hp, None, ctypes.byref(in_job)):
-            return {"err": ctypes.get_last_error()}
-        out["in_job"] = bool(in_job.value)
-        if not in_job.value:
-            return out
-        # 拿到 job 句柄：QueryInformationJobObject(None, ...) 对「当前进程所属 job」无效，
-        # 用 JobObjectBasicAccountingInformation 先查，再查 CPU 速率控制（15）。
-        buf = ctypes.create_string_buffer(1024)
-        need = ctypes.c_uint32(0)
-        ok = k32.QueryInformationJobObject(None, 1, buf, 1024, ctypes.byref(need))   # BasicAccounting
-        out["basic_ok"] = bool(ok)
-        if ok:
-            out["active_processes"] = int.from_bytes(buf.raw[0:4], "little")
-        buf2 = ctypes.create_string_buffer(16)
-        ok2 = k32.QueryInformationJobObject(None, 15, buf2, 16, ctypes.byref(need))  # CpuRateControl
-        out["rate_ok"] = bool(ok2)
-        if ok2:
-            out["control_flags"] = int.from_bytes(buf2.raw[0:4], "little")
-            out["cpu_rate"] = int.from_bytes(buf2.raw[4:8], "little")
-        else:
-            out["rate_err"] = ctypes.get_last_error()
-    except Exception as e:
-        out["err"] = str(e)
-    return out
-
-
-def _core_no():
-    """当前线程正跑在哪个逻辑 CPU 上（混合架构下用来判断 P 核/E 核）。"""
-    try:
-        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        k32.GetCurrentProcessorNumber.restype = ctypes.c_ulong
-        k32.GetCurrentProcessorNumber.argtypes = []
-        return int(k32.GetCurrentProcessorNumber())
-    except Exception:
-        return None
-
-
-def bench(n=3000000, fix=False):
-    """纯 Python CPU 基准：区分「进程本身被降速」和「模型/IO 慢」。"""
-    n = int(n or 3000000)
-    st0 = _throttle_state(unthrottle=bool(fix))
-    t0 = time.time(); c0 = time.process_time()
-    s = 0
-    for i in range(n):
-        s += (i * 2654435761) & 0xFFFF
-    return {"ok": True, "n": n, "ms": int((time.time() - t0) * 1000),
-            "cpu_ms": int((time.process_time() - c0) * 1000), "sum": s, "fix": bool(fix),
-            "pid": os.getpid(), "core": _core_no(), "throttle": st0, "throttle_after": _throttle_state()}
+# 2026-12-14（债 sense-worker-bench-inline）：四个诊断函数搬到 视觉诊断.py；
+# 名字照旧转发，/health 的 job 字段与 /bench 路由不用改。
+from 视觉诊断 import _throttle_state, _job_state, _core_no, bench
 
 
 class H(BaseHTTPRequestHandler):

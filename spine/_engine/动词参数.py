@@ -296,6 +296,11 @@ class 视图(object):
                     continue
                 self.opts[k] = nxt
                 self.多值.setdefault(k, []).append(nxt)
+                # 2026-12-14（core-os-capabilities-regressed）：取值类旗标以前**不登记**到
+                # flags/旗标，于是闸的 unknown 检测对所有「带值的陌生旗标」全瞎——
+                # `--dager read` 被当成合法参数静默放行（`--bogus` 末尾无值才碰巧被拦）。
+                self.flags.add(k)
+                self.旗标.append((k, t, idx))
                 i += 2
                 continue
             self.opts[k] = ""
@@ -415,6 +420,9 @@ def _参数不对(verb, reason, why, next_, allowed, missing=None, unknown=None,
         "reason": reason, "state": "no_effect", "rc": 2,
         "why": why, "next": next_,
         "usage": 用法(verb, allowed),
+        # 2026-12-14（core-os-capabilities-regressed）：[_测试_能力表_20261208.py] [10] 的口径是
+        # 「rc=2 且带一句用法提示」，提示键叫 hint；usage 是完整命令行（含「用法：」前缀）。
+        "hint": "%s（或 python 脊髓统.py %s --help）" % (用法(verb, allowed), verb),
     })
     return 2, body
 
@@ -472,9 +480,9 @@ def 缺参(verb, missing, why, next_, allowed=None):
 def 用法(verb, allowed):
     special = 特殊用法.get(verb)
     if special:
-        return special
+        return "用法：" + special
     own = " ".join(sorted("--" + a for a in (allowed or ())))
-    return "python 脊髓统.py %s%s" % (verb, (" " + own) if own else "")
+    return "用法：python 脊髓统.py %s%s" % (verb, (" " + own) if own else "")
 
 
 def 帮助(verb, allowed, universal, spec_source="builtin"):

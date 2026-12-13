@@ -146,11 +146,6 @@ def _engine_choice():
     return "windows" if _win_engine() is not None else "rapid"
 
 
-def _grab(box):
-    """屏幕一块 → PIL.Image（实现见 抓屏.py）；抓不到返回 None，原因见 抓屏.抓 的 kind。"""
-    return 抓屏.抓成PIL(tuple(box))
-
-
 def capture_window(hwnd):
     """把窗口画到内存里再识别，而不是截屏幕 —— 走 PrintWindow，被遮挡的窗口也能拿到自己的画面。
 
@@ -273,7 +268,9 @@ def ocr_box(box, min_score=0.45, hwnd=None, engine=None, image=None):
         w, h = box[2] - box[0], box[3] - box[1]
         if w < 8 or h < 8:
             return [], "区域太小"
-        im = _grab(box)
+        # 2026-12-14 债 locate-ocr-grab-norm-duplicate：原来这里是本文件的 _grab 薄壳，
+        # 与 视觉定位._grab 各一份、都只转发 抓屏.抓成PIL。薄壳去掉，直接调唯一实现。
+        im = 抓屏.抓成PIL(tuple(box))
         imeta = {"via": "screen", "rect": box}
     t0 = time.time()
     choice = engine if engine in ("windows", "rapid") else _engine_choice()
@@ -341,7 +338,13 @@ def ocr_box(box, min_score=0.45, hwnd=None, engine=None, image=None):
                        "engine": choice, "errs": errs or None}
 
 
-def _norm(t):
+def _norm_with_index(t):
+    """归一化并**记住下标**：返回 (去空白后的串, 规范下标→原下标)。
+
+    与 视觉定位._norm_loose 不是同一个东西——那个只去标点+lower 用来比相似度，
+    这个多返回一张下标映射，供 _sub_center 在原始 OCR 行里定位词框（债
+    locate-ocr-grab-norm-duplicate：同名不同义已改名，防止互相误用）。
+    """
     """去空白并给出「规范化字符 → 原字符下标」的映射（Windows OCR 中文按字加空格）。"""
     s = str(t or "")
     idx = [i for i, ch in enumerate(s) if not ch.isspace()]
@@ -353,8 +356,8 @@ def _sub_center(it, want):
     直接取整行中心会点到隔壁菜单——2026-11-29 Blender 实测点「文件」弹出来的是「渲染」。
     有 words（Windows OCR）时按词的框取并集，比按比例估准。"""
     t = str(it.get("text", "")).strip()
-    nline, _ = _norm(t)
-    nwant, _ = _norm(want)
+    nline, _ = _norm_with_index(t)
+    nwant, _ = _norm_with_index(want)
     if not nwant or nline == nwant:
         return it["center"]
     i = nline.find(nwant)
@@ -369,7 +372,7 @@ def _sub_center(it, want):
             wt = str(wd["text"])
             spans.append((pos, pos + len(wt), wd["box"]))
             pos += len(wt)
-        _, idx = _norm(t)
+        _, idx = _norm_with_index(t)
         lo = idx[i] if i < len(idx) else 0
         hi = idx[i + len(nwant) - 1] + 1 if i + len(nwant) - 1 < len(idx) else len(t)
         hit = [bx for (a, b, bx) in spans if b > lo and a < hi]
@@ -400,12 +403,12 @@ def find_text(box, want, exact=False, min_score=0.45, hwnd=None, engine=None,
     items, meta = ocr_box(box, min_score=eff_min, hwnd=hwnd, engine=engine, image=image)
     if items is None:
         return None, meta
-    nwant, _ = _norm(str(want or "").strip())
+    nwant, _ = _norm_with_index(str(want or "").strip())
     if not nwant:
         return [], meta
     hits = []
     for it in items:
-        nline, _ = _norm(it["text"])
+        nline, _ = _norm_with_index(it["text"])
         ok = (nline == nwant) if exact else (nwant in nline)
         if not ok:
             continue
