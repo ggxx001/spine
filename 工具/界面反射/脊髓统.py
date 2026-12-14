@@ -7789,9 +7789,9 @@ def ops_cmd(spec=None):
                 trace_begin(verb)
             except Exception:
                 pass
-            with _argv_ctx(argv), contextlib.redirect_stdout(buf):
+            with contextlib.redirect_stdout(buf):
                 try:
-                    rc, blob = main()
+                    rc, blob = main(argv)
                 except SystemExit as e:
                     rc, blob = (int(e.code) if isinstance(e.code, int) else 1), ""
                 except Exception as e:
@@ -13989,20 +13989,25 @@ def cmd_menu(want_win="", path="", dry=False, gap_ms=260, accel="", verify=True)
     mark("验收关", bool(_rec.get("ok")), why=(_rec.get("验收_拒因") or "")[:120])
     return (0 if _rec.get("ok") else 9), json.dumps(_rec, ensure_ascii=False)
 
-def main():
+def main(argv=None):
     """25.36 统一出口：动词原样跑 _main_impl，回执过一遍 _receipt_wrap。
-    这样所有动词（含 ops/selfcheck 的每一步）都带 state/contract/layer；失败时落证据包。"""
+    这样所有动词（含 ops/selfcheck 的每一步）都带 state/contract/layer；失败时落证据包。
+
+    2026-12-14（core-argv-rewrite-reentry 十一层）：`argv=None` 时不传即读 `sys.argv`（旧行为一字未变）；
+    传了就整条走那份——`ops_cmd` 那种「换个 argv 再调 main()」的路由此不必改全局 `sys.argv`。
+    """
+    argv = sys.argv if argv is None else argv
     _t0 = time.time()
     _rec_depth = len(_REC_PENDING)
     try:
-        rc, blob = _main_impl()
+        rc, blob = _main_impl(argv)
     finally:
         _VP.set_src(None)      # 七层：出口必清，异常路径也不留注入的 argv
     # 2026-12-08（节点 4ebc9ba6）：ps 的交付形态就是「一个 JSON 数组」（没有活任务时是 []）。
     # 套上统一回执后，调用方拿到的是 {ok:false, raw:"[]"} —— 数组被包没了，还平白判成 no_effect。
     # 只放行 ps 这一个只读动词，其余动词照旧过 _receipt_wrap。
     try:
-        _cmd_ps = (sys.argv[1] if len(sys.argv) > 1 else "").strip().lower()
+        _cmd_ps = (argv[1] if len(argv) > 1 else "").strip().lower()
     except Exception:
         _cmd_ps = ""
     if _cmd_ps == "ps" and not has("--receipt"):
