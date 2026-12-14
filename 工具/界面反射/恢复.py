@@ -329,6 +329,32 @@ def _dedupe(out):
     return [seen[k] for k in sorted(seen)] + keep
 
 
+def classify_step(r, ok, verified=None, st=None):
+    """**一步**的失败归类（2026-12-14，flow-two-recovery-drivers 一层）。
+
+    与 `classify(r)` 的区别：那个只看动作回执本身；这一步的归类还知道「这一步的判据有没有验成」
+    （`verified`）与「这步声明了 expect_change」（`st`）。序列.run_task 原来把这段判据链写在自己
+    循环里（序列.py:3286-3295），与 drive 的 `classify(r)` 各判一套；抽到这里，两条驱动至少
+    **共用同一套优先级**：
+
+        ok → ""（不算失败）
+        r.cls_override → 用它（调用方显式指定）
+        verified is False → "assertion_failed"（判据没过）
+        st.expect_change is True 且 回执 ok=False 且 changed=False → "assertion_failed"
+        其余 → classify(r)
+    """
+    if ok:
+        return ""
+    if isinstance(r, dict) and r.get("cls_override"):
+        return str(r.get("cls_override"))
+    if verified is False:
+        return "assertion_failed"
+    if (isinstance(st, dict) and st.get("expect_change") is True
+            and isinstance(r, dict) and r.get("ok") is False and r.get("changed") is False):
+        return "assertion_failed"
+    return classify(r) if isinstance(r, dict) else ""
+
+
 def drive(run_once, steps, max_rounds=8):
     """跨步恢复驱动（2026-11-28）：把「失败一次就整串停」变成「按策略重试、该停才停」。
 

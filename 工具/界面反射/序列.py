@@ -3283,16 +3283,10 @@ def run_task(task_id, steps, resume=False):
             good = False
         r["verified"] = verified
         ok = bool(good)
-        if ok:
-            cls = ""
-        elif r.get("cls_override"):
-            cls = r["cls_override"]
-        elif verified is False:
-            cls = "assertion_failed"
-        elif st.get("expect_change") is True and r.get("ok") is False and r.get("changed") is False:
-            cls = "assertion_failed"
-        else:
-            cls = _恢复.classify(r) if _恢复 is not None else ""
+        # 2026-12-14（flow-two-recovery-drivers 一层）：这段判据链搬进 恢复.classify_step，
+        # 让 run 与 run_task 两条驱动共用同一套失败优先级（原来各判一套）。
+        cls = (_恢复.classify_step(r, ok, verified, st)
+               if _恢复 is not None else ("" if ok else ""))
         st0 = _state["started"].get(i) or {}
         # 2026-12-07 fix5（M5）：expect_change 不成立时 why 只有 "waited"，光看行读不出「为什么没成」。
         if not ok and cls == "assertion_failed" and st.get("expect_change") is True \
