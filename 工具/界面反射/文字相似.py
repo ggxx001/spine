@@ -6,7 +6,10 @@
 这两件纯计算，门槛仍由调用方给（它们各自服务不同档位，不在这里统一）。
 """
 import difflib
+import os
 import re
+
+HERE = os.path.dirname(os.path.abspath(__file__))
 
 # 归一：去空白、lower、去尾部省略号、把前后装饰符与常见分隔符压掉。
 # 宁可放宽（去标点）也不收紧——放宽只会让原本命中的继续命中，收紧会静默丢命中。

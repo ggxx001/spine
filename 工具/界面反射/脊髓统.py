@@ -12075,197 +12075,7 @@ def _main_impl(argv=None):
 
 
     if cmd == "act":
-        # 2026-11-29（她问「脊髓能不能简便一些」）：一条命令 = 找 + 点（+ 验）。
-        # 名字用 --name，窗口用 --window（可省，省了按前台窗口）。--dry 只看不点。
-        _anm = arg("--name", _pos_first())
-        _aw = str(arg("--window", "") or "").strip()
-        if not _anm:
-            # 2026-12-13：改前 reason=bad_args + state=refused（与别处的 missing_arg 又不一样）。
-            return 2, json.dumps(_VP.缺参(
-                "act", ["name"], "act 需要 --name（要点的东西叫什么）",
-                "python 脊髓统.py act --name 新会话 --window 'DeepSeek Harness' --dry",
-                _VERB_ARGS.get("act"))[1], ensure_ascii=False)
-        # 2026-12-06 fix-2（C2）：act 的点击原来靠 click 子调用里的 guard_common 兜，
-        # 但 find 那一步先跑——高完整性窗口上 find 常常先失败，回执变成 target_missing，
-        # 看起来「找不到」而不是「权限不够，需要她本人点」。这里在找之前先过闸。
-        _gate_a = gate_before_motor("act", _aw or None)
-        if _gate_a:
-            return 2, json.dumps(dict(_gate_a, verb="act", name=_anm, step="gate",
-                                      state="refused",
-                                      next="这个窗口比脊髓权限高，UIPI 会吞掉输入：请她本人点一下，或用管理员身份跑脊髓"),
-                                 ensure_ascii=False)
-        try:
-            _fa = ["脊髓统.py", "find", "--name", _anm]
-            # 2026-11-29（T5）：act 要自己解析这一步的回执取重心点，所以必须要全量——
-            # 默认回执 >1500B 会折叠掉 center/rect，act 就会误报 no_point
-            # （实测 DSH 的 CDP 回执 2.6KB → 一条命令点不动）。--full 只关折叠，不改语义。
-            _fa.append("--full")
-            if _aw:
-                _fa += ["--window", _aw]
-            if arg("--by"):
-                _fa += ["--by", arg("--by")]
-            if has("--dry"):
-                _fa.append("--dry")
-            with _argv_ctx(_fa):
-                try:
-                    _arc, _ab = main()
-                except SystemExit as _e:
-                    _arc, _ab = int(getattr(_e, "code", 1) or 1), ""
-        except Exception as _e:
-            return 1, json.dumps({"ok": False, "why": "act 找的那一步崩了：%s" % str(_e)[:200],
-                                  "step": "find"}, ensure_ascii=False)
-        _ad = _parse_json_blob(str(_ab or "")) or {}
-        if not (isinstance(_ad, dict) and _ad.get("ok")):
-            # 2026-11-29（她原话「不怕做错了」）：找不到唯一目标时试错——
-            # 候选挨个点，界面真变了就停在哪一个。默认 3 个，--try N 调，--no-try 关。
-            _cands = []
-            for _c0 in (_ad.get("candidates") or []):
-                if not isinstance(_c0, dict):
-                    continue
-                _p0 = _c0.get("at") or _c0.get("center")
-                if isinstance(_p0, (list, tuple)) and len(_p0) >= 2:
-                    _cands.append({"at": [int(_p0[0]), int(_p0[1])],
-                                   "text": str(_c0.get("text") or _c0.get("name") or "")[:40],
-                                   "src": "candidates"})
-            for _it0 in ((_ad.get("scan") or {}).get("items") or []):
-                if not isinstance(_it0, dict):
-                    continue
-                _p0 = _it0.get("at")
-                if isinstance(_p0, (list, tuple)) and len(_p0) >= 2:
-                    _cands.append({"at": [int(_p0[0]), int(_p0[1])],
-                                   "text": str(_it0.get("text") or "")[:40],
-                                   "src": "scan"})
-            _seen0, _uniq = [], []
-            for _c0 in _cands:
-                if any(abs(_c0["at"][0] - _x0) <= 2 and abs(_c0["at"][1] - _y0) <= 2
-                       for _x0, _y0 in _seen0):
-                    continue
-                _seen0.append((_c0["at"][0], _c0["at"][1]))
-                _uniq.append(_c0)
-            _cands = _uniq
-            try:
-                _try_n = max(1, min(5, int(str(arg("--try", "3") or "3"))))
-            except Exception:
-                _try_n = 3
-            _tried = []
-            if _cands and not has("--dry") and not has("--no-try"):
-                for _c0 in _cands[:_try_n]:
-                    _rc6, _b6 = 1, ""
-                    try:
-                        _c6 = ["脊髓统.py", "click", "--x", str(_c0["at"][0]),
-                               "--y", str(_c0["at"][1]), "--full"]
-                        _t0 = str(_ad.get("window") or _aw or "").strip()
-                        if _t0:
-                            _c6 += ["--window", _t0]
-                        with _argv_ctx(_c6):
-                            try:
-                                _rc6, _b6 = main()
-                            except SystemExit as _e6:
-                                _rc6 = int(getattr(_e6, "code", 1) or 1)
-                    except Exception:
-                        _rc6 = 1
-                    _d6b = _parse_json_blob(str(_b6 or "")) or {}
-                    _hit = bool(_d6b.get("changed_any") or _d6b.get("window_changed")
-                                or _d6b.get("effect") in ("screen", "screen_elsewhere", "state"))
-                    _tried.append({"at": _c0["at"], "text": _c0["text"],
-                                   "src": _c0["src"], "changed": _hit,
-                                   "effect": _d6b.get("effect")})
-                    if _hit:
-                        _d6b["ok"] = True
-                        _d6b["state"] = "ok"
-                        _d6b["tried"] = _tried
-                        # 2026-12-01：原来这里直接报 ok 就返回了。实测 act --name "查找" 在旧版记事本上
-                        # 找不到唯一目标，试错点了第 1 个候选「查看(V)」，因为界面变了就判 ok:true
-                        # ——读回执的人会以为点中了「查找」。ok 只能表示「点到了东西、界面变了」，
-                        # 不能表示「点的是你要的那个」。把点错这件事写进回执第一句。
-                        _d6b["guessed"] = True
-                        _d6b["wanted"] = _anm
-                        _d6b["clicked"] = _c0["text"] or "(无名候选)"
-                        _d6b["ok_means"] = ("ok=true 只表示「点到了「%s」且界面变了」，"
-                                            "不表示点的是你要的「%s」" % (_d6b["clicked"], _anm))
-                        _d6b["why"] = ("⚠点错目标：要的是「%s」，按名字找不到唯一目标，"
-                                       "试错点到第 %d 个候选「%s」——界面变了，但那不证明点对了。%s"
-                                       % (_anm, len(_tried), _d6b["clicked"],
-                                          str(_d6b.get("why") or "")))[:300]
-                        _d6b["find_first"] = {"want": _anm, "why": str(_ad.get("why") or "")[:150],
-                                              "cands": len(_cands)}
-                        return 0, json.dumps(_d6b, ensure_ascii=False)
-            _ao = {"ok": False, "state": "refused", "reason": "target_missing",
-                   "layer": "act", "want": _anm, "window": _aw, "step": "find",
-                   "why": str(_ad.get("why") or "按名字没找到")[:300],
-                   "next": "加 --by auto / --fuzzy 再试，或从 also_try 里挑一个"}
-            if _tried:
-                _ao["tried"] = _tried
-                _ao["why"] = ("按名字没找到唯一目标；试错点了 %d 个候选，界面都没变化" % len(_tried))[:300]
-                _ao["next"] = "换更准确的名字（从 scan.items 里挑一个），或用 --by ocr 扫一遍看候选"
-            # 别把查询词自己当「相近名字」推荐出去：维修师实测 act 找不到「输入框提示」，
-            # also_try 里又给了同一个「输入框提示」，回执自相矛盾。
-            _ac = [n for n in _near_names(_anm) if str(n).strip() != str(_anm).strip()]
-            if _ac:
-                _ao["also_try"] = _ac
-            if _cands:
-                _ao["candidates_available"] = len(_cands)
-            return 2, json.dumps(_ao, ensure_ascii=False)
-        # 找着了：取中心点
-        _at = _ad.get("at") or _ad.get("center")
-        if not _at:
-            _tg = _ad.get("target") or {}
-            _at = _tg.get("center") or _tg.get("at")
-        if not _at:
-            _bx = _ad.get("box")
-            if isinstance(_bx, (list, tuple)) and len(_bx) == 4:
-                _at = [int(_bx[0] + _bx[2] / 2), int(_bx[1] + _bx[3] / 2)]
-        if not _at:
-            return 2, json.dumps({"ok": False, "state": "refused", "reason": "no_point",
-                                  "why": "找到了但没给出坐标（回执里没有 at/box）",
-                                  "found": {k: _ad.get(k) for k in ("source", "tier", "text")},
-                                  "next": "改用 spine find 看候选框，再 click --rel"}, ensure_ascii=False)
-        _ax, _ay = int(_at[0]), int(_at[1])
-        _ca = ["脊髓统.py", "click", "--x", str(_ax), "--y", str(_ay)]
-        _atitle = str(_ad.get("window") or _aw or "").strip()
-        if _atitle:
-            _ca += ["--window", _atitle]
-        if has("--dry"):
-            _ca.append("--dry")
-        # 2026-12-01（t4）：--lite / --settle 以前只给了 click，act 转发时被丢掉——
-        # 于是 `act --lite` 是个哑开关（实测改前 act 各模式中位数 437/439/438 一模一样）。
-        # act 是「一条命令」的入口，旋钮必须传到底，否则调用方以为改了、其实没改。
-        for _fl in ("--lite",):
-            if has(_fl):
-                _ca.append(_fl)
-        if arg("--settle") is not None:
-            _ca += ["--settle", str(arg("--settle"))]
-        if arg("--expect"):
-            _ca += ["--expect", arg("--expect")]
-        if has("--force"):
-            _ca.append("--force")
-        try:
-            with _argv_ctx(_ca):
-                try:
-                    _crc, _cb = main()
-                except SystemExit as _e:
-                    _crc, _cb = int(getattr(_e, "code", 1) or 1), ""
-        except Exception as _e:
-            return 1, json.dumps({"ok": False, "why": "act 点的那一步崩了：%s" % str(_e)[:200],
-                                  "step": "click", "at": [_ax, _ay]}, ensure_ascii=False)
-        _cd = _parse_json_blob(str(_cb or "")) or {}
-        if isinstance(_cd, dict):
-            _cd["verb"] = "act"
-            _cd["name"] = _anm
-            _cd["found"] = {"source": _ad.get("source"), "tier": _ad.get("tier"),
-                            "box": _ad.get("box"), "ms": _ad.get("ms")}
-            # 2026-11-29（T5）：一条命令要能看出走了哪条路——把找那一步的判层信息抬到顶层，
-            # 否则顶层的 layer 只会是 "verb"（verb 收口处补的），看不出是 CDP 还是视觉还是 OCR。
-            # 只加字段，ok/at/found/ms 一个都不动。
-            _cd["layer"] = _ad.get("layer") or _ad.get("tier") or _cd.get("layer")
-            _cd["source"] = _ad.get("source")
-            _cd["find_ms"] = _ad.get("ms")
-            _cd["route"] = _ad.get("route")
-            _cd["tiers"] = _ad.get("tiers")
-            _cd["degraded"] = _ad.get("degraded") or []
-            _cd["degrade_why"] = _ad.get("degrade_why")
-            _cd["find_why"] = str(_ad.get("why") or "")[:400] or None
-        return _crc, json.dumps(_cd, ensure_ascii=False)
+        return _cmd_act(cmd)
 
     if cmd == "find":
         return _cmd_find(cmd)
@@ -13168,6 +12978,206 @@ def _main_impl(argv=None):
                           "verbs": _VERBS_QUICK,
                           "next": "确认动词拼写，或跑 --help 看清单"}, ensure_ascii=False)
 
+
+def _cmd_act(cmd):
+    """`act` 动词（2026-12-14 core-main-impl-god-if 十七层从 _main_impl 抽出）。
+
+    192 行、8 个 return、外部依赖只有 cmd。
+    """
+    # 2026-11-29（她问「脊髓能不能简便一些」）：一条命令 = 找 + 点（+ 验）。
+    # 名字用 --name，窗口用 --window（可省，省了按前台窗口）。--dry 只看不点。
+    _anm = arg("--name", _pos_first())
+    _aw = str(arg("--window", "") or "").strip()
+    if not _anm:
+        # 2026-12-13：改前 reason=bad_args + state=refused（与别处的 missing_arg 又不一样）。
+        return 2, json.dumps(_VP.缺参(
+            "act", ["name"], "act 需要 --name（要点的东西叫什么）",
+            "python 脊髓统.py act --name 新会话 --window 'DeepSeek Harness' --dry",
+            _VERB_ARGS.get("act"))[1], ensure_ascii=False)
+    # 2026-12-06 fix-2（C2）：act 的点击原来靠 click 子调用里的 guard_common 兜，
+    # 但 find 那一步先跑——高完整性窗口上 find 常常先失败，回执变成 target_missing，
+    # 看起来「找不到」而不是「权限不够，需要她本人点」。这里在找之前先过闸。
+    _gate_a = gate_before_motor("act", _aw or None)
+    if _gate_a:
+        return 2, json.dumps(dict(_gate_a, verb="act", name=_anm, step="gate",
+                                  state="refused",
+                                  next="这个窗口比脊髓权限高，UIPI 会吞掉输入：请她本人点一下，或用管理员身份跑脊髓"),
+                             ensure_ascii=False)
+    try:
+        _fa = ["脊髓统.py", "find", "--name", _anm]
+        # 2026-11-29（T5）：act 要自己解析这一步的回执取重心点，所以必须要全量——
+        # 默认回执 >1500B 会折叠掉 center/rect，act 就会误报 no_point
+        # （实测 DSH 的 CDP 回执 2.6KB → 一条命令点不动）。--full 只关折叠，不改语义。
+        _fa.append("--full")
+        if _aw:
+            _fa += ["--window", _aw]
+        if arg("--by"):
+            _fa += ["--by", arg("--by")]
+        if has("--dry"):
+            _fa.append("--dry")
+        with _argv_ctx(_fa):
+            try:
+                _arc, _ab = main()
+            except SystemExit as _e:
+                _arc, _ab = int(getattr(_e, "code", 1) or 1), ""
+    except Exception as _e:
+        return 1, json.dumps({"ok": False, "why": "act 找的那一步崩了：%s" % str(_e)[:200],
+                              "step": "find"}, ensure_ascii=False)
+    _ad = _parse_json_blob(str(_ab or "")) or {}
+    if not (isinstance(_ad, dict) and _ad.get("ok")):
+        # 2026-11-29（她原话「不怕做错了」）：找不到唯一目标时试错——
+        # 候选挨个点，界面真变了就停在哪一个。默认 3 个，--try N 调，--no-try 关。
+        _cands = []
+        for _c0 in (_ad.get("candidates") or []):
+            if not isinstance(_c0, dict):
+                continue
+            _p0 = _c0.get("at") or _c0.get("center")
+            if isinstance(_p0, (list, tuple)) and len(_p0) >= 2:
+                _cands.append({"at": [int(_p0[0]), int(_p0[1])],
+                               "text": str(_c0.get("text") or _c0.get("name") or "")[:40],
+                               "src": "candidates"})
+        for _it0 in ((_ad.get("scan") or {}).get("items") or []):
+            if not isinstance(_it0, dict):
+                continue
+            _p0 = _it0.get("at")
+            if isinstance(_p0, (list, tuple)) and len(_p0) >= 2:
+                _cands.append({"at": [int(_p0[0]), int(_p0[1])],
+                               "text": str(_it0.get("text") or "")[:40],
+                               "src": "scan"})
+        _seen0, _uniq = [], []
+        for _c0 in _cands:
+            if any(abs(_c0["at"][0] - _x0) <= 2 and abs(_c0["at"][1] - _y0) <= 2
+                   for _x0, _y0 in _seen0):
+                continue
+            _seen0.append((_c0["at"][0], _c0["at"][1]))
+            _uniq.append(_c0)
+        _cands = _uniq
+        try:
+            _try_n = max(1, min(5, int(str(arg("--try", "3") or "3"))))
+        except Exception:
+            _try_n = 3
+        _tried = []
+        if _cands and not has("--dry") and not has("--no-try"):
+            for _c0 in _cands[:_try_n]:
+                _rc6, _b6 = 1, ""
+                try:
+                    _c6 = ["脊髓统.py", "click", "--x", str(_c0["at"][0]),
+                           "--y", str(_c0["at"][1]), "--full"]
+                    _t0 = str(_ad.get("window") or _aw or "").strip()
+                    if _t0:
+                        _c6 += ["--window", _t0]
+                    with _argv_ctx(_c6):
+                        try:
+                            _rc6, _b6 = main()
+                        except SystemExit as _e6:
+                            _rc6 = int(getattr(_e6, "code", 1) or 1)
+                except Exception:
+                    _rc6 = 1
+                _d6b = _parse_json_blob(str(_b6 or "")) or {}
+                _hit = bool(_d6b.get("changed_any") or _d6b.get("window_changed")
+                            or _d6b.get("effect") in ("screen", "screen_elsewhere", "state"))
+                _tried.append({"at": _c0["at"], "text": _c0["text"],
+                               "src": _c0["src"], "changed": _hit,
+                               "effect": _d6b.get("effect")})
+                if _hit:
+                    _d6b["ok"] = True
+                    _d6b["state"] = "ok"
+                    _d6b["tried"] = _tried
+                    # 2026-12-01：原来这里直接报 ok 就返回了。实测 act --name "查找" 在旧版记事本上
+                    # 找不到唯一目标，试错点了第 1 个候选「查看(V)」，因为界面变了就判 ok:true
+                    # ——读回执的人会以为点中了「查找」。ok 只能表示「点到了东西、界面变了」，
+                    # 不能表示「点的是你要的那个」。把点错这件事写进回执第一句。
+                    _d6b["guessed"] = True
+                    _d6b["wanted"] = _anm
+                    _d6b["clicked"] = _c0["text"] or "(无名候选)"
+                    _d6b["ok_means"] = ("ok=true 只表示「点到了「%s」且界面变了」，"
+                                        "不表示点的是你要的「%s」" % (_d6b["clicked"], _anm))
+                    _d6b["why"] = ("⚠点错目标：要的是「%s」，按名字找不到唯一目标，"
+                                   "试错点到第 %d 个候选「%s」——界面变了，但那不证明点对了。%s"
+                                   % (_anm, len(_tried), _d6b["clicked"],
+                                      str(_d6b.get("why") or "")))[:300]
+                    _d6b["find_first"] = {"want": _anm, "why": str(_ad.get("why") or "")[:150],
+                                          "cands": len(_cands)}
+                    return 0, json.dumps(_d6b, ensure_ascii=False)
+        _ao = {"ok": False, "state": "refused", "reason": "target_missing",
+               "layer": "act", "want": _anm, "window": _aw, "step": "find",
+               "why": str(_ad.get("why") or "按名字没找到")[:300],
+               "next": "加 --by auto / --fuzzy 再试，或从 also_try 里挑一个"}
+        if _tried:
+            _ao["tried"] = _tried
+            _ao["why"] = ("按名字没找到唯一目标；试错点了 %d 个候选，界面都没变化" % len(_tried))[:300]
+            _ao["next"] = "换更准确的名字（从 scan.items 里挑一个），或用 --by ocr 扫一遍看候选"
+        # 别把查询词自己当「相近名字」推荐出去：维修师实测 act 找不到「输入框提示」，
+        # also_try 里又给了同一个「输入框提示」，回执自相矛盾。
+        _ac = [n for n in _near_names(_anm) if str(n).strip() != str(_anm).strip()]
+        if _ac:
+            _ao["also_try"] = _ac
+        if _cands:
+            _ao["candidates_available"] = len(_cands)
+        return 2, json.dumps(_ao, ensure_ascii=False)
+    # 找着了：取中心点
+    _at = _ad.get("at") or _ad.get("center")
+    if not _at:
+        _tg = _ad.get("target") or {}
+        _at = _tg.get("center") or _tg.get("at")
+    if not _at:
+        _bx = _ad.get("box")
+        if isinstance(_bx, (list, tuple)) and len(_bx) == 4:
+            _at = [int(_bx[0] + _bx[2] / 2), int(_bx[1] + _bx[3] / 2)]
+    if not _at:
+        return 2, json.dumps({"ok": False, "state": "refused", "reason": "no_point",
+                              "why": "找到了但没给出坐标（回执里没有 at/box）",
+                              "found": {k: _ad.get(k) for k in ("source", "tier", "text")},
+                              "next": "改用 spine find 看候选框，再 click --rel"}, ensure_ascii=False)
+    _ax, _ay = int(_at[0]), int(_at[1])
+    _ca = ["脊髓统.py", "click", "--x", str(_ax), "--y", str(_ay)]
+    _atitle = str(_ad.get("window") or _aw or "").strip()
+    if _atitle:
+        _ca += ["--window", _atitle]
+    if has("--dry"):
+        _ca.append("--dry")
+    # 2026-12-01（t4）：--lite / --settle 以前只给了 click，act 转发时被丢掉——
+    # 于是 `act --lite` 是个哑开关（实测改前 act 各模式中位数 437/439/438 一模一样）。
+    # act 是「一条命令」的入口，旋钮必须传到底，否则调用方以为改了、其实没改。
+    for _fl in ("--lite",):
+        if has(_fl):
+            _ca.append(_fl)
+    if arg("--settle") is not None:
+        _ca += ["--settle", str(arg("--settle"))]
+    if arg("--expect"):
+        _ca += ["--expect", arg("--expect")]
+    if has("--force"):
+        _ca.append("--force")
+    try:
+        with _argv_ctx(_ca):
+            try:
+                _crc, _cb = main()
+            except SystemExit as _e:
+                _crc, _cb = int(getattr(_e, "code", 1) or 1), ""
+    except Exception as _e:
+        return 1, json.dumps({"ok": False, "why": "act 点的那一步崩了：%s" % str(_e)[:200],
+                              "step": "click", "at": [_ax, _ay]}, ensure_ascii=False)
+    _cd = _parse_json_blob(str(_cb or "")) or {}
+    if isinstance(_cd, dict):
+        _cd["verb"] = "act"
+        _cd["name"] = _anm
+        _cd["found"] = {"source": _ad.get("source"), "tier": _ad.get("tier"),
+                        "box": _ad.get("box"), "ms": _ad.get("ms")}
+        # 2026-11-29（T5）：一条命令要能看出走了哪条路——把找那一步的判层信息抬到顶层，
+        # 否则顶层的 layer 只会是 "verb"（verb 收口处补的），看不出是 CDP 还是视觉还是 OCR。
+        # 只加字段，ok/at/found/ms 一个都不动。
+        _cd["layer"] = _ad.get("layer") or _ad.get("tier") or _cd.get("layer")
+        _cd["source"] = _ad.get("source")
+        _cd["find_ms"] = _ad.get("ms")
+        _cd["route"] = _ad.get("route")
+        _cd["tiers"] = _ad.get("tiers")
+        _cd["degraded"] = _ad.get("degraded") or []
+        _cd["degrade_why"] = _ad.get("degrade_why")
+        _cd["find_why"] = str(_ad.get("why") or "")[:400] or None
+    return _crc, json.dumps(_cd, ensure_ascii=False)
+
+
+
 def _menu_win_sig():
     """可见顶层窗口签名 {hwnd: {title, cls}}——只用来比对「发键前后有没有新窗口冒出」。"""
     try:
@@ -13911,6 +13921,19 @@ if __name__ == "__main__":
     except Exception as _e:
         rc = 1
         blob = json.dumps({"ok": False, "why": "未捕获异常：%s" % str(_e)[:300]}, ensure_ascii=False)
+        # 2026-12-14：原先只留 str(e)[:300]，NameError 这类「谁在调用」的信息全丢了
+        # （抽分支时撞到 `name 'os' is not defined`，模块级明明有 import os，就是查不出是谁）。
+        # 设 SPINE_CRASH_TRACE=1 才写，默认不落盘。
+        try:
+            if os.environ.get("SPINE_CRASH_TRACE") == "1":
+                import traceback as _tb
+                _tp = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_tmp", "crash_trace.log")
+                with open(_tp, "a", encoding="utf-8") as _f:
+                    _f.write("\n=== %s cmd=%s ===\n%s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), _CMD0, _tb.format_exc()))
+                blob = json.dumps({"ok": False, "why": "未捕获异常：%s" % str(_e)[:300],
+                                   "trace_log": _tp}, ensure_ascii=False)
+        except Exception:
+            pass
         # 2026-12-11（复审 m2）：这里是全文件唯一绕过统一出口的回执——连 contract/state/next 都没有。
         # 未捕获异常本身就是最该给出「下一步」的失败，走一遍 _receipt_wrap 再透出。
         try:
