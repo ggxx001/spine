@@ -12249,9 +12249,16 @@ def _main_impl(argv=None):
         # 危险值在闸上被 rc=2 拦，和直接调 宏.py 完全一样。
         # 2026-12-13：这段 `enumerate(sys.argv)` 手扫并进唯一解析入口（重复旗标→多次()）。
         # 2026-12-14：`解析().多次("set")` 那次改造把 `_set_vals` 这个变量删漏了——
-        # 下面 :12333 还在用它核对「--set 有没有进子回执的 params」，于是 macro 走到那里
-        # 必 NameError（全文件 3 处使用、0 处定义）。这里把结果留一份给校验段。
-        _set_vals = list(_VP.解析().多次("set"))
+        # 下面 :12337 还在用它核对「--set 有没有进子回执的 params」，于是 macro 走到那里
+        # 必 NameError（全文件 3 处使用、0 处定义）。
+        # 补的时候先试 `list(_VP.解析().多次("set"))`，实测拿到 `[True]` 而不是 `["k=v"]`
+        # （解析器对 `--set` 给的是「出现过」的布尔，不是值），所以这里直接扫 argv，值就是原样字符串。
+        _set_vals = []
+        for _i_v, _a_v in enumerate(argv):
+            if _a_v == "--set" and _i_v + 1 < len(argv) and not argv[_i_v + 1].startswith("--"):
+                _set_vals.append(argv[_i_v + 1])
+            elif _a_v.startswith("--set="):
+                _set_vals.append(_a_v.split("=", 1)[1])
         for _v in _set_vals:
             _ma += ["--set", _v]
         if has("--force"):
