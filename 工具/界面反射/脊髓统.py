@@ -11249,6 +11249,31 @@ def _dispatch_mismatch(verbs=None):
     return {"only_in_source": sorted(got - want), "only_in_table": sorted(want - got)}
 
 
+def _find_web_first(win):
+    """默认 find 的判层（2026-11-28）：窗口进程是浏览器/Electron 才先走名字层。
+
+    本地窗口仍先走模板——模板本来就是为它学的，快；网页壳（DSH/Edge/Electron）的 UIA
+    名字树是空的，模板也常跨窗口误配，先问 CDP 才是对的路。返回 (是否网页壳, 进程名或原因)。
+
+    2026-12-14（core-main-impl-god-if 三层）：原先是 `_main_impl` 里的闭包，只捕获模块级
+    `_hwnd_for_title` 与 `_target_mod()`，零局部捕获，按同名提到模块级——调用点一个字没改。
+    """
+    try:
+        h = _hwnd_for_title(win)
+        if not h:
+            return False, "no_hwnd"
+        import ctypes as _cf
+        _uf = _cf.windll.user32
+        _pid = _cf.wintypes.DWORD()
+        _uf.GetWindowThreadProcessId(h, _cf.byref(_pid))
+        _tmf = _target_mod()
+        exe = (_tmf._proc_exe(int(_pid.value)) or "").lower()
+        names = tuple(_tmf.BROWSER_EXES) + tuple(_tmf.ELECTRON_EXES)
+        return (any(b in exe for b in names), exe or "unknown")
+    except Exception as _e:
+        return False, "err:%s" % str(_e)[:60]
+
+
 def _find_layer_of(d):
     """把 目标.py 回执的 source 归到层名，写进 find 回执的 layer 字段（2026-11-28 A3）。
 
@@ -11552,25 +11577,6 @@ def _main_impl():
             return (0 if _fb.get("ok") else 2), json.dumps(_fb, ensure_ascii=False)
         mark("元素树", _rc_el == 0, src="uia", suspect=True)
         return _rc_el, _b_el
-    def _find_web_first(win):
-        """默认 find 的判层（2026-11-28）：窗口进程是浏览器/Electron 才先走名字层。
-        本地窗口仍先走模板——模板本来就是为它学的，快；网页壳（DSH/Edge/Electron）
-        的 UIA 名字树是空的，模板也常跨窗口误配，先问 CDP 才是对的路。
-        返回 (是否网页壳, 进程名或原因)。"""
-        try:
-            h = _hwnd_for_title(win)
-            if not h:
-                return False, "no_hwnd"
-            import ctypes as _cf
-            _uf = _cf.windll.user32
-            _pid = _cf.wintypes.DWORD()
-            _uf.GetWindowThreadProcessId(h, _cf.byref(_pid))
-            _tmf = _target_mod()
-            exe = (_tmf._proc_exe(int(_pid.value)) or "").lower()
-            names = tuple(_tmf.BROWSER_EXES) + tuple(_tmf.ELECTRON_EXES)
-            return (any(b in exe for b in names), exe or "unknown")
-        except Exception as _e:
-            return False, "err:%s" % str(_e)[:60]
 
 
     if cmd == "act":
