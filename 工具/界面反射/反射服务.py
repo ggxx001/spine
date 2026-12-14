@@ -1255,16 +1255,31 @@ SER_WAIT_S = max(30.0, float(os.environ.get("SPINE_SER_WAIT_S") or 0) or (5.0 * 
 
 
 class SerialTimeout(Exception):
-    """串行 job 超过 maxtime 还没回执：worker 死了，或者卡在一次视觉调用里"""
+    """串行 job 超过 maxtime 还没回执：worker 死了，或者卡在一次视觉调用里。
 
-    def __init__(self, tag, wait_s):
+    2026-12-14 债（千问审查 B10）：`state` 记下超时那一刻这条 job 在册里的状态。
+    原来回执只有 `reason: no_response`，读的人会理解成「没执行」——但 `running` 意味着
+    worker 已经在跑了，动作可能**已经发出去了**，只是回执没赶上。这两件事对调用方的
+    处置完全不同（后者不能直接重试，否则动作做两遍）。
+    """
+
+    def __init__(self, tag, wait_s, state=None):
         self.tag = tag
         self.wait_s = wait_s
+        self.state = state
         Exception.__init__(self, "视觉链 %ds 未应答（%s 没回执）" % (int(wait_s), tag))
 
     def receipt(self):
-        return {"ok": False, "reason": "no_response", "tag": self.tag,
-                "why": "视觉链 %ds 未应答（%s 没回执：串行 worker 无响应）" % (int(self.wait_s), self.tag)}
+        r = {"ok": False, "reason": "no_response", "tag": self.tag,
+             "why": "视觉链 %ds 未应答（%s 没回执：串行 worker 无响应）" % (int(self.wait_s), self.tag)}
+        if self.state:
+            r["job_state"] = self.state
+            r["may_have_executed"] = (self.state == "running")
+            if self.state == "running":
+                r["why"] += "；超时那一刻它已在执行，动作可能已经发出，重试前先核对界面"
+            elif self.state == "queued":
+                r["why"] += "；超时那一刻它还在排队，worker 会跳过、不会执行"
+        return r
 
 
 _WORKER = {"t": None}
@@ -1379,12 +1394,15 @@ def serial(fn, tag, mut=False, tid=None, maxtime=None):
         _aged = max(0.0, time.time() - float(job["t_in"]))
         _in_at = time.strftime("%H:%M:%S", time.localtime(job["t_in"]))
         with _QLOCK:
+            # B10：先读出「超时那一刻它在跑还是在排」，再出册——这个状态决定调用方能不能重试
+            _st_at_timeout = (_QLIVE.get(job["seq"]) or {}).get("state")
             _QLIVE.pop(job["seq"], None)
         log("LATE-TIMEOUT seq=%d %s 等了 %.1fs（入册 %s，age=%.1fs；队列剩 %d，worker alive=%s）"
-            "—— 已出册并标 abandon，调用方拿到 no_response，不再继续等"
+            "—— 已出册并标 abandon（当时状态=%s），调用方拿到 no_response，不再继续等"
             % (job["seq"], tag, wait_s, _in_at, _aged, _Q.qsize(),
-               bool(_WORKER.get("t") is not None and _WORKER["t"].is_alive())))
-        raise SerialTimeout(tag, wait_s)
+               bool(_WORKER.get("t") is not None and _WORKER["t"].is_alive()),
+               _st_at_timeout or "未知"))
+        raise SerialTimeout(tag, wait_s, state=_st_at_timeout)
     box = job["box"]
     if "e" in box:
         raise box["e"]
