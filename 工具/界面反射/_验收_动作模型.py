@@ -844,19 +844,50 @@ else:
 print("\n── D --dry 不动机器（GetCursorPos 前后位移必须为 0）───────────────")
 
 
+def _pt_win_title(x, y):
+    """取屏幕点 (x,y) 所在顶层窗口的标题；取不到回空串。
+
+    D 段原来一律用 @fg 当 --window，可 "前台" 可能是桌面（Program Manager），
+    那时落点其实在别的窗口上，闸会以「坐标不在窗口 X 上」拒掉——这不是被测代码
+    的错，是夹具把「前台」当成了「落点窗口」。这里直接问窗口管理器。
+    """
+    try:
+        u = ctypes.windll.user32
+        u.WindowFromPoint.restype = ctypes.c_void_p
+        u.WindowFromPoint.argtypes = [wt.POINT]
+        pt = wt.POINT(int(x), int(y))
+        h = u.WindowFromPoint(pt)
+        if not h:
+            return ""
+        u.GetAncestor.restype = ctypes.c_void_p
+        u.GetAncestor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        root = u.GetAncestor(h, 2) or h
+        n = u.GetWindowTextLengthW(ctypes.c_void_p(root))
+        if n <= 0:
+            return ""
+        buf = ctypes.create_unicode_buffer(n + 1)
+        u.GetWindowTextW(ctypes.c_void_p(root), buf, n + 1)
+        return (buf.value or "").strip()
+    except Exception:
+        return ""
+
+
+_PTW = _pt_win_title(CX, CY) or "@fg"
+
+
 def dry_args(verb):
     if verb == "click":
         return ["click", "--x", CX, "--y", CY, "--dry"]
     if verb in ("rclick", "dbl"):
-        return [verb, "--x", CX, "--y", CY, "--window", "@fg", "--dry"]
+        return [verb, "--x", CX, "--y", CY, "--window", _PTW, "--dry"]
     if verb == "drag":
         return ["drag", "--x", CX - 60, "--y", CY, "--x2", CX + 60, "--y2", CY,
-                "--window", "@fg", "--dry"]
+                "--window", _PTW, "--dry"]
     if verb == "scroll":
         return ["scroll", "--dir", "down", "--amount", "1", "--x", CX, "--y", CY,
-                "--window", "@fg", "--dry"]
+                "--window", _PTW, "--dry"]
     if verb == "hover":
-        return ["hover", "--x", CX, "--y", CY, "--window", "@fg", "--dry"]
+        return ["hover", "--x", CX, "--y", CY, "--window", _PTW, "--dry"]
     if verb == "type":
         return ["type", "--text", "验收DRY不该出现", "--dry"]
     if verb == "key":
