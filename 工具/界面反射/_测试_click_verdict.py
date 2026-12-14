@@ -84,7 +84,21 @@ def main():
     ck("px: raw 假 + 不可信", pxc(False, False), False)
     ck("px: raw=0 + 可信", pxc(0, True), False)
 
-    total = 21
+    # px_area_trusted / px_source：像素证据「算不算数」的对外三态（2026-12-14 抽出）
+    pat, psrc = S.px_area_trusted, S.px_source
+    ck("area: 可信", pat(True, False), True)
+    ck("area: 不可信", pat(False, False), False)
+    ck("area: 没查到底优先→None", pat(True, True), None)
+    ck("area: 没查到底+不可信→None", pat(False, True), None)
+    ck("area: box_trust=1 不算可信", pat(1, False), False)
+
+    ck("src: 可信", psrc(True, False), "screen")
+    ck("src: 没查到底", psrc(False, True), "screen_unknown")
+    ck("src: 查到底但不可信", psrc(False, False), "screen_untrusted")
+    ck("src: None+未截断→untrusted", psrc(None, False), "screen_untrusted")
+    ck("src: 可信优先于截断", psrc(True, True), "screen")
+
+    total = 31
     if fails:
         for f in fails:
             print("[FAIL]", f)

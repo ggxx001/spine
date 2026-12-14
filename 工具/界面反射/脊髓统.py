@@ -6044,6 +6044,31 @@ def px_changed(raw, box_trust):
     return bool(raw and box_trust is True)
 
 
+def px_area_trusted(box_trust, truncated):
+    """落点像素「算不算数」的对外三态（2026-12-14 从 :12291 抽出来，为可直测）。
+
+    - `truncated` 为真 → None：**没查到底**，既不当证据也不当反证（不能写 False，False 会被读成「查过、不是目标」）
+    - 否则 → `box_trust is True`：只有明确可信才是 True，False/None/1 一律 False
+    """
+    if truncated:
+        return None
+    return box_trust is True
+
+
+def px_source(box_trust, truncated):
+    """`pixel_changed_source` 的三态→字符串映射（2026-12-14 从 :12288 抽出来）。
+
+    顺序要紧：先判 `box_trust is True`（明确可信），再判 `truncated`（没查到底），
+    最后才是「查到底了但不可信」。反过来说——truncated 优先于 untrusted 是刻意的：
+    「没查到底」比「查了不可信」信息量少，别把它写成后者。
+    """
+    if box_trust is True:
+        return "screen"
+    if truncated:
+        return "screen_unknown"
+    return "screen_untrusted"
+
+
 def _点击ok(d, rc, pixel_changed=False, ident_changed=False, focus_only=False,
             into_typed=False, focus_is_at_point=False, extra_ok=False):
     """click 的动作层判决（2026-12-05 fix-4，指挥者裁定 1/2）。三态归位，别把正常动作打成红：
@@ -12285,10 +12310,9 @@ def _main_impl(argv=None):
         else:
             pixel_changed = px_changed(pixel_changed_raw, _box_trust)
             _box_trunc = bool(_box_own.get("truncated"))
-            d6["pixel_changed_source"] = ("screen" if _box_trust is True
-                                          else ("screen_unknown" if _box_trunc else "screen_untrusted"))
+            d6["pixel_changed_source"] = px_source(_box_trust, _box_trunc)
             # 2026-12-02（t19 ①）：没查到底就写 null，不写 False——False 会被读成「查过、不是目标」
-            d6["pixel_area_trusted"] = None if _box_trunc else (_box_trust is True)
+            d6["pixel_area_trusted"] = px_area_trusted(_box_trust, _box_trunc)
             d6["pixel_owners"] = _box_own
             d6["pixel_knobs"] = _box_own.get("knobs")
             if _box_trunc:
