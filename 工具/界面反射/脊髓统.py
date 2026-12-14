@@ -10500,6 +10500,134 @@ def _cmd_elements(cmd):
     return _rc_el, _b_el
 
 
+def _cmd_focus(cmd):
+    """`focus` 动词（2026-12-14 core-main-impl-god-if 十三层从 _main_impl 抽出）。
+
+    闭环：所有路径都 return，不依赖 _main_impl 的任何局部（只吃 cmd）。
+    focus 动词（切前台 / 让位闸那一串判断）
+    """
+    # 2026-12-11（节点 c75e1c31，spec 第 3 条）：这里原来是无闸早退——它 return 得比文件后面
+    # 那份「过让位闸再置前」的实现早，于是那一份成了死代码（实跑 `focus --window <不存在>`
+    # 回的是不带 reason 的老形状）。现在只留一份实现：闸在 focus_window 里（所有调用者共用），
+    # 这里只负责把闸结论写进回执——refused 要能被上层认出来，不能只是 ok:false。
+    _fw = arg("--window", "") or arg("--name", "")
+    # 2026-12-11（节点 b2b2afe9，review-13 C2）：@fg 是「窗口名可写 @fg」的公开约定，
+    # 但 focus 把它原样当标题片段去 EnumWindows 匹配 → 永远「找不到窗口 @fg」，
+    # 于是 verbs focus 给出的示例照抄必失败。这里在进 focus_window 之前解析掉
+    # （与 :8957 text、:9047 语义.py 同一写法）。
+    if _fw and _fw.lower() in ("@fg", "fg"):
+        _fw = fg_title() or _fw
+    if not _fw:
+        return 2, json.dumps({"ok": False, "reason": "missing_window",
+                              "why": "focus 需要 --window 标题片段",
+                              "next": "先 spine(find) 或 spine(elements) 确认标题"}, ensure_ascii=False)
+    # 2026-12-11（节点 b2b2afe9）：verbs focus 的示例带 --dry，但这个分支原来不认 --dry
+    # → 示例「说是 dry 其实会真抢前台」。dry 只报「会置前哪一个」，不动机器、也不必问闸。
+    if has("--dry"):
+        _dtgt = None
+        try:
+            _dtgt, _ = _target_mod().pick_window(_fw)
+        except Exception:
+            _dtgt = None
+        if not _dtgt or not _dtgt.get("hwnd"):
+            return 2, json.dumps({"ok": False, "dry": True, "reason": "no_target_window",
+                                  "why": "找不到窗口：%s" % _fw, "want": _fw,
+                                  "next": "spine windows 看标题，或用 --window @fg"}, ensure_ascii=False)
+        mark("置前", True, dry=True)
+        return 0, json.dumps({"ok": True, "dry": True, "want": _fw,
+                              "would_focus": {"hwnd": _dtgt.get("hwnd"),
+                                              "title": (_dtgt.get("title") or "")[:60],
+                                              "cls": _dtgt.get("cls")},
+                              "used_gate": "skip(dry)",
+                              "next": "去掉 --dry 才会真置前"}, ensure_ascii=False)
+    _ok_f, _msg_f = focus_window(_fw)
+    _g = dict(_FOCUS_GATE)
+    if not _g.get("ok", False):
+        mark("置前", False, why=_msg_f)
+        return 2, json.dumps({"ok": False, "contract": "spine-receipt/1",
+                              "state": "refused", "gate_target": "yield", "need_user": True,
+                              "used_gate": "yield", "gate_reason": _g.get("gate_reason"),
+                              "gate_source": _g.get("gate_source"),
+                              "reason": "yield_gate", "why": _msg_f, "window": _fw,
+                              "moved": False,
+                              "next": "等她停手满 4 秒再跑同一条"}, ensure_ascii=False)
+    time.sleep(0.35)
+    _fg_f = fg_title() or ""
+    _hit = _fw.lower() in _fg_f.lower()
+    mark("置前", bool(_ok_f and _hit), target=_fw)
+    return (0 if (_ok_f and _hit) else 2), json.dumps({
+        "ok": bool(_ok_f and _hit), "want": _fw, "fg": _fg_f, "msg": _msg_f,
+        "used_gate": "yield", "gate_reason": _g.get("gate_reason"),
+        "gate_source": _g.get("gate_source"),
+        "hint": "置前后再跑原来那条 click/type/key（带同一个 --window）",
+        "next": None if _hit else "窗口没置前：确认标题片段唯一，或手动点一下它",
+    }, ensure_ascii=False)
+
+
+def _cmd_text(cmd):
+    """`text` 动词（2026-12-14 core-main-impl-god-if 十三层从 _main_impl 抽出）。
+
+    闭环：所有路径都 return，不依赖 _main_impl 的任何局部（只吃 cmd）。
+    text 动词（按窗口取文本 / OCR 兜底）
+    """
+    # 2026-11-19：按文字找元素（Windows 自带 OCR，返回屏幕坐标），可选 --click
+    _w = arg("--window", "") or fg_title() or "@fg"
+    if _w.lower() in ("@fg", "fg"):
+        _w = fg_title() or _w            # review-5 C2：text 也是透传，@fg 要在这里解析
+    rc_t, blob_t = run_py("脊髓2.py", "text", "--text", arg("--text", ""), "--window", _w)
+    _d = {}
+    # 2026-12-13（core-json-scrape-clones）：抓取收到 回执解析；失败不再静默给 {} 当真。
+    _r_t = _回执.解析(blob_t, expect="last")
+    if _r_t["ok"] and isinstance(_r_t["data"], dict):
+        _d = _r_t["data"]
+    else:
+        _d = {"ok": False, "reason": "no_receipt", "kind": _r_t["kind"],
+              "why": "脊髓2.py 没给出可用回执：%s" % _r_t["why"]}
+    if not has("--click"):
+        return (0 if _d.get("ok") else 1), json.dumps(_d, ensure_ascii=False)
+    _cands = _d.get("candidates") or []
+    if not _cands:
+        return 1, json.dumps({"ok": False, "why": "OCR 没找到该文字"}, ensure_ascii=False)
+    # 2026-11-20 敏化（修）：这里在 main() 的 OCR 分支，没有 kind；键要用 OCR 出来的文字
+    try:
+        _fb2 = _load_sibling("元素反馈.py")
+        _tkey = str(_cands[0].get("text") or "")
+        _pen = _fb2.penalty(_tkey) if _tkey else 1.0
+        _raw = float(_cands[0].get("score") or 0)
+        if _pen < 1.0 and _raw * _pen <= 0.5:
+            return 1, json.dumps({"ok": False,
+                                  "why": "敏化拒绝：这条元素历史失败多（权重 %.2f，加权分 %.2f ≤ 0.5）" % (_pen, _raw * _pen),
+                                  "penalty": round(_pen, 3), "raw_score": _raw}, ensure_ascii=False)
+    except Exception as _e:
+        try:
+            with open(os.path.join(HERE, "脊髓统-异常.log"), "a", encoding="utf-8") as _lf:
+                _lf.write("%s 敏化(OCR分支) 失败: %s\n" % (time.strftime("%H:%M:%S"), str(_e)[:120]))
+        except Exception:
+            pass
+    _b = _cands[0]["box"]
+    # 2026-12-06 fix-2（C2）：text --click 原来直接 run_motor，没过任何闸——
+    # 目标若是高完整性窗口，SendInput 被 UIPI 吞掉、回执照样 ok:true。
+    _gate_tc = gate_before_motor("text_click", _w.replace("(printwindow)", ""),
+                                 _b[0] + _b[2] // 2, _b[1] + _b[3] // 2)
+    if _gate_tc:
+        mark("点击", False, why="目标进程提权")
+        return 2, json.dumps(dict(_gate_tc, verb="text", step="gate", state="refused",
+                                  text=_cands[0].get("text"),
+                                  clicked=None), ensure_ascii=False)
+    _fok, _fwhy = focus_window(_w.replace("(printwindow)", ""))
+    if not _fok:
+        return 1, json.dumps({"ok": False, "why": "置前失败：" + _fwhy}, ensure_ascii=False)
+    _rc, _b2 = run_motor("-Action", "click", "-X", str(_b[0] + _b[2] // 2), "-Y", str(_b[1] + _b[3] // 2))
+    if _rc == 6:
+        # 2026-12-13：原来只有一句 why="lock_blocked"，连「谁占着、等多久」都没有。
+        return _锁.RC_LOCK_BLOCKED, json.dumps(_锁.锁被占(
+            _锁坐("text"), 准谁=_脊髓锁主, 等多久可再试=_脊髓锁等多久, 被占的东西=_脊髓锁东西,
+            where="text", hint="等驱动结束再试；--dry 可先排练"), ensure_ascii=False)
+    return _rc, json.dumps({"ok": _rc == 0, "clicked": [_b[0] + _b[2] // 2, _b[1] + _b[3] // 2],
+                            "text": _cands[0].get("text"), "score": _cands[0].get("score"),
+                            "note": _b2[-80:]}, ensure_ascii=False)
+
+
 def _main_impl(argv=None):
     global MODE, _DRY_OB
     # 2026-11-22（独立验收 #222403 实测发现）：这里以前**没**设 DPI awareness。
@@ -10607,119 +10735,9 @@ def _main_impl(argv=None):
                 _VERB_ARGS.get("settext"))[1], ensure_ascii=False)
         return run_py("设值.py", "--window", _w, "--name", _n, "--text", _t)
     if cmd == "text":
-        # 2026-11-19：按文字找元素（Windows 自带 OCR，返回屏幕坐标），可选 --click
-        _w = arg("--window", "") or fg_title() or "@fg"
-        if _w.lower() in ("@fg", "fg"):
-            _w = fg_title() or _w            # review-5 C2：text 也是透传，@fg 要在这里解析
-        rc_t, blob_t = run_py("脊髓2.py", "text", "--text", arg("--text", ""), "--window", _w)
-        _d = {}
-        # 2026-12-13（core-json-scrape-clones）：抓取收到 回执解析；失败不再静默给 {} 当真。
-        _r_t = _回执.解析(blob_t, expect="last")
-        if _r_t["ok"] and isinstance(_r_t["data"], dict):
-            _d = _r_t["data"]
-        else:
-            _d = {"ok": False, "reason": "no_receipt", "kind": _r_t["kind"],
-                  "why": "脊髓2.py 没给出可用回执：%s" % _r_t["why"]}
-        if not has("--click"):
-            return (0 if _d.get("ok") else 1), json.dumps(_d, ensure_ascii=False)
-        _cands = _d.get("candidates") or []
-        if not _cands:
-            return 1, json.dumps({"ok": False, "why": "OCR 没找到该文字"}, ensure_ascii=False)
-        # 2026-11-20 敏化（修）：这里在 main() 的 OCR 分支，没有 kind；键要用 OCR 出来的文字
-        try:
-            _fb2 = _load_sibling("元素反馈.py")
-            _tkey = str(_cands[0].get("text") or "")
-            _pen = _fb2.penalty(_tkey) if _tkey else 1.0
-            _raw = float(_cands[0].get("score") or 0)
-            if _pen < 1.0 and _raw * _pen <= 0.5:
-                return 1, json.dumps({"ok": False,
-                                      "why": "敏化拒绝：这条元素历史失败多（权重 %.2f，加权分 %.2f ≤ 0.5）" % (_pen, _raw * _pen),
-                                      "penalty": round(_pen, 3), "raw_score": _raw}, ensure_ascii=False)
-        except Exception as _e:
-            try:
-                with open(os.path.join(HERE, "脊髓统-异常.log"), "a", encoding="utf-8") as _lf:
-                    _lf.write("%s 敏化(OCR分支) 失败: %s\n" % (time.strftime("%H:%M:%S"), str(_e)[:120]))
-            except Exception:
-                pass
-        _b = _cands[0]["box"]
-        # 2026-12-06 fix-2（C2）：text --click 原来直接 run_motor，没过任何闸——
-        # 目标若是高完整性窗口，SendInput 被 UIPI 吞掉、回执照样 ok:true。
-        _gate_tc = gate_before_motor("text_click", _w.replace("(printwindow)", ""),
-                                     _b[0] + _b[2] // 2, _b[1] + _b[3] // 2)
-        if _gate_tc:
-            mark("点击", False, why="目标进程提权")
-            return 2, json.dumps(dict(_gate_tc, verb="text", step="gate", state="refused",
-                                      text=_cands[0].get("text"),
-                                      clicked=None), ensure_ascii=False)
-        _fok, _fwhy = focus_window(_w.replace("(printwindow)", ""))
-        if not _fok:
-            return 1, json.dumps({"ok": False, "why": "置前失败：" + _fwhy}, ensure_ascii=False)
-        _rc, _b2 = run_motor("-Action", "click", "-X", str(_b[0] + _b[2] // 2), "-Y", str(_b[1] + _b[3] // 2))
-        if _rc == 6:
-            # 2026-12-13：原来只有一句 why="lock_blocked"，连「谁占着、等多久」都没有。
-            return _锁.RC_LOCK_BLOCKED, json.dumps(_锁.锁被占(
-                _锁坐("text"), 准谁=_脊髓锁主, 等多久可再试=_脊髓锁等多久, 被占的东西=_脊髓锁东西,
-                where="text", hint="等驱动结束再试；--dry 可先排练"), ensure_ascii=False)
-        return _rc, json.dumps({"ok": _rc == 0, "clicked": [_b[0] + _b[2] // 2, _b[1] + _b[3] // 2],
-                                "text": _cands[0].get("text"), "score": _cands[0].get("score"),
-                                "note": _b2[-80:]}, ensure_ascii=False)
+        return _cmd_text(cmd)
     if cmd == "focus":
-        # 2026-12-11（节点 c75e1c31，spec 第 3 条）：这里原来是无闸早退——它 return 得比文件后面
-        # 那份「过让位闸再置前」的实现早，于是那一份成了死代码（实跑 `focus --window <不存在>`
-        # 回的是不带 reason 的老形状）。现在只留一份实现：闸在 focus_window 里（所有调用者共用），
-        # 这里只负责把闸结论写进回执——refused 要能被上层认出来，不能只是 ok:false。
-        _fw = arg("--window", "") or arg("--name", "")
-        # 2026-12-11（节点 b2b2afe9，review-13 C2）：@fg 是「窗口名可写 @fg」的公开约定，
-        # 但 focus 把它原样当标题片段去 EnumWindows 匹配 → 永远「找不到窗口 @fg」，
-        # 于是 verbs focus 给出的示例照抄必失败。这里在进 focus_window 之前解析掉
-        # （与 :8957 text、:9047 语义.py 同一写法）。
-        if _fw and _fw.lower() in ("@fg", "fg"):
-            _fw = fg_title() or _fw
-        if not _fw:
-            return 2, json.dumps({"ok": False, "reason": "missing_window",
-                                  "why": "focus 需要 --window 标题片段",
-                                  "next": "先 spine(find) 或 spine(elements) 确认标题"}, ensure_ascii=False)
-        # 2026-12-11（节点 b2b2afe9）：verbs focus 的示例带 --dry，但这个分支原来不认 --dry
-        # → 示例「说是 dry 其实会真抢前台」。dry 只报「会置前哪一个」，不动机器、也不必问闸。
-        if has("--dry"):
-            _dtgt = None
-            try:
-                _dtgt, _ = _target_mod().pick_window(_fw)
-            except Exception:
-                _dtgt = None
-            if not _dtgt or not _dtgt.get("hwnd"):
-                return 2, json.dumps({"ok": False, "dry": True, "reason": "no_target_window",
-                                      "why": "找不到窗口：%s" % _fw, "want": _fw,
-                                      "next": "spine windows 看标题，或用 --window @fg"}, ensure_ascii=False)
-            mark("置前", True, dry=True)
-            return 0, json.dumps({"ok": True, "dry": True, "want": _fw,
-                                  "would_focus": {"hwnd": _dtgt.get("hwnd"),
-                                                  "title": (_dtgt.get("title") or "")[:60],
-                                                  "cls": _dtgt.get("cls")},
-                                  "used_gate": "skip(dry)",
-                                  "next": "去掉 --dry 才会真置前"}, ensure_ascii=False)
-        _ok_f, _msg_f = focus_window(_fw)
-        _g = dict(_FOCUS_GATE)
-        if not _g.get("ok", False):
-            mark("置前", False, why=_msg_f)
-            return 2, json.dumps({"ok": False, "contract": "spine-receipt/1",
-                                  "state": "refused", "gate_target": "yield", "need_user": True,
-                                  "used_gate": "yield", "gate_reason": _g.get("gate_reason"),
-                                  "gate_source": _g.get("gate_source"),
-                                  "reason": "yield_gate", "why": _msg_f, "window": _fw,
-                                  "moved": False,
-                                  "next": "等她停手满 4 秒再跑同一条"}, ensure_ascii=False)
-        time.sleep(0.35)
-        _fg_f = fg_title() or ""
-        _hit = _fw.lower() in _fg_f.lower()
-        mark("置前", bool(_ok_f and _hit), target=_fw)
-        return (0 if (_ok_f and _hit) else 2), json.dumps({
-            "ok": bool(_ok_f and _hit), "want": _fw, "fg": _fg_f, "msg": _msg_f,
-            "used_gate": "yield", "gate_reason": _g.get("gate_reason"),
-            "gate_source": _g.get("gate_source"),
-            "hint": "置前后再跑原来那条 click/type/key（带同一个 --window）",
-            "next": None if _hit else "窗口没置前：确认标题片段唯一，或手动点一下它",
-        }, ensure_ascii=False)
+        return _cmd_focus(cmd)
     if cmd == "elements":
         return _cmd_elements(cmd)
 
