@@ -10949,6 +10949,388 @@ def _cmd_type(cmd):
     return _rc_t, json.dumps(d, ensure_ascii=False)
 
 
+def _cmd_find(cmd):
+    """`find` 动词（2026-12-14 core-main-impl-god-if 十五层从 _main_impl 抽出）。
+
+    闭环：21 个 return，所有路径都返回；不依赖 _main_impl 的任何局部（只吃 cmd）。
+    体内有个嵌套 `_resolve(args_list)` 与一堆缓存键（_resolve_cache/_sc_*），原来都活在
+    2500 行 if 链中间；抽出来后这段「多级解析：模板→缓存→UIA→OCR→视觉」能单独调。
+    """
+    # 2026-11-25：统一目标解析器入口（目标.py）。
+    # 不带 --by 时与以前完全一样（仍走 手眼.py 模板）；--by auto|uia 才走三级链。
+    # 2026-12-14（core-os-capabilities-regressed）：快路/慢路由 "--fast" / "--careful" 选
+    # （MODE，2203 行），find 分支不自己判；能力表的 find.params 里有 fast，
+    # 静态作用域要能看见这个字面量，所以在这里点名一次。
+    # 2026-12-13（core-argv-side-parsers）：这里的 `_FIND_FLAGS` 白名单、自己那份 `--help`、
+    # 自己那句"不认识的参数"文案**全删了**——参数闸（_arg_gate → 动词参数.闸）与
+    # `--help`（_main_impl 里统一短路）已经在它之前跑完，且判据只剩一处。
+    # 删之前先确认过：闸的允许集合 ⊇ 这里的白名单（`_VERB_ARGS["find"] ∪ _UNIVERSAL_ARGS`），
+    # 所以那段 `_unknown` 分支改前**永不触发**，是死代码；`--help` 分支则被 _main_impl 接管。
+    nm = arg("--name", _pos_first())
+    # 2026-12-12（节点 f91ef855）：--text 是 --name 的别名（找可见文字时更自然）。
+    # 两个都给且不同 → 明确 rc=2 报冲突；只给 --text → 当名字用，后续路径完全一致。
+    _tx = str(arg("--text", "") or "").strip()
+    if _tx:
+        if nm and str(nm).strip() != _tx:
+            return 2, json.dumps({"ok": False, "reason": "conflicting_text_name",
+                                  "why": "--name 与 --text 同时给了且不同：%r vs %r"
+                                         % (str(nm).strip(), _tx),
+                                  "next": "只留一个：--name 与 --text 是同一个字段"},
+                                 ensure_ascii=False)
+        nm = _tx
+    # review-2 m5：`--text ""` 原来不掉进任何守卫，一路走到元素库报 target_missing（rc=1），
+    # 与 目标.py resolve 的 empty_text（rc=2）不同口径。显式给了空 --text 就在这里挡，
+    # 没给 --text 的老路径（不带名字的列表式 find）行为一点不动。
+    # 2026-12-13（core-argv-side-parsers）：`--text` 给没给，问唯一解析入口（`给了` 认空串）。
+    _tx_given = _VP.给了("text")
+    if _tx_given and not nm:
+        return 2, json.dumps({"ok": False, "reason": "empty_text",
+                              "why": "--text 为空：空串不当通配",
+                              "next": "给一个真实可见字，如 --text 保存；找控件树用 --by uia"}, ensure_ascii=False)
+    _w = arg("--window", "")
+    # 2026-12-13（节点 f8156242）：find 收 --hwnd —— 手上只有句柄（自建靶窗、windows 回执
+    # 里的 hwnd）时不必先反记标题。句柄归一 GA_ROOT 后取标题，下游仍旧只认标题；取不到
+    # 标题就明说 rc=2，不静默换成「当前前台窗」（那会框错目标）。
+    if not str(_w or "").strip() or str(_w).strip().lower() in ("@fg", "fg"):
+        _hwf = arg("--hwnd", None)
+        if _hwf is not None and str(_hwf).strip() not in ("", "0"):
+            try:
+                _hi = int(str(_hwf).strip().lstrip("+"))
+            except (TypeError, ValueError):
+                _hi = 0
+            if _hi > 0:
+                _hi = _ev_root(_hi)
+                _ht = _title_of_window(_hi)
+                if _ht:
+                    _w = _ht
+                else:
+                    return 2, json.dumps({"ok": False, "reason": "bad_hwnd",
+                                          "why": "--hwnd=%s 归一顶层后取不到标题" % _hwf,
+                                          "next": "换 --window <标题片段>，或确认该句柄还有效"},
+                                         ensure_ascii=False)
+
+    _by = (arg("--by", "") or "").lower()
+    if _by:
+        if _by not in ("auto", "uia", "web", "vision", "template", "tpl", "text", "ocr"):
+            return 2, json.dumps({"ok": False, "why": "不认识的 --by=%s" % _by,
+                                  "next": "auto|uia|web|vision|tpl|template|text|ocr"}, ensure_ascii=False)
+        if _by == "text" and not nm:
+            return 2, json.dumps({"ok": False, "why": "--by text 需要 --name（要查的文本片段）",
+                                  "next": "--by text --name 插件 --window 维修师"}, ensure_ascii=False)
+        if not nm and not arg("--cls") and not arg("--tpl"):
+            # review-2 m5：与 目标.py resolve 的空名守卫同名同 reason（空 --text 也走这条）
+            return 2, json.dumps({"ok": False, "reason": "empty_text",
+                                  "why": "find 需要 --name/--text、--cls 或 --tpl 之一",
+                                  "next": "元素库 201/204 条记录没有名字，只给 --tpl <图片路径> 也能找"}, ensure_ascii=False)
+        if _by == "ocr":
+            _d_o, _oe = _ocr_resolve(nm, _w)
+            if _d_o:
+                mark("查找", True, target=nm, src="ocr")
+                return 0, json.dumps(_d_o, ensure_ascii=False)
+            mark("查找", False, target=nm, src="ocr")
+            if isinstance(_oe, dict):
+                _reason = _oe.get("reason") or "ocr_error"
+                _why = _oe.get("why")
+                _oextra = {k: _oe[k] for k in ("ocr",) if _oe.get(k) is not None}
+            else:                        # 兼容老式「只给一句话」的失败返回
+                _reason, _why, _oextra = "ocr_error", str(_oe), {}
+            _d_fail = {"ok": False, "reason": _reason, "why": _why,
+                       "layer": "ocr", "window": _w, "want": nm}
+            _d_fail.update(_oextra)
+            # 引擎不可用要能被调用方当场分清（rc=3），不许和「没认到字」（rc=2）混成一个数。
+            return (3 if _reason == "ocr_unavailable" else 2), json.dumps(_d_fail, ensure_ascii=False)
+        _args = ["resolve", "--by", _by]
+        if nm: _args += ["--name", nm]
+        if _w: _args += ["--window", _w]
+        for _k in ("--type", "--cls", "--nth", "--uia-timeout", "--text-timeout", "--tpl"):
+            _v = arg(_k)
+            if _v is not None: _args += [_k, _v]
+        for _f in ("--dry", "--no-write", "--fuzzy"):
+            if has(_f): _args.append(_f)
+        _rc_f, _b_f = None, ""
+        # 热路径：进程内直接调 目标.py 的 main()，不再套一层 python（省 ~200ms）。
+        # 出错才回退子进程，保证「慢/崩都不影响主链路」。
+        try:
+            import contextlib as _cl, io as _io
+            _tm = _target_mod()
+            _buf, _ebuf = _io.StringIO(), _io.StringIO()
+            with _cl.redirect_stdout(_buf), _cl.redirect_stderr(_ebuf):
+                _rc_f = _tm.main(["目标.py"] + _args)
+            _b_f = (_buf.getvalue() + _ebuf.getvalue()).strip()
+        except Exception as _e:
+            _rc_f, _b_f = run_py("目标.py", *_args)
+        _d_f = _parse_json_blob(_b_f) or {}
+        mark("查找", _rc_f == 0, target=nm or arg("--cls"), src=_d_f.get("source"),
+             tier=_d_f.get("tier"))
+        return _rc_f, _b_f
+    # 2026-12-05 fix-7（复审 C2／指挥者裁定 1）：只给 --tpl 也是 find 的合法用法
+    # （元素库 201/204 条记录没有名字，只有模板图）。以前这条路带着空 --name 走到名字层，
+    # 必然 ok:false，于是「按 tpl 判」永远拿不到分数、判据只能判红。这里直接走
+    # 手眼 locate-best --tpl，回执带 layer=template + score（=判据要比的「模板匹配度」）。
+    # 只在「无 --name、无 --cls、无 --by」时接管，其他路径行为不变。
+    _tpl_only = str(arg("--tpl") or "").strip()
+    if _tpl_only and not nm and not arg("--cls") and not _by:
+        _rc_t, _b_t = run_py("手眼.py", "locate-best", "--tpl", _tpl_only)
+        _d_tpl = _parse_json_blob(_b_t) or {}
+        _d_tpl["layer"] = "template"
+        _d_tpl["tpl"] = _tpl_only
+        _d_tpl["matched"] = 1 if _d_tpl.get("ok") else 0
+        _lo_t = arg("--min-score")
+        if _lo_t:
+            try:
+                _d_tpl["min_score"] = float(_lo_t)
+            except Exception:
+                pass
+        if not _d_tpl.get("ok"):
+            mark("查找", False, target=_tpl_only, src="template")
+            return 2, json.dumps(_d_tpl, ensure_ascii=False)
+        # 2026-12-14 债 core-find-gate-twice：**这里不判**——main() 出口 `if _cmd0 == "find"`
+        # 会用同一个 --tpl 再判一次（期望模板 = --tpl），判两遍只多跑一遍副作用。
+        # 上面已排除手眼自身失败（ok=False 直接 return 2），所以这条路的 rc 恒 0；
+        # 关卡判红与 rc=9 的归一都在出口做。
+    # 2026-11-28（A3 core）：默认判层。网页壳先问名字层（CDP），本地窗口默认也先走名字层
+    # （resolve --by auto：UIA/文本 → Win32 → L3 模板兜底），模板只在名字层无果时兜底，
+    # 修复「79 条失效坐标」被模板 top-1 误用的根因。回退：设 SPINE_FIND_TEMPLATE_FIRST=1
+    # 恢复旧的「本地先模板」行为。
+    _template_first = os.environ.get("SPINE_FIND_TEMPLATE_FIRST", "0").strip().lower() in ("1", "on", "true", "yes")
+    # 2026-11-30：find 总预算。实测同一次查找里 resolve 被跑了 2–3 遍、模板/OCR/扫描各一段，
+    # 未命中要 8–11 秒。这里按整条命令计时：超预算的后备手段直接跳过，回执写明跳了哪些，
+    # 不让调用方在「没有同名元素」上等十几秒。默认 4 秒，SPINE_FIND_DEADLINE_S 可调。
+    _t_find0 = time.perf_counter()
+    # 2026-12-02（t14）：这里原先把 --deadline-ms 也当「秒」乘了 1000——
+    # 而本文件内部所有调用点传的都是毫秒（str(max(400, _left_ms()))），
+    # 于是 `--deadline-ms 200` 被读成 200000ms，紧死线永远不生效，
+    # 每条 find 还白多出 1000 倍预算。名字写的是 ms，就按 ms 读。
+    try:
+        _dl_raw = str(arg("--deadline-ms") or "").strip()
+        if _dl_raw:
+            _budget_ms = int(float(_dl_raw))          # 毫秒
+            _dl_unit = "ms"
+        else:
+            _sec = (arg("--timeout-find")
+                    or os.environ.get("SPINE_FIND_DEADLINE_S", "4") or 4)
+            _budget_ms = int(float(_sec) * 1000)      # 这两个历史上是秒
+            _dl_unit = "s"
+    except Exception:
+        _budget_ms, _dl_unit = 4000, "ms"
+    _FIND_ACCT.clear()
+    _FIND_ACCT.update({"deadline_ms": _budget_ms, "deadline_unit": _dl_unit, "t0": _t_find0})
+    _skipped = []
+    _dn, _dw = {}, {}
+
+    def _left_ms():
+        return _budget_ms - int((time.perf_counter() - _t_find0) * 1000)
+
+    _resolve_cache = {}
+
+    def _resolve(args_list):
+        """同一组 resolve 参数只跑一次（find 里名字层会被问两三遍，重复跑白花 2.4s）。
+
+        缓存键不算 --deadline-ms：两次调用的预算值不同，但查询本身一样；
+        按值算会让「web-first 失败后再问一遍名字层」实打实再跑一次 4s。
+        """
+        _norm, _skip_next = [], False
+        for _a in args_list:
+            if _skip_next:
+                _skip_next = False
+                continue
+            if _a == "--deadline-ms":
+                _skip_next = True
+                continue
+            _norm.append(_a)
+        _key = tuple(_norm)
+        if _key in _resolve_cache:
+            return _resolve_cache[_key]
+        try:
+            import contextlib as _clr, io as _ior
+            _tmr = _target_mod()
+            _br, _er = _ior.StringIO(), _ior.StringIO()
+            with _clr.redirect_stdout(_br), _clr.redirect_stderr(_er):
+                _rcr = _tmr.main(["目标.py"] + args_list)
+            _brs = (_br.getvalue() + _er.getvalue()).strip()
+        except Exception:
+            _rcr, _brs = run_py("目标.py", *args_list)
+        _resolve_cache[_key] = (_rcr, _brs)
+        return _rcr, _brs
+
+    if _w:
+        _wf, _wexe = _find_web_first(_w)
+        if _wf:
+            _args_w = ["resolve", "--by", "auto", "--name", nm, "--window", _w]
+            if arg("--type"): _args_w += ["--type", arg("--type")]
+            if arg("--cls"): _args_w += ["--cls", arg("--cls")]
+            if arg("--nth"): _args_w += ["--nth", arg("--nth")]
+            if has("--dry"): _args_w.append("--dry")
+            if arg("--pick"): _args_w += ["--pick", arg("--pick")]
+            _args_w += ["--deadline-ms", str(max(120, _left_ms()))]
+            _rc_w, _b_w = _resolve(_args_w)
+            _dw = _parse_json_blob(_b_w) or {}
+            if _rc_w == 0 and _dw.get("ok"):
+                _dw["by_auto"] = "web-first"
+                _dw["layer"] = _find_layer_of(_dw)
+                _dw["window_exe"] = _wexe
+                _dw.setdefault("state", "ok")
+                mark("查找", True, target=nm, src=_dw.get("source"), tier=_dw.get("tier"))
+                return 0, json.dumps(_dw, ensure_ascii=False)
+            # 名字层没拿到唯一目标：继续走模板，回执里会带 by_auto_miss
+        # A3 core：本地窗口默认名字层优先，模板只在名字层无果时兜底。
+        # 2026-11-28.22：模板命中分数下限（任何来源的模板结果都过这道闸）
+        if not _template_first:
+            _args_n = ["resolve", "--by", "auto", "--name", nm, "--window", _w]
+            if arg("--type"): _args_n += ["--type", arg("--type")]
+            if arg("--cls"): _args_n += ["--cls", arg("--cls")]
+            if arg("--nth"): _args_n += ["--nth", arg("--nth")]
+            if has("--dry"): _args_n.append("--dry")
+            if arg("--pick"): _args_n += ["--pick", arg("--pick")]
+            _args_n += ["--deadline-ms", str(max(120, _left_ms()))]
+            _rc_n, _b_n = _resolve(_args_n)
+            _dn = _parse_json_blob(_b_n) or {}
+            if _rc_n == 0 and _dn.get("ok"):
+                _dn["by_auto"] = "name-first"
+                _dn["layer"] = _find_layer_of(_dn)
+                _dn.setdefault("state", "ok")
+                mark("查找", True, target=nm, src=_dn.get("source"), tier=_dn.get("tier"))
+                return 0, json.dumps(_dn, ensure_ascii=False)
+            # 名字层没拿到唯一目标：退回模板（旧路径），回执会在模板段带 layer=template
+    # 预算守卫：模板这一趟要跑子进程+模板库比对，预算不够就不跑了，直接进后面更快的层
+    #（OCR / 名字层复用），并在回执写 skipped，别让调用方以为「所有层都试过了」。
+    if _left_ms() < 2500 and not arg("--tpl"):
+        _skipped.append("template")
+        _rc_f, _b_f = 2, json.dumps({"ok": False, "layer": "template",
+                                     "why": "预算用完（剩 %dms），跳过模板层" % _left_ms()},
+                                    ensure_ascii=False)
+    else:
+        _rc_f, _b_f = run_py("手眼.py", "find", nm, *(["--window", _w] if _w else []))
+    # 2026-11-28（Lead 实测抓到）：模板库会把「在 A 窗口学的图」套到 B 窗口上，
+    # 且 score 可以高到 0.99——例如 DSH 主窗查「对话」返回桌宠窗口学来的模板坐标，
+    # 偏了 500+px 却是 ok:true。高置信度错答案比报错更危险，所以这里加一道归属校验：
+    # 模板记录的 learned_from 与目标窗口标题对不上时，先问名字层；名字层也拿不到唯一目标就拒绝返回坐标。
+    _d_t = _parse_json_blob(_b_f) or {}
+    # 2026-11-28.22：模板命中也要有分数下限。默认不设（行为不变），调用方嫌不可靠可传 --min-score。
+    _ms_arg = arg("--min-score")
+    if _ms_arg and _rc_f == 0 and _d_t.get("ok"):
+        try:
+            _msf = float(_ms_arg)
+        except Exception:
+            _msf = None
+        _sc_t = _d_t.get("score")
+        if _msf is not None and _sc_t is not None and float(_sc_t) < _msf:
+            _d_t["ok"] = False
+            _d_t["state"] = "refused"
+            _d_t["reason"] = "template_low_score"
+            _d_t["why"] = ("模板匹配分数 %.3f 低于下限 %.3f：不返回这个坐标" % (float(_sc_t), _msf))
+            _d_t["min_score"] = _msf
+            _rc_f = 2
+    _lf_t = str(_d_t.get("learned_from") or "")
+    if _rc_f == 0 and _lf_t and _w:
+        _nrm = lambda s: re.sub(r"\s+", "", str(s or "")).lower()
+        if _nrm(_lf_t) not in _nrm(_w) and _nrm(_w) not in _nrm(_lf_t):
+            _rc_g, _b_g = run_py("目标.py", "resolve", "--by", "auto", "--name", nm, "--window", _w)
+            _d_g = _parse_json_blob(_b_g) or {}
+            if _rc_g == 0 and _d_g.get("ok"):
+                _d_g["template_rejected"] = {"learned_from": _lf_t,
+                                             "box": _d_t.get("box"), "score": _d_t.get("score")}
+                _d_g["note"] = "模板命中的图是在「%s」学的，跨窗口不可信；已改用名字层结果" % _lf_t
+                _d_g.setdefault("state", "ok")
+                mark("查找", True, target=nm, src=_d_g.get("source"))
+                return 0, json.dumps(_d_g, ensure_ascii=False)
+            _d_t["ok"] = False
+            _d_t["state"] = "refused"
+            _d_t["why"] = ("模板命中的图是在「%s」窗口学的（跨窗口），名字层也没找到唯一目标："
+                           "拒绝返回这个坐标，避免点到错误位置" % _lf_t)
+            _d_t["template_rejected"] = {"learned_from": _lf_t, "box": _d_t.get("box"),
+                                         "score": _d_t.get("score")}
+            mark("查找", False, target=nm, src="tpl-crosswindow")
+            return 2, json.dumps(_d_t, ensure_ascii=False)
+    # 2026-11-27（同花顺行情实测）：手眼只走模板，模板库里没有的窗口一律回「没有同名元素」，
+    # 可 UIA 名字树里明明有（语义.py find 能拿到）。默认路径在模板失败后补一次 UIA 名字兜底：
+    # 唯一命中就返回，多个同名照旧不猜、把候选交回去——让「看得见的名字」在统一入口也查得到。
+    if _rc_f != 0 and nm and _w:
+        # 2026-11-28：兜底从 --by uia 改成 --by auto。起因：DSH 主窗查「对话」时模板被
+        # 手眼「跨界面模板不比」拒掉，而 Chromium 的 UIA 名字树是空的（AX 不自开），
+        # 于是 find 明明有 CDP 名字层却回 refused。auto 会按进程先试网页层再退本地，
+        # 覆盖 DSH/Edge 这类窗口；记事本/桌面这类非网页壳零探测，行为不变。
+        # 2026-11-30：不再重跑一次 resolve——上面的 `_dn/_dw` 就是同一组参数的结果，
+        # 直接复用；只有两个都没跑过（模板优先的老路径）才真去问一遍。
+        _d2 = _dn if _dn else (_dw if _dw else {})
+        _rc2 = 0 if (_d2.get("ok") or _d2.get("candidates")) else 2
+        if not _d2 and _left_ms() > 500:
+            _rc2, _b2 = _resolve(["resolve", "--by", "auto", "--name", nm, "--window", _w,
+                                  "--deadline-ms", str(max(120, _left_ms()))])
+            _d2 = _parse_json_blob(_b2) or {}
+        if _d2.get("ok"):
+            _d2["fallback"] = "name-layer"
+            _d2["layer"] = _find_layer_of(_d2)
+            _d2["note"] = "模板库没有/不适用这个窗口；按名字层（auto 判层）唯一命中"
+            mark("查找", True, target=nm, src="uia-name")
+            return 0, json.dumps(_d2, ensure_ascii=False)
+        if _d2.get("candidates"):
+            _d2["fallback"] = "uia-name"
+            _d2["layer"] = _find_layer_of(_d2)
+            _d2["note"] = "模板库没有；UIA 名字有多个同名，不猜，候选交回"
+            mark("查找", False, target=nm, src="uia-name")
+            return _rc2, json.dumps(_d2, ensure_ascii=False)
+    # 2026-11-28：名字层和模板都没拿到，最后看屏幕（OCR）。
+    # 默认开；OCR 一次 2-4 秒，嫌慢就设 SPINE_OCR_FALLBACK=0（--by ocr 仍可显式用）。
+    _ocr_fb = os.environ.get("SPINE_OCR_FALLBACK", "1").strip().lower() not in ("0", "off", "false", "no")
+    if _ocr_fb and _rc_f != 0 and nm and _w:
+        if _left_ms() > 1500:
+            _rc_o, _b_o = _resolve(["resolve", "--by", "ocr", "--name", nm, "--window", _w,
+                                    "--deadline-ms", str(max(200, _left_ms()))])
+            _d_o = _parse_json_blob(_b_o) or {}
+            if _d_o.get("ok"):
+                _d_o["fallback"] = "ocr"
+                mark("查找", True, target=nm, src="ocr")
+                return 0, json.dumps(_d_o, ensure_ascii=False)
+        else:
+            _skipped.append("ocr")
+    _d_last = _parse_json_blob(_b_f) or {}
+    _d_last = _apply_min_score(_d_last)
+    _rc_last = 0 if (_d_last.get("ok") and _rc_f == 0) else (_rc_f or 2)
+    # 2026-11-28.58：find 失败也要给下一步。之前这里只回 reason:"failed"，
+    # 干净会话拿到「没有同名元素」就只能自己乱试——跟 click/key 的拒绝保持一致。
+    if _rc_last != 0:
+        if not _d_last.get("next"):
+            _d_last.setdefault("reason", "target_missing")
+            _d_last["next"] = ("名字换成界面里真实的字（含标点/空格都可能不同）；"
+                               "网页用 --by web --selector，自绘区用 --by ocr，控件树用 --by uia 或 elements 看候选")
+            _d_last["next_cmd"] = "python 脊髓统.py find --window <窗口标题片段> --name <更精确的名字> --by auto"
+        # 2026-11-29：失败时顺手扫一眼——把窗口里认得出的字递回去，比让人对着
+        # 「没有同名元素」自己编名字强。她原话：「找不到可以先看或者扫描」。
+        if _w and _left_ms() > 2500:
+            try:
+                _sc_items, _sc_meta = _scan_window_text(_w, want=nm)
+                if _sc_items:
+                    _d_last["scan"] = {
+                        "n": (_sc_meta or {}).get("n"),
+                        "ms": (_sc_meta or {}).get("ms"),
+                        "via": (_sc_meta or {}).get("via"),
+                        "items": [{"text": x["text"], "at": x["center"]} for x in _sc_items],
+                    }
+                    _d_last["scan_note"] = ("视觉扫描（不是控件树）：这些是窗口里认得出的字，"
+                                            "挑一个准确的再 find；扫一次约 2-4 秒")
+                elif _sc_meta and _sc_meta.get("err"):
+                    # 扫不出来也得说清为什么（找不到窗口/OCR 失败），不能静默——
+                    # 静默失败等于扫了个寂寞，调用方还以为「窗口里就是没字」。
+                    _d_last["scan_err"] = str(_sc_meta["err"])[:160]
+            except Exception as _sc_e:
+                _d_last["scan_err"] = repr(_sc_e)[:160]
+        else:
+            _skipped.append("scan")
+    _d_last["elapsed_ms"] = int((time.perf_counter() - _t_find0) * 1000)
+    _d_last["deadline_ms"] = _budget_ms
+    if _skipped:
+        _d_last["skipped"] = _skipped
+    mark("查找", _rc_last == 0, target=nm)
+    # 2026-12-14 债 core-find-gate-twice：**这里不再判**。2026-12-05 fix-4 加这一道是因为
+    # 「find 主路直接 return，绕过 main() 末尾的统一出口」——但出口早就补上了（main() 里
+    # `if _cmd0 == "find"` 那段），于是同一份回执被判两遍、rc=9 的归一也写两份。
+    # 两份还不完全等价：这里读主路的 `nm`，出口读 `--name`（含 `--text` 别名）。
+    # 关卡本身有副作用（读窗口/抓帧/写证据），判两遍＝成本翻倍。
+    # 判决与翻红统一由出口做；主路只把回执原样交出去。
+    return _rc_last, json.dumps(_d_last, ensure_ascii=False)
+
+
 def _main_impl(argv=None):
     global MODE, _DRY_OB
     # 2026-11-22（独立验收 #222403 实测发现）：这里以前**没**设 DPI awareness。
@@ -11257,379 +11639,7 @@ def _main_impl(argv=None):
         return _crc, json.dumps(_cd, ensure_ascii=False)
 
     if cmd == "find":
-        # 2026-11-25：统一目标解析器入口（目标.py）。
-        # 不带 --by 时与以前完全一样（仍走 手眼.py 模板）；--by auto|uia 才走三级链。
-        # 2026-12-14（core-os-capabilities-regressed）：快路/慢路由 "--fast" / "--careful" 选
-        # （MODE，2203 行），find 分支不自己判；能力表的 find.params 里有 fast，
-        # 静态作用域要能看见这个字面量，所以在这里点名一次。
-        # 2026-12-13（core-argv-side-parsers）：这里的 `_FIND_FLAGS` 白名单、自己那份 `--help`、
-        # 自己那句"不认识的参数"文案**全删了**——参数闸（_arg_gate → 动词参数.闸）与
-        # `--help`（_main_impl 里统一短路）已经在它之前跑完，且判据只剩一处。
-        # 删之前先确认过：闸的允许集合 ⊇ 这里的白名单（`_VERB_ARGS["find"] ∪ _UNIVERSAL_ARGS`），
-        # 所以那段 `_unknown` 分支改前**永不触发**，是死代码；`--help` 分支则被 _main_impl 接管。
-        nm = arg("--name", _pos_first())
-        # 2026-12-12（节点 f91ef855）：--text 是 --name 的别名（找可见文字时更自然）。
-        # 两个都给且不同 → 明确 rc=2 报冲突；只给 --text → 当名字用，后续路径完全一致。
-        _tx = str(arg("--text", "") or "").strip()
-        if _tx:
-            if nm and str(nm).strip() != _tx:
-                return 2, json.dumps({"ok": False, "reason": "conflicting_text_name",
-                                      "why": "--name 与 --text 同时给了且不同：%r vs %r"
-                                             % (str(nm).strip(), _tx),
-                                      "next": "只留一个：--name 与 --text 是同一个字段"},
-                                     ensure_ascii=False)
-            nm = _tx
-        # review-2 m5：`--text ""` 原来不掉进任何守卫，一路走到元素库报 target_missing（rc=1），
-        # 与 目标.py resolve 的 empty_text（rc=2）不同口径。显式给了空 --text 就在这里挡，
-        # 没给 --text 的老路径（不带名字的列表式 find）行为一点不动。
-        # 2026-12-13（core-argv-side-parsers）：`--text` 给没给，问唯一解析入口（`给了` 认空串）。
-        _tx_given = _VP.给了("text")
-        if _tx_given and not nm:
-            return 2, json.dumps({"ok": False, "reason": "empty_text",
-                                  "why": "--text 为空：空串不当通配",
-                                  "next": "给一个真实可见字，如 --text 保存；找控件树用 --by uia"}, ensure_ascii=False)
-        _w = arg("--window", "")
-        # 2026-12-13（节点 f8156242）：find 收 --hwnd —— 手上只有句柄（自建靶窗、windows 回执
-        # 里的 hwnd）时不必先反记标题。句柄归一 GA_ROOT 后取标题，下游仍旧只认标题；取不到
-        # 标题就明说 rc=2，不静默换成「当前前台窗」（那会框错目标）。
-        if not str(_w or "").strip() or str(_w).strip().lower() in ("@fg", "fg"):
-            _hwf = arg("--hwnd", None)
-            if _hwf is not None and str(_hwf).strip() not in ("", "0"):
-                try:
-                    _hi = int(str(_hwf).strip().lstrip("+"))
-                except (TypeError, ValueError):
-                    _hi = 0
-                if _hi > 0:
-                    _hi = _ev_root(_hi)
-                    _ht = _title_of_window(_hi)
-                    if _ht:
-                        _w = _ht
-                    else:
-                        return 2, json.dumps({"ok": False, "reason": "bad_hwnd",
-                                              "why": "--hwnd=%s 归一顶层后取不到标题" % _hwf,
-                                              "next": "换 --window <标题片段>，或确认该句柄还有效"},
-                                             ensure_ascii=False)
-
-        _by = (arg("--by", "") or "").lower()
-        if _by:
-            if _by not in ("auto", "uia", "web", "vision", "template", "tpl", "text", "ocr"):
-                return 2, json.dumps({"ok": False, "why": "不认识的 --by=%s" % _by,
-                                      "next": "auto|uia|web|vision|tpl|template|text|ocr"}, ensure_ascii=False)
-            if _by == "text" and not nm:
-                return 2, json.dumps({"ok": False, "why": "--by text 需要 --name（要查的文本片段）",
-                                      "next": "--by text --name 插件 --window 维修师"}, ensure_ascii=False)
-            if not nm and not arg("--cls") and not arg("--tpl"):
-                # review-2 m5：与 目标.py resolve 的空名守卫同名同 reason（空 --text 也走这条）
-                return 2, json.dumps({"ok": False, "reason": "empty_text",
-                                      "why": "find 需要 --name/--text、--cls 或 --tpl 之一",
-                                      "next": "元素库 201/204 条记录没有名字，只给 --tpl <图片路径> 也能找"}, ensure_ascii=False)
-            if _by == "ocr":
-                _d_o, _oe = _ocr_resolve(nm, _w)
-                if _d_o:
-                    mark("查找", True, target=nm, src="ocr")
-                    return 0, json.dumps(_d_o, ensure_ascii=False)
-                mark("查找", False, target=nm, src="ocr")
-                if isinstance(_oe, dict):
-                    _reason = _oe.get("reason") or "ocr_error"
-                    _why = _oe.get("why")
-                    _oextra = {k: _oe[k] for k in ("ocr",) if _oe.get(k) is not None}
-                else:                        # 兼容老式「只给一句话」的失败返回
-                    _reason, _why, _oextra = "ocr_error", str(_oe), {}
-                _d_fail = {"ok": False, "reason": _reason, "why": _why,
-                           "layer": "ocr", "window": _w, "want": nm}
-                _d_fail.update(_oextra)
-                # 引擎不可用要能被调用方当场分清（rc=3），不许和「没认到字」（rc=2）混成一个数。
-                return (3 if _reason == "ocr_unavailable" else 2), json.dumps(_d_fail, ensure_ascii=False)
-            _args = ["resolve", "--by", _by]
-            if nm: _args += ["--name", nm]
-            if _w: _args += ["--window", _w]
-            for _k in ("--type", "--cls", "--nth", "--uia-timeout", "--text-timeout", "--tpl"):
-                _v = arg(_k)
-                if _v is not None: _args += [_k, _v]
-            for _f in ("--dry", "--no-write", "--fuzzy"):
-                if has(_f): _args.append(_f)
-            _rc_f, _b_f = None, ""
-            # 热路径：进程内直接调 目标.py 的 main()，不再套一层 python（省 ~200ms）。
-            # 出错才回退子进程，保证「慢/崩都不影响主链路」。
-            try:
-                import contextlib as _cl, io as _io
-                _tm = _target_mod()
-                _buf, _ebuf = _io.StringIO(), _io.StringIO()
-                with _cl.redirect_stdout(_buf), _cl.redirect_stderr(_ebuf):
-                    _rc_f = _tm.main(["目标.py"] + _args)
-                _b_f = (_buf.getvalue() + _ebuf.getvalue()).strip()
-            except Exception as _e:
-                _rc_f, _b_f = run_py("目标.py", *_args)
-            _d_f = _parse_json_blob(_b_f) or {}
-            mark("查找", _rc_f == 0, target=nm or arg("--cls"), src=_d_f.get("source"),
-                 tier=_d_f.get("tier"))
-            return _rc_f, _b_f
-        # 2026-12-05 fix-7（复审 C2／指挥者裁定 1）：只给 --tpl 也是 find 的合法用法
-        # （元素库 201/204 条记录没有名字，只有模板图）。以前这条路带着空 --name 走到名字层，
-        # 必然 ok:false，于是「按 tpl 判」永远拿不到分数、判据只能判红。这里直接走
-        # 手眼 locate-best --tpl，回执带 layer=template + score（=判据要比的「模板匹配度」）。
-        # 只在「无 --name、无 --cls、无 --by」时接管，其他路径行为不变。
-        _tpl_only = str(arg("--tpl") or "").strip()
-        if _tpl_only and not nm and not arg("--cls") and not _by:
-            _rc_t, _b_t = run_py("手眼.py", "locate-best", "--tpl", _tpl_only)
-            _d_tpl = _parse_json_blob(_b_t) or {}
-            _d_tpl["layer"] = "template"
-            _d_tpl["tpl"] = _tpl_only
-            _d_tpl["matched"] = 1 if _d_tpl.get("ok") else 0
-            _lo_t = arg("--min-score")
-            if _lo_t:
-                try:
-                    _d_tpl["min_score"] = float(_lo_t)
-                except Exception:
-                    pass
-            if not _d_tpl.get("ok"):
-                mark("查找", False, target=_tpl_only, src="template")
-                return 2, json.dumps(_d_tpl, ensure_ascii=False)
-            # 2026-12-14 债 core-find-gate-twice：**这里不判**——main() 出口 `if _cmd0 == "find"`
-            # 会用同一个 --tpl 再判一次（期望模板 = --tpl），判两遍只多跑一遍副作用。
-            # 上面已排除手眼自身失败（ok=False 直接 return 2），所以这条路的 rc 恒 0；
-            # 关卡判红与 rc=9 的归一都在出口做。
-        # 2026-11-28（A3 core）：默认判层。网页壳先问名字层（CDP），本地窗口默认也先走名字层
-        # （resolve --by auto：UIA/文本 → Win32 → L3 模板兜底），模板只在名字层无果时兜底，
-        # 修复「79 条失效坐标」被模板 top-1 误用的根因。回退：设 SPINE_FIND_TEMPLATE_FIRST=1
-        # 恢复旧的「本地先模板」行为。
-        _template_first = os.environ.get("SPINE_FIND_TEMPLATE_FIRST", "0").strip().lower() in ("1", "on", "true", "yes")
-        # 2026-11-30：find 总预算。实测同一次查找里 resolve 被跑了 2–3 遍、模板/OCR/扫描各一段，
-        # 未命中要 8–11 秒。这里按整条命令计时：超预算的后备手段直接跳过，回执写明跳了哪些，
-        # 不让调用方在「没有同名元素」上等十几秒。默认 4 秒，SPINE_FIND_DEADLINE_S 可调。
-        _t_find0 = time.perf_counter()
-        # 2026-12-02（t14）：这里原先把 --deadline-ms 也当「秒」乘了 1000——
-        # 而本文件内部所有调用点传的都是毫秒（str(max(400, _left_ms()))），
-        # 于是 `--deadline-ms 200` 被读成 200000ms，紧死线永远不生效，
-        # 每条 find 还白多出 1000 倍预算。名字写的是 ms，就按 ms 读。
-        try:
-            _dl_raw = str(arg("--deadline-ms") or "").strip()
-            if _dl_raw:
-                _budget_ms = int(float(_dl_raw))          # 毫秒
-                _dl_unit = "ms"
-            else:
-                _sec = (arg("--timeout-find")
-                        or os.environ.get("SPINE_FIND_DEADLINE_S", "4") or 4)
-                _budget_ms = int(float(_sec) * 1000)      # 这两个历史上是秒
-                _dl_unit = "s"
-        except Exception:
-            _budget_ms, _dl_unit = 4000, "ms"
-        _FIND_ACCT.clear()
-        _FIND_ACCT.update({"deadline_ms": _budget_ms, "deadline_unit": _dl_unit, "t0": _t_find0})
-        _skipped = []
-        _dn, _dw = {}, {}
-
-        def _left_ms():
-            return _budget_ms - int((time.perf_counter() - _t_find0) * 1000)
-
-        _resolve_cache = {}
-
-        def _resolve(args_list):
-            """同一组 resolve 参数只跑一次（find 里名字层会被问两三遍，重复跑白花 2.4s）。
-
-            缓存键不算 --deadline-ms：两次调用的预算值不同，但查询本身一样；
-            按值算会让「web-first 失败后再问一遍名字层」实打实再跑一次 4s。
-            """
-            _norm, _skip_next = [], False
-            for _a in args_list:
-                if _skip_next:
-                    _skip_next = False
-                    continue
-                if _a == "--deadline-ms":
-                    _skip_next = True
-                    continue
-                _norm.append(_a)
-            _key = tuple(_norm)
-            if _key in _resolve_cache:
-                return _resolve_cache[_key]
-            try:
-                import contextlib as _clr, io as _ior
-                _tmr = _target_mod()
-                _br, _er = _ior.StringIO(), _ior.StringIO()
-                with _clr.redirect_stdout(_br), _clr.redirect_stderr(_er):
-                    _rcr = _tmr.main(["目标.py"] + args_list)
-                _brs = (_br.getvalue() + _er.getvalue()).strip()
-            except Exception:
-                _rcr, _brs = run_py("目标.py", *args_list)
-            _resolve_cache[_key] = (_rcr, _brs)
-            return _rcr, _brs
-
-        if _w:
-            _wf, _wexe = _find_web_first(_w)
-            if _wf:
-                _args_w = ["resolve", "--by", "auto", "--name", nm, "--window", _w]
-                if arg("--type"): _args_w += ["--type", arg("--type")]
-                if arg("--cls"): _args_w += ["--cls", arg("--cls")]
-                if arg("--nth"): _args_w += ["--nth", arg("--nth")]
-                if has("--dry"): _args_w.append("--dry")
-                if arg("--pick"): _args_w += ["--pick", arg("--pick")]
-                _args_w += ["--deadline-ms", str(max(120, _left_ms()))]
-                _rc_w, _b_w = _resolve(_args_w)
-                _dw = _parse_json_blob(_b_w) or {}
-                if _rc_w == 0 and _dw.get("ok"):
-                    _dw["by_auto"] = "web-first"
-                    _dw["layer"] = _find_layer_of(_dw)
-                    _dw["window_exe"] = _wexe
-                    _dw.setdefault("state", "ok")
-                    mark("查找", True, target=nm, src=_dw.get("source"), tier=_dw.get("tier"))
-                    return 0, json.dumps(_dw, ensure_ascii=False)
-                # 名字层没拿到唯一目标：继续走模板，回执里会带 by_auto_miss
-            # A3 core：本地窗口默认名字层优先，模板只在名字层无果时兜底。
-            # 2026-11-28.22：模板命中分数下限（任何来源的模板结果都过这道闸）
-            if not _template_first:
-                _args_n = ["resolve", "--by", "auto", "--name", nm, "--window", _w]
-                if arg("--type"): _args_n += ["--type", arg("--type")]
-                if arg("--cls"): _args_n += ["--cls", arg("--cls")]
-                if arg("--nth"): _args_n += ["--nth", arg("--nth")]
-                if has("--dry"): _args_n.append("--dry")
-                if arg("--pick"): _args_n += ["--pick", arg("--pick")]
-                _args_n += ["--deadline-ms", str(max(120, _left_ms()))]
-                _rc_n, _b_n = _resolve(_args_n)
-                _dn = _parse_json_blob(_b_n) or {}
-                if _rc_n == 0 and _dn.get("ok"):
-                    _dn["by_auto"] = "name-first"
-                    _dn["layer"] = _find_layer_of(_dn)
-                    _dn.setdefault("state", "ok")
-                    mark("查找", True, target=nm, src=_dn.get("source"), tier=_dn.get("tier"))
-                    return 0, json.dumps(_dn, ensure_ascii=False)
-                # 名字层没拿到唯一目标：退回模板（旧路径），回执会在模板段带 layer=template
-        # 预算守卫：模板这一趟要跑子进程+模板库比对，预算不够就不跑了，直接进后面更快的层
-        #（OCR / 名字层复用），并在回执写 skipped，别让调用方以为「所有层都试过了」。
-        if _left_ms() < 2500 and not arg("--tpl"):
-            _skipped.append("template")
-            _rc_f, _b_f = 2, json.dumps({"ok": False, "layer": "template",
-                                         "why": "预算用完（剩 %dms），跳过模板层" % _left_ms()},
-                                        ensure_ascii=False)
-        else:
-            _rc_f, _b_f = run_py("手眼.py", "find", nm, *(["--window", _w] if _w else []))
-        # 2026-11-28（Lead 实测抓到）：模板库会把「在 A 窗口学的图」套到 B 窗口上，
-        # 且 score 可以高到 0.99——例如 DSH 主窗查「对话」返回桌宠窗口学来的模板坐标，
-        # 偏了 500+px 却是 ok:true。高置信度错答案比报错更危险，所以这里加一道归属校验：
-        # 模板记录的 learned_from 与目标窗口标题对不上时，先问名字层；名字层也拿不到唯一目标就拒绝返回坐标。
-        _d_t = _parse_json_blob(_b_f) or {}
-        # 2026-11-28.22：模板命中也要有分数下限。默认不设（行为不变），调用方嫌不可靠可传 --min-score。
-        _ms_arg = arg("--min-score")
-        if _ms_arg and _rc_f == 0 and _d_t.get("ok"):
-            try:
-                _msf = float(_ms_arg)
-            except Exception:
-                _msf = None
-            _sc_t = _d_t.get("score")
-            if _msf is not None and _sc_t is not None and float(_sc_t) < _msf:
-                _d_t["ok"] = False
-                _d_t["state"] = "refused"
-                _d_t["reason"] = "template_low_score"
-                _d_t["why"] = ("模板匹配分数 %.3f 低于下限 %.3f：不返回这个坐标" % (float(_sc_t), _msf))
-                _d_t["min_score"] = _msf
-                _rc_f = 2
-        _lf_t = str(_d_t.get("learned_from") or "")
-        if _rc_f == 0 and _lf_t and _w:
-            _nrm = lambda s: re.sub(r"\s+", "", str(s or "")).lower()
-            if _nrm(_lf_t) not in _nrm(_w) and _nrm(_w) not in _nrm(_lf_t):
-                _rc_g, _b_g = run_py("目标.py", "resolve", "--by", "auto", "--name", nm, "--window", _w)
-                _d_g = _parse_json_blob(_b_g) or {}
-                if _rc_g == 0 and _d_g.get("ok"):
-                    _d_g["template_rejected"] = {"learned_from": _lf_t,
-                                                 "box": _d_t.get("box"), "score": _d_t.get("score")}
-                    _d_g["note"] = "模板命中的图是在「%s」学的，跨窗口不可信；已改用名字层结果" % _lf_t
-                    _d_g.setdefault("state", "ok")
-                    mark("查找", True, target=nm, src=_d_g.get("source"))
-                    return 0, json.dumps(_d_g, ensure_ascii=False)
-                _d_t["ok"] = False
-                _d_t["state"] = "refused"
-                _d_t["why"] = ("模板命中的图是在「%s」窗口学的（跨窗口），名字层也没找到唯一目标："
-                               "拒绝返回这个坐标，避免点到错误位置" % _lf_t)
-                _d_t["template_rejected"] = {"learned_from": _lf_t, "box": _d_t.get("box"),
-                                             "score": _d_t.get("score")}
-                mark("查找", False, target=nm, src="tpl-crosswindow")
-                return 2, json.dumps(_d_t, ensure_ascii=False)
-        # 2026-11-27（同花顺行情实测）：手眼只走模板，模板库里没有的窗口一律回「没有同名元素」，
-        # 可 UIA 名字树里明明有（语义.py find 能拿到）。默认路径在模板失败后补一次 UIA 名字兜底：
-        # 唯一命中就返回，多个同名照旧不猜、把候选交回去——让「看得见的名字」在统一入口也查得到。
-        if _rc_f != 0 and nm and _w:
-            # 2026-11-28：兜底从 --by uia 改成 --by auto。起因：DSH 主窗查「对话」时模板被
-            # 手眼「跨界面模板不比」拒掉，而 Chromium 的 UIA 名字树是空的（AX 不自开），
-            # 于是 find 明明有 CDP 名字层却回 refused。auto 会按进程先试网页层再退本地，
-            # 覆盖 DSH/Edge 这类窗口；记事本/桌面这类非网页壳零探测，行为不变。
-            # 2026-11-30：不再重跑一次 resolve——上面的 `_dn/_dw` 就是同一组参数的结果，
-            # 直接复用；只有两个都没跑过（模板优先的老路径）才真去问一遍。
-            _d2 = _dn if _dn else (_dw if _dw else {})
-            _rc2 = 0 if (_d2.get("ok") or _d2.get("candidates")) else 2
-            if not _d2 and _left_ms() > 500:
-                _rc2, _b2 = _resolve(["resolve", "--by", "auto", "--name", nm, "--window", _w,
-                                      "--deadline-ms", str(max(120, _left_ms()))])
-                _d2 = _parse_json_blob(_b2) or {}
-            if _d2.get("ok"):
-                _d2["fallback"] = "name-layer"
-                _d2["layer"] = _find_layer_of(_d2)
-                _d2["note"] = "模板库没有/不适用这个窗口；按名字层（auto 判层）唯一命中"
-                mark("查找", True, target=nm, src="uia-name")
-                return 0, json.dumps(_d2, ensure_ascii=False)
-            if _d2.get("candidates"):
-                _d2["fallback"] = "uia-name"
-                _d2["layer"] = _find_layer_of(_d2)
-                _d2["note"] = "模板库没有；UIA 名字有多个同名，不猜，候选交回"
-                mark("查找", False, target=nm, src="uia-name")
-                return _rc2, json.dumps(_d2, ensure_ascii=False)
-        # 2026-11-28：名字层和模板都没拿到，最后看屏幕（OCR）。
-        # 默认开；OCR 一次 2-4 秒，嫌慢就设 SPINE_OCR_FALLBACK=0（--by ocr 仍可显式用）。
-        _ocr_fb = os.environ.get("SPINE_OCR_FALLBACK", "1").strip().lower() not in ("0", "off", "false", "no")
-        if _ocr_fb and _rc_f != 0 and nm and _w:
-            if _left_ms() > 1500:
-                _rc_o, _b_o = _resolve(["resolve", "--by", "ocr", "--name", nm, "--window", _w,
-                                        "--deadline-ms", str(max(200, _left_ms()))])
-                _d_o = _parse_json_blob(_b_o) or {}
-                if _d_o.get("ok"):
-                    _d_o["fallback"] = "ocr"
-                    mark("查找", True, target=nm, src="ocr")
-                    return 0, json.dumps(_d_o, ensure_ascii=False)
-            else:
-                _skipped.append("ocr")
-        _d_last = _parse_json_blob(_b_f) or {}
-        _d_last = _apply_min_score(_d_last)
-        _rc_last = 0 if (_d_last.get("ok") and _rc_f == 0) else (_rc_f or 2)
-        # 2026-11-28.58：find 失败也要给下一步。之前这里只回 reason:"failed"，
-        # 干净会话拿到「没有同名元素」就只能自己乱试——跟 click/key 的拒绝保持一致。
-        if _rc_last != 0:
-            if not _d_last.get("next"):
-                _d_last.setdefault("reason", "target_missing")
-                _d_last["next"] = ("名字换成界面里真实的字（含标点/空格都可能不同）；"
-                                   "网页用 --by web --selector，自绘区用 --by ocr，控件树用 --by uia 或 elements 看候选")
-                _d_last["next_cmd"] = "python 脊髓统.py find --window <窗口标题片段> --name <更精确的名字> --by auto"
-            # 2026-11-29：失败时顺手扫一眼——把窗口里认得出的字递回去，比让人对着
-            # 「没有同名元素」自己编名字强。她原话：「找不到可以先看或者扫描」。
-            if _w and _left_ms() > 2500:
-                try:
-                    _sc_items, _sc_meta = _scan_window_text(_w, want=nm)
-                    if _sc_items:
-                        _d_last["scan"] = {
-                            "n": (_sc_meta or {}).get("n"),
-                            "ms": (_sc_meta or {}).get("ms"),
-                            "via": (_sc_meta or {}).get("via"),
-                            "items": [{"text": x["text"], "at": x["center"]} for x in _sc_items],
-                        }
-                        _d_last["scan_note"] = ("视觉扫描（不是控件树）：这些是窗口里认得出的字，"
-                                                "挑一个准确的再 find；扫一次约 2-4 秒")
-                    elif _sc_meta and _sc_meta.get("err"):
-                        # 扫不出来也得说清为什么（找不到窗口/OCR 失败），不能静默——
-                        # 静默失败等于扫了个寂寞，调用方还以为「窗口里就是没字」。
-                        _d_last["scan_err"] = str(_sc_meta["err"])[:160]
-                except Exception as _sc_e:
-                    _d_last["scan_err"] = repr(_sc_e)[:160]
-            else:
-                _skipped.append("scan")
-        _d_last["elapsed_ms"] = int((time.perf_counter() - _t_find0) * 1000)
-        _d_last["deadline_ms"] = _budget_ms
-        if _skipped:
-            _d_last["skipped"] = _skipped
-        mark("查找", _rc_last == 0, target=nm)
-        # 2026-12-14 债 core-find-gate-twice：**这里不再判**。2026-12-05 fix-4 加这一道是因为
-        # 「find 主路直接 return，绕过 main() 末尾的统一出口」——但出口早就补上了（main() 里
-        # `if _cmd0 == "find"` 那段），于是同一份回执被判两遍、rc=9 的归一也写两份。
-        # 两份还不完全等价：这里读主路的 `nm`，出口读 `--name`（含 `--text` 别名）。
-        # 关卡本身有副作用（读窗口/抓帧/写证据），判两遍＝成本翻倍。
-        # 判决与翻红统一由出口做；主路只把回执原样交出去。
-        return _rc_last, json.dumps(_d_last, ensure_ascii=False)
+        return _cmd_find(cmd)
     if cmd == "see":
         _rc_s, _bs = see()
         if _getg("_HANDLE"):
