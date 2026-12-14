@@ -10288,6 +10288,16 @@ def _caps_scan():
         if _v0 not in _seen0:
             _seen0.add(_v0)
             _scanned.append(_v0)
+    # 2026-12-14（core-main-impl-god-if 五层）：纯转发动词已收进 _QUICK_DISPATCH 表，源码里
+    # 不再有 `if cmd == "x": return x_cmd()` 那种写法——不把表里的名字补进来，每个收进表的
+    # 动词都会被判成「_VERB_TABLE 里多出」，verbs/os 直接红。
+    for _v1, _f1 in _QUICK_DISPATCH:
+        if _v1 not in _seen0:
+            _seen0.add(_v1)
+            _scanned.append(_v1)
+            # 表里的动词在源码里没有 `if cmd == "x"` 那一行，行号只能记 0（source 字段会退到
+            # 能力表行号；能力表没登记时才显示 0）——比让 verbs 直接抛错好。
+            found.append((_v1, 0))
     _miss = sorted(set(_scanned) - set(_VERB_DISPATCH))
     _extra = sorted(set(_VERB_DISPATCH) - set(_scanned))
     if _miss or _extra:
@@ -10767,6 +10777,17 @@ _QUICK_DISPATCH = (
     ("mem", lambda: mem_cmd()),
     ("lease", lambda: lease_cmd()),
     ("os", lambda: os_cmd()),
+    # 2026-12-14（五层）：同一形态的九个也收进来。**顺序变化不影响结果**——每个 cmd 只对应
+    # 一个分支，表里没有重名；真正决定顺序的是「同一个 cmd 有多个处理」的情形，这里没有。
+    ("verbs", lambda: verbs_cmd()),
+    ("selfcheck", lambda: selfcheck_cmd()),
+    ("status", lambda: status()),
+    ("preflight", lambda: preflight_cmd()),
+    ("vitals", lambda: vitals_cmd()),
+    ("models", lambda: models_cmd()),
+    ("region", lambda: region_cmd()),
+    ("popups", lambda: popups_cmd()),
+    ("lessons", lambda: lessons_cmd()),
 )
 
 
@@ -10849,19 +10870,10 @@ def _main_impl(argv=None):
     for _qn, _qf in _QUICK_DISPATCH:
         if cmd == _qn:
             return _qf()
-    if cmd == "verbs": return verbs_cmd() # 2026-12-09（b37afe1a）：verbs --json [--write] —— 能力清单（不动键鼠）
-    if cmd == "selfcheck": return selfcheck_cmd()
-    if cmd == "status": return status()
     if cmd in ("windows", "window", "list-windows"):
         # 2026-11-30：历史 trace 里「未知动词: window/windows」——目标.py 早就有 cmd_windows，
         # 只是这里没分发。列可见窗口是最常用的第一眼，不该报未知动词。
         return run_py("目标.py", "windows")
-    if cmd == "preflight": return preflight_cmd()
-    if cmd == "vitals": return vitals_cmd()
-    if cmd == "models": return models_cmd()
-    if cmd == "region": return region_cmd()
-    if cmd == "popups": return popups_cmd()
-    if cmd == "lessons": return lessons_cmd()
     if cmd == "plan":
         # 2026-12-13（issue core-plan-path-events-never-emitted）：同 ops，作用域化。
         with _no_events():
