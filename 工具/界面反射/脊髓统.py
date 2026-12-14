@@ -11222,8 +11222,21 @@ def _scope_stats(src=None, path=None, top_n=8):
         rows.append((n.name, n.end_lineno - n.lineno + 1, cnt, n.lineno))
     biggest = sorted(rows, key=lambda r: -r[1])[:max(1, int(top_n))]
     singles = sorted([r for r in rows if r[2] <= 1], key=lambda r: -r[1])
+    # 2026-12-14（core-monolith-scope-creep 第二层）：再加一个「可搬」判据——
+    # 函数体内不碰 argv/参数闸/跨动词全局的函数，才可能整块外移到叶子模块。
+    # 判据（任一命中即不可搬）：sys.argv / arg( / has( / _pos_first( / globals() / _setg( / _DRY_OB。
+    bad = ("sys.argv", "arg(", "has(", "_pos_first(", "globals()", "_setg(", "_DRY_OB")
+    portable, stuck = [], []
+    for n in tops:
+        seg = "\n".join(text.split("\n")[n.lineno - 1:n.end_lineno])
+        hit = [b for b in bad if b in seg]
+        row = (n.name, n.end_lineno - n.lineno + 1, n.lineno, hit)
+        (stuck if hit else portable).append(row)
+    portable.sort(key=lambda r: -r[1])
+    stuck.sort(key=lambda r: -r[1])
     return {"lines": len(text.split("\n")), "funcs": len(tops),
-            "biggest": biggest, "singles": singles}
+            "biggest": biggest, "singles": singles,
+            "portable": portable, "stuck": stuck}
 
 
 def _dispatch_table(fn_name="_main_impl", src=None):
