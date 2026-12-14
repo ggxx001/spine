@@ -4109,6 +4109,43 @@ class H(BaseHTTPRequestHandler):
         else:
             self._send({"ok": False, "error": "未知路由，试 /status /interfaces /health /epoch"}, 404)
 
+    def _h_task(self, body):
+        """`POST /task`：提交一个动词任务。实现从 do_POST 抽出（2026-12-14），返回 None 让调用处 `return self._h_task(body)` 结束整个 do_POST。"""
+        owner = _req_owner(self, body)   # t30：不传 owner 自动认（header / 会话端口）
+        verb = str(body.get("verb") or "").strip()
+        if not verb:
+            self._send({"ok": False, "error": "task 需要 verb"}, 400)
+            return
+        # 2026-12-05 --test-verbs：__sleep__ 只在测试口打开时存在；关着就明确回 unknown_verb
+        # （不让它落到 脊髓统 去跑一个不存在的动词，回执才说得清是「没这个动词」）。
+        if verb == "__sleep__" and not TEST_VERBS:
+            self._send({"ok": False, "error": "unknown_verb",
+                        "why": "未知动词：__sleep__（--test-verbs 未打开）"}, 400)
+            return
+        snap = _task_submit(owner, verb, body.get("args") or [], body.get("window") or "")
+        self._send({"ok": True, "task_id": snap["task_id"], "status": "queued",
+                    "owner": owner, "verb": verb, "window": snap["window"],
+                    "poll": "/task/" + snap["task_id"]})
+        return
+    # /do：一次 HTTP 串起一串动作（25.24）。原来 N 个动作 = N 次提交 + N 次轮询，
+    # 现在是 1 个 task（verb=ops），逐步回执在 result.steps 里；每步仍各自过 STOP/归属/让位闸。
+
+
+    def _h_do(self, body):
+        """`POST /do`：一次 HTTP 串起一串动作。实现从 do_POST 抽出（2026-12-14），返回 None 让调用处 `return self._h_do(body)` 结束整个 do_POST。"""
+        ops = body.get("ops")
+        if not isinstance(ops, list) or not ops:
+            self._send({"ok": False, "error": "需要 ops 数组，形如 [{\"do\":\"click\",\"window\":\"计算器\",\"name\":\"7\"}]"}, 400)
+            return
+        owner = _req_owner(self, body)
+        snap = _task_submit(owner, "ops", {"ops": json.dumps(ops, ensure_ascii=False)},
+                            body.get("window") or "")
+        self._send({"ok": True, "task_id": snap["task_id"], "status": "queued",
+                    "owner": owner, "verb": "ops", "n_ops": len(ops),
+                    "poll": "/task/" + snap["task_id"]})
+        return
+
+
     def do_POST(self):
         path = self.path.split("?")[0]
         try:
@@ -4439,36 +4476,9 @@ class H(BaseHTTPRequestHandler):
                 self._send({"ok": False, "error": str(e)}, 500)
             return
         if path == "/task":
-            owner = _req_owner(self, body)   # t30：不传 owner 自动认（header / 会话端口）
-            verb = str(body.get("verb") or "").strip()
-            if not verb:
-                self._send({"ok": False, "error": "task 需要 verb"}, 400)
-                return
-            # 2026-12-05 --test-verbs：__sleep__ 只在测试口打开时存在；关着就明确回 unknown_verb
-            # （不让它落到 脊髓统 去跑一个不存在的动词，回执才说得清是「没这个动词」）。
-            if verb == "__sleep__" and not TEST_VERBS:
-                self._send({"ok": False, "error": "unknown_verb",
-                            "why": "未知动词：__sleep__（--test-verbs 未打开）"}, 400)
-                return
-            snap = _task_submit(owner, verb, body.get("args") or [], body.get("window") or "")
-            self._send({"ok": True, "task_id": snap["task_id"], "status": "queued",
-                        "owner": owner, "verb": verb, "window": snap["window"],
-                        "poll": "/task/" + snap["task_id"]})
-            return
-        # /do：一次 HTTP 串起一串动作（25.24）。原来 N 个动作 = N 次提交 + N 次轮询，
-        # 现在是 1 个 task（verb=ops），逐步回执在 result.steps 里；每步仍各自过 STOP/归属/让位闸。
+            return self._h_task(body)
         if path == "/do":
-            ops = body.get("ops")
-            if not isinstance(ops, list) or not ops:
-                self._send({"ok": False, "error": "需要 ops 数组，形如 [{\"do\":\"click\",\"window\":\"计算器\",\"name\":\"7\"}]"}, 400)
-                return
-            owner = _req_owner(self, body)
-            snap = _task_submit(owner, "ops", {"ops": json.dumps(ops, ensure_ascii=False)},
-                                body.get("window") or "")
-            self._send({"ok": True, "task_id": snap["task_id"], "status": "queued",
-                        "owner": owner, "verb": "ops", "n_ops": len(ops),
-                        "poll": "/task/" + snap["task_id"]})
-            return
+            return self._h_do(body)
         if path.startswith("/input"):
             act = str(body.get("action", "probe"))
             # 2026-12-13（service-events-no-emit-on-service-paths）：动作开口。start 行在入队前

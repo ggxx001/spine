@@ -3564,11 +3564,24 @@ def _mut_gate_always_reject(src):
     """只让 `/do` 拒（token 对了也 401），/authcheck 照常通 —— 这样才单独打中 post_do_ok。
 
     整段 gate 恒拒会把 /authcheck 也打 401，探针拿不到 mode，只会报 crash，测不到这条断言。
+
+    2026-12-14（act-http-handler-monolith 三层教训）：`/do` 的实现在源码里**可能已被抽成
+    `_h_do` 方法**（或将来会）。这里两个锚都试：先按 do_POST 内联形状，再按方法体形状——
+    否则分支一抽走，这把枪就打空，而打空会被报成「断言被改弱」，看不出是测试太依赖源码形状。
     """
-    return src.replace(
-        '        if path == "/do":\n            ops = body.get("ops")',
-        '        if path == "/do":\n            self._send({"ok": False, "error": "forced"}, 401)\n'
-        '            return\n            ops = body.get("ops")', 1)
+    a = '        if path == "/do":\n            ops = body.get("ops")'
+    if a in src:
+        return src.replace(
+            a,
+            '        if path == "/do":\n            self._send({"ok": False, "error": "forced"}, 401)\n'
+            '            return\n            ops = body.get("ops")', 1)
+    b = "    def _h_do(self, body):"
+    if b in src:
+        return src.replace(
+            b,
+            b + '\n        self._send({"ok": False, "error": "forced"}, 401)\n'
+                '        return', 1)
+    return src
 
 
 def _mut_do_get_concat(src):
