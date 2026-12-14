@@ -1239,7 +1239,7 @@ def _e2e_probe(service_dir=None, auth_file="on"):
             _tail = ""
             try:
                 _tail = io.open(os.path.join(work, "_stderr.log"), encoding="utf-8",
-                                errors="replace").read()[-1500:]
+                                errors="replace").read()[-4000:]
             except Exception:
                 pass
             raise RuntimeError("服务 25 秒内没起来（端口 %d）\n--- stderr 尾 ---\n%s" % (port, _tail))
