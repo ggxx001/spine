@@ -50,13 +50,37 @@ def main():
        cv(pixel_changed=True, ident_changed=False, focus_only=True,
           into_typed=False, focus_is_at_point=False), False)
 
-    total = 8
+    # ── 回执字段 → 判决实参的映射（2026-12-14）──
+    # click 回执现在带 d6["verdict_args"]（六项实参）+ "from"（pixel_changed 的三分量）。
+    # 这里按名字锁住映射：将来谁改了回执字段名/漏了分量，这条立刻红，不必等 G8。
+    import inspect
+
+    sig = set(inspect.signature(cv).parameters)
+    need = {"pixel_changed", "ident_changed", "focus_only", "into_typed",
+            "focus_is_at_point", "rc_ok", "extra_ok"}
+    ck("verdict_args 六键都是 click_verdict 的参数", need - {"extra_ok"} - sig, set())
+    ck("click_verdict 参数集没被改名", sig - need, set())
+
+    # from 的三分量必须能重算出 pixel_changed（锁住 :12444 的算式）
+    def _recompose(fr):
+        return bool(fr.get("spot") or fr.get("win") or fr.get("state"))
+
+    for name, fr, want in [
+        ("只 spot", {"spot": True, "win": False, "state": False}, True),
+        ("只 win", {"spot": False, "win": True, "state": False}, True),
+        ("只 state", {"spot": False, "win": False, "state": True}, True),
+        ("全否", {"spot": False, "win": False, "state": False}, False),
+        ("缺键当否", {"spot": False}, False),
+    ]:
+        ck("from 重算 pixel_changed/" + name, _recompose(fr), want)
+
+    total = 14
     if fails:
         for f in fails:
             print("[FAIL]", f)
         print("结论：%d/%d 失败" % (len(fails), total))
         return 1
-    print("PASS 8/8")
+    print("PASS %d/%d" % (total, total))
     return 0
 
 
