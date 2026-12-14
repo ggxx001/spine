@@ -10199,45 +10199,13 @@ def _scope_stats(src=None, path=None, top_n=8):
 
 
 def _dispatch_table(fn_name="_main_impl", src=None):
-    """`{动词: 该分支的行数}` —— 主分派 if/elif 链的静态账（**只在读源码时算，不参与运行**）。
+    """`{动词: 该分支的行数}` —— 主分派 if/elif 链的静态账（只在读源码时算，不参与运行）。
 
-    **「行数」的精确语义**（2026-12-14 六层踩过）：从这行 `cmd == "x"` 起到**下一个**
-    `cmd == "y"` 之前——中间除了这支自己的代码，还包括它之后**不属于任何分支的公共收尾**。
-    所以 `click` 报 604 行，而直接取 `if cmd == "click":` 那个 `If` 节点的 `end_lineno` 只有
-    287 行（那只是它自己的块）。两个数都对，差的是「到下一分支」vs「本块体」；想知道某分支
-    自己的体有多长，用 ast 直接量 `If` 节点，别用这个函数。
-
-    分支数也会随重构变：把纯转发动词收进 `_QUICK_DISPATCH` 表后，源码里少了那些
-    `if cmd == "x"` 字面量，这里的分支数就从 45 掉到 30（预期后果，不是退化）。
-
-    2026-12-14（core-main-impl-god-if）：`_main_impl` 是一条两千多行的 `if cmd == "…"` 链，
-    没有表、没有登记、加一个动词要在两千行里找位置。这里先把「有哪些分支、各占多少行」变成可查的数，
-    让「哪个分支该抽出去」有依据；**分派顺序仍是源码的书写顺序**，本函数不接管任何判定。
-
-    未识别的 test 形状（如 `if cmd in (...)`）不计入；要统计它们得先统一写法。
+    2026-12-14 core-monolith-scope-creep 第二十六层：实现搬进 能力表.dispatch_table，
+    这里只转发（`src` 不传时新模块指回 脊髓统.py，不是它自己）。
     """
-    import ast as _ast
-    import io as _io
-    path = src or __file__
-    try:
-        tree = _ast.parse(_io.open(path, encoding="utf-8").read())
-    except Exception:
-        return {}
-    out = {}
-    for node in _ast.walk(tree):
-        if not isinstance(node, _ast.FunctionDef) or node.name != fn_name:
-            continue
-        for sub in _ast.walk(node):
-            if not isinstance(sub, _ast.If):
-                continue
-            t = sub.test
-            if isinstance(t, _ast.Compare) and isinstance(t.left, _ast.Name) \
-                    and t.left.id == "cmd" and len(t.comparators) == 1 \
-                    and isinstance(t.comparators[0], _ast.Constant) \
-                    and isinstance(t.comparators[0].value, str):
-                name = t.comparators[0].value
-                out[name] = max(out.get(name, 0), sub.end_lineno - sub.lineno + 1)
-    return out
+    from 能力表 import dispatch_table
+    return dispatch_table(fn_name, src)
 
 
 def _dispatch_mismatch(verbs=None):
