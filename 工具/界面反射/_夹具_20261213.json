@@ -1,0 +1,275 @@
+{
+ "at": "2026-12-13 16:16:41",
+ "env": {
+  "screen": 2560,
+  "screen_h": 1440,
+  "target": "软件工程系统实时同步进展 — DeepSeek Harness",
+  "target_hwnd": 132788,
+  "target_pid": 9420,
+  "windows": [
+   [
+    525950,
+    "dsh-pet 桌宠（桌面模式）",
+    13896,
+    [
+     1484,
+     -613,
+     1386,
+     1232
+    ]
+   ],
+   [
+    70847718,
+    "probe.txt - Notepad",
+    28476,
+    [
+     240,
+     120,
+     860,
+     620
+    ]
+   ],
+   [
+    132788,
+    "软件工程系统实时同步进展 — DeepSeek Harn",
+    9420,
+    [
+     161,
+     96,
+     2259,
+     1231
+    ]
+   ],
+   [
+    12389580,
+    "com.quark.clouddrive.desktop",
+    41024,
+    [
+     0,
+     0,
+     22,
+     22
+    ]
+   ],
+   [
+    46206020,
+    "设置",
+    35988,
+    [
+     0,
+     1,
+     1599,
+     759
+    ]
+   ],
+   [
+    13502736,
+    "设置",
+    20900,
+    [
+     501,
+     529,
+     1621,
+     771
+    ]
+   ],
+   [
+    197212,
+    "NVIDIA GeForce Overlay",
+    27096,
+    [
+     0,
+     0,
+     2559,
+     1440
+    ]
+   ],
+   [
+    327800,
+    "Windows 输入体验",
+    20768,
+    [
+     0,
+     0,
+     2560,
+     1440
+    ]
+   ],
+   [
+    66026,
+    "Program Manager",
+    15104,
+    [
+     0,
+     0,
+     2560,
+     1440
+    ]
+   ]
+  ],
+  "g1_node": {
+   "name": "更多",
+   "type": "",
+   "cls": "OgAdAW_panelRow",
+   "rect": [
+    185,
+    498,
+    389,
+    48
+   ],
+   "pid": 9420,
+   "via": "py",
+   "relax": "none"
+  }
+ },
+ "groups": {
+  "G1": {
+   "label": "G1 正落在控件上",
+   "center": [
+    220,
+    500
+   ],
+   "entry": {
+    "name": "更多",
+    "cls": "OgAdAW_panelRow",
+    "type": "",
+    "rect": [
+     185,
+     498,
+     389,
+     48
+    ],
+    "pid": 9420,
+    "hwnd": 132788
+   }
+  },
+  "G2": {
+   "label": "G2 落在子元素上",
+   "center": [
+    220,
+    500
+   ],
+   "entry": {
+    "name": "Chrome Legacy Window",
+    "cls": "Chrome_RenderWidgetHostHWND",
+    "type": "Pane",
+    "rect": [
+     172,
+     96,
+     2238,
+     1221
+    ],
+    "pid": 9420,
+    "hwnd": 132788
+   }
+  },
+  "G3": {
+   "label": "G3 落在空处",
+   "center": [
+    2483,
+    1396
+   ],
+   "entry": {
+    "name": "更多",
+    "cls": "OgAdAW_panelRow",
+    "type": "",
+    "rect": [
+     185,
+     498,
+     389,
+     48
+    ],
+    "pid": 9420,
+    "hwnd": 132788
+   }
+  },
+  "G4": {
+   "label": "G4 落在别家窗口上",
+   "center": [
+    2490,
+    1390
+   ],
+   "entry": {
+    "name": "目标窗里本该在这儿的控件",
+    "cls": "Pane",
+    "type": "Pane",
+    "rect": [
+     2450,
+     1350,
+     80,
+     80
+    ],
+    "pid": 9420,
+    "hwnd": 132788
+   },
+   "note": {
+    "落点实际": {
+     "pid": 15104,
+     "cls": "SystemTray.OmniButton",
+     "rect": [
+      2433,
+      1368,
+      103,
+      72
+     ]
+    }
+   }
+  },
+  "G5": {
+   "label": "G5 被遮挡处",
+   "center": [
+    612,
+    342
+   ],
+   "entry": {
+    "name": "Chrome Legacy Window",
+    "cls": "Chrome_RenderWidgetHostHWND",
+    "type": "Pane",
+    "rect": [
+     172,
+     96,
+     2238,
+     1221
+    ],
+    "pid": 9420,
+    "hwnd": 132788
+   },
+   "note": {
+    "盖住它的": {
+     "pid": 28476,
+     "cls": "RichEditD2DPT",
+     "rect": [
+      249,
+      232,
+      842,
+      451
+     ]
+    }
+   }
+  },
+  "G6": {
+   "label": "G6 refind（桩：py 被拒）",
+   "center": [
+    11,
+    11
+   ],
+   "entry": {
+    "name": "com.quark.clouddrive.desktopwidget-siw",
+    "cls": "com.quark.clouddrive.desktopwidget-sic",
+    "type": "Pane",
+    "rect": [
+     0,
+     0,
+     22,
+     22
+    ],
+    "pid": 41024,
+    "hwnd": 12389580
+   },
+   "note": {
+    "find 命中": 1,
+    "name": "com.quark.clouddrive.desktopwidget-siw"
+   }
+  }
+ }
+}

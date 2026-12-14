@@ -3177,34 +3177,46 @@ def run_task(task_id, steps, resume=False):
             _state.setdefault("confirm", {})[i] = _cf
             log("步 %d：human_required → 有确认凭证（%s，by=%s），放行本步"
                 % (i, _cf.get("from"), _cf.get("by") or "未署名"))
-        if _prev == "failed" and norm["write"]:
-            # 2026-12-07 fix4b（C-A）：上轮判 failed 的写步，续跑一律交人——状态不明就不许自动重试。
-            # 2026-12-07 fix5（M1）：但「failed 且 progress 明写没动手」不算状态不明（一个字符都没进去），
-            # 放行重试——否则闸门/前置检查挡下的步会被永久卡成人工。
-            _hint = _exec_hint(i)
-            if _hint is False or _hint is None:
-                log("步 %d 上轮 failed 但真源（task.json）无「动过手」证据（hint=%s），按未执行重试" % (i, _hint))
-            else:
-                return _paused_row(i, norm,
-                                   "上轮该步已 failed（verb=%s）：续跑路径写步一律交人，不自动重试" % norm["verb"],
-                                   "失败步：续跑写步不重试，交人")
-        if resume and norm["danger"] and not _confirmed:
-            return _paused_row(i, norm,
-                               "危险步（命中 恢复.DANGER_WORDS）：续跑路径不自动执行",
-                               "危险步：续跑路径一律交人，未执行")
+        # 2026-12-14（flow-two-recovery-drivers 三层）：这一段原来五处各自内联一套
+        # 「该不该交人」判据，判据和文案混在一起，改一条要看五处。现在判据统一走
+        # `恢复.resume_verdict`（纯函数，直测见 _测试_resume_verdict.py），
+        # 这里只按它回的 code 选文案——文案里带 verb / hint 这类运行期数据，留在本地。
+        _rv_hint = None
+        if (_prev == "failed" and norm["write"]) or _prev == "running":
+            _rv_hint = _exec_hint(i)
+        _rv_refuse, _rv_code = (_恢复.resume_verdict(
+            resume=resume, danger=norm["danger"], is_write=norm["write"],
+            prev_failed=(_prev == "failed" and norm["write"]),
+            prev_running=(_prev == "running"),
+            hint=_rv_hint, redoable=step_redoable(norm["verb"]),
+            confirmed=_confirmed) if _恢复 is not None else (False, ""))
+        if _rv_code == "prev_failed" and (_rv_hint is False or _rv_hint is None):
+            log("步 %d 上轮 failed 但真源（task.json）无「动过手」证据（hint=%s），按未执行重试"
+                % (i, _rv_hint))
+        elif _rv_refuse:
+            _RV_MSG = {
+                "prev_failed": (
+                    "上轮该步已 failed（verb=%s）：续跑路径写步一律交人，不自动重试" % norm["verb"],
+                    "失败步：续跑写步不重试，交人"),
+                "danger": (
+                    "危险步（命中 恢复.DANGER_WORDS）：续跑路径不自动执行",
+                    "危险步：续跑路径一律交人，未执行"),
+            }
+            if _rv_code in _RV_MSG:
+                return _paused_row(i, norm, *_RV_MSG[_rv_code])
         if stmap.get(int(i)) == "running":
             # 2026-12-13（E3 / review-batchE2 C1）：先看落盘证据。上轮「真源写不进账」的收口
             # 会留一行 executed=True —— 那说明这步已经动过手，哪怕 verb 是 click / move，
             # 也不许按「没执行」重跑（旧分支只看 verb 白名单，click 类写步会被重跑一次）。
-            _hint = _exec_hint(i)
-            if norm["write"] and _hint is True:
+            _hint = _rv_hint
+            if _rv_code == "acted":
                 return _paused_row(
                     i, norm,
                     "上轮该步已执行、只是真源状态写不进账（task.json=running，verb=%s）：交人" % norm["verb"],
                     "已动手：续跑不重试，交人")
             # 2026-12-13 E4（review-batchE3 F3）：「动过手 / 没动手」两边都没有证据＝未知。
             # 未知不能当「没跑」去重放一次点击，也不能吞掉；按交人处理，步停 running。
-            if norm["write"] and _hint is None:
+            if _rv_code == "unknown":
                 return _paused_row(
                     i, norm,
                     "上轮该步状态不明（task.json=running，无「动过手/没动手」的落盘证据，verb=%s）：交人"
@@ -3217,7 +3229,7 @@ def run_task(task_id, steps, resume=False):
             # idempotent——原来这三个名字和 任务.write_of/宏.ACT_VERBS 是两份口径，改一处另两处不跟。
             # 「点/移/滚」→ idempotent=True 照旧放行；type/key/run/drag/gate → False 交人（gate 只读但
             # 重跑等于再问一次门禁，keep 原口径不放行）。
-            if not step_redoable(norm["verb"]):
+            if _rv_code == "not_redoable":
                 return _paused_row(i, norm,
                                    "上轮被杀在步中间，写步状态不明（task.json=running，verb=%s）" % norm["verb"],
                                    "被杀在步中间：写步不自动重试，交人")

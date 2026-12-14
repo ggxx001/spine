@@ -244,32 +244,22 @@ def run_negatives(schema_path, schema):
 
 
 def _verbs_quick_from_source(path=None):
-    """从 脊髓统.py 源码抠出 _VERBS_QUICK 的列表字面量（正则，不 import）。
-    找不到返回 None，由调用方判红——不静默当成空清单。"""
-    path = path or SPINE_SRC
+    """quick 动词清单：唯一读取器是 动词来源.py（2026-12-14 债 ability-verb-source-orphan-reader）。
+
+    改前这里正则抠 `_VERBS_QUICK`，抠不到再按行扫 `_VERB_TABLE` 的 quick 标志——与
+    `_测试_能力表`、`_测试_指标` 各写一遍解析。现在统一走 `动词来源.verbs_quick(path)`。
+    读不到返回 None，由调用方判红——不静默当成空清单。
+    """
+    import os as _os
+    import sys as _sys
+    _d = _os.path.dirname(_os.path.abspath(__file__))
+    if _d not in _sys.path:
+        _sys.path.insert(0, _d)
     try:
-        with open(path, "r", encoding="utf-8", errors="replace") as f:
-            src = f.read()
-    except OSError:
+        import 动词来源 as _VS
+        return list(_VS.verbs_quick(path))
+    except Exception:
         return None
-    m = re.search(r"^_VERBS_QUICK\s*=\s*\[(.*?)\]", src, re.S | re.M)
-    if m and not m.group(1).strip().startswith("v for"):
-        return re.findall(r'"([a-z0-9_]+)"', m.group(1))
-    # 2026-12-12（节点 1a12a1ca）：_VERBS_QUICK 已改成派生式
-    #   _VERBS_QUICK = [v for v, s in _VERB_TABLE.items() if s.get("quick")]
-    # 旧正则只会从方括号里刮到 "quick" 这个词（源码=1，判红是量法滞后，不是清单不一致）。
-    # 认派生式：按 _VERB_TABLE 的表序数 quick=True 的条目——数的还是那份表，口径没放宽。
-    tb = re.search(r"^_VERB_TABLE\s*=\s*\{(.*?)^\}", src, re.S | re.M)
-    if not tb:
-        return None
-    body = tb.group(1)
-    out = []
-    for mm in re.finditer(r'^\s*"([a-z0-9_]+)"\s*:\s*\{', body, re.M):
-        line_end = body.find("\n", mm.end())
-        seg = body[mm.end():line_end if line_end > 0 else len(body)]
-        if re.search(r'"quick"\s*:\s*True', seg):
-            out.append(mm.group(1))
-    return out or None
 
 
 def invariants(schema):
@@ -280,9 +270,14 @@ def invariants(schema):
 
     add("schema.api_version == schema.contract",
         schema.get("api_version") == schema.get("contract"), schema.get("api_version"))
-    add("verbs 清单与 指标.VERBS 一致",
-        list(schema.get("verbs") or []) == list(指标.VERBS),
-        "schema=%d 指标=%d" % (len(schema.get("verbs") or []), len(指标.VERBS)))
+    # 2026-12-14 债 ability-capability-list-drift：schema.verbs 定为 dispatch 全集（52），
+    # 指标.VERBS 仍是 quick 子集（45，只测 --help 那批）——判据改为「子集 + 顺序一致」。
+    _sv_all = list(schema.get("verbs") or [])
+    _metric_sub = [v for v in _sv_all if v in set(指标.VERBS)]
+    add("指标.VERBS 是 schema.verbs 的 quick 子集",
+        _metric_sub == list(指标.VERBS),
+        "schema=%d 指标=%d 指标有schema缺=%s"
+        % (len(_sv_all), len(指标.VERBS), [v for v in 指标.VERBS if v not in _sv_all]))
     add("verb 枚举与 verbs 清单一致",
         list((schema.get("fields") or {}).get("verb", {}).get("enum") or []) == list(schema.get("verbs") or []),
         "enum_n=%d" % len((schema.get("fields") or {}).get("verb", {}).get("enum") or []))
@@ -298,21 +293,22 @@ def invariants(schema):
         set(VERB_ARGS) == _schema_verbs,
         "schema有测试缺=%s 测试有多=%s"
         % (sorted(_schema_verbs - set(VERB_ARGS)), sorted(set(VERB_ARGS) - _schema_verbs)))
-    # m5：脊髓统.py 的 _VERBS_QUICK 是第四份手写清单。契约测试必须自己读源码对账，
-    # 不能只靠 _测试_指标 那条路——否则「改源码漏改 schema / 改 schema 漏改源码」两边都瞎。
+    # m5：脊髓统.py 的 _VERBS_QUICK 是第四份手写清单。契约测试必须自己读源码对账。
+    # 2026-12-14 债 ability-capability-list-drift：schema.verbs 已扩到 dispatch 全集，
+    # _VERBS_QUICK 仍是 quick 子集，判据改为「子集 + 顺序一致」。
     _quick = _verbs_quick_from_source()
     _schema_verbs_list = list(schema.get("verbs") or [])
     if _quick is None:
-        add("脊髓统._VERBS_QUICK 与 schema.verbs 一一对应", False,
+        add("脊髓统._VERBS_QUICK 是 schema.verbs 的 quick 子集", False,
             "读不到 _VERBS_QUICK（%s）" % SPINE_SRC)
     else:
-        _miss_q = [v for v in _schema_verbs_list if v not in _quick]
-        _extra_q = [v for v in _quick if v not in _schema_verbs_list]
-        add("脊髓统._VERBS_QUICK 与 schema.verbs 一一对应",
-            _quick == _schema_verbs_list,
-            "schema=%d 源码=%d schema有源码缺=%s 源码有schema缺=%s%s"
-            % (len(_schema_verbs_list), len(_quick), _miss_q, _extra_q,
-               "" if _quick == _schema_verbs_list else " 顺序不同"))
+        _quick_sub = [v for v in _schema_verbs_list if v in set(_quick)]
+        _extra_q = [v for v in _quick if v not in set(_schema_verbs_list)]
+        add("脊髓统._VERBS_QUICK 是 schema.verbs 的 quick 子集",
+            _quick_sub == _quick,
+            "schema=%d 源码=%d 源码有schema缺=%s%s"
+            % (len(_schema_verbs_list), len(_quick), _extra_q,
+               "" if _quick_sub == _quick else " 顺序不同"))
     # m2：版本号只允许在顶层 api_version 写一份；字段里再写 const 就是第二份。
     _av_spec = (schema.get("fields") or {}).get("api_version") or {}
     add("fields.api_version 不再写第二份版本（无 const）",

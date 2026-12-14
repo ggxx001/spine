@@ -74,24 +74,24 @@ def hwnd_by_title(title):
 
 
 def grab_printwindow(title):
-    """PrintWindow 抓窗口自身内容：被别的窗口压住也能拿到（不依赖前台）"""
-    import importlib.util as _il
+    """PrintWindow 抓窗口自身内容：被别的窗口压住也能拿到（不依赖前台）。
+
+    2026-12-14 债 sense-grab-printwindow-second-copy：像素抓取改走 `抓屏.抓(hwnd=...)`
+    （全仓唯一 PrintWindow 实现），本函数只负责「按标题找 hwnd + 保留 (arr, off, hwnd)
+    这个老返回形状」；原来经 `工具\_归档\win_cap.py` 的第三份实现已不再使用。
+    """
     hwnd = hwnd_by_title(title)
     if not hwnd:
-        return None, None, None
-    spec = _il.spec_from_file_location("wincap", r"D:\嘎嘎大鱼\工具\_归档\win_cap.py")
-    wc = _il.module_from_spec(spec); spec.loader.exec_module(wc)
-    got = wc.grab(hwnd)
-    if not got:
-        return None, None, None
-    img, ok = got
-    if not ok:
         return None, None, None
     import ctypes
     from ctypes import wintypes
     u = ctypes.windll.user32
     r = wintypes.RECT(); u.GetWindowRect(hwnd, ctypes.byref(r))
-    arr = cv2.cvtColor(np.array(img), cv2.COLOR_RGB2BGR)
+    import 抓屏 as _zp
+    got = _zp.抓(hwnd=hwnd)
+    if not got.get("ok") or got.get("img") is None:
+        return None, None, None
+    arr = cv2.cvtColor(got["img"], cv2.COLOR_RGB2BGR)
     return arr, (r.left, r.top), hwnd
 
 

@@ -19,6 +19,7 @@ sys.path.insert(0, DIR)
 import 元素 as ELEM
 import 网页帧 as WF   # 找窗/取帧/CSS↔屏幕：唯一实现在 网页帧.py（2026-12-13 去重）
 import mss
+from 几何 import iou, contains, IOU_DUP    # 唯一实现见 几何.py（2026-12-14 locate-iou-three-copies 去重）
 
 try:
     ctypes.windll.shcore.SetProcessDpiAwareness(2)
@@ -142,21 +143,6 @@ def label_of(b):
     return "区块"
 
 
-def iou(a, b):
-    ax, ay, aw, ah = a; bx, by, bw, bh = b
-    ix = max(0, min(ax + aw, bx + bw) - max(ax, bx))
-    iy = max(0, min(ay + ah, by + bh) - max(ay, by))
-    inter = ix * iy
-    union = aw * ah + bw * bh - inter
-    return inter / union if union else 0.0
-
-
-def contains(outer, inner):
-    ox, oy, ow, oh = outer; ix, iy, iw, ih = inner
-    cx, cy = ix + iw / 2, iy + ih / 2
-    return ox <= cx <= ox + ow and oy <= cy <= oy + oh
-
-
 def area(b):
     return b["rect"][2] * b["rect"][3]
 def build_blocks(raw, vw, vh):
@@ -184,7 +170,7 @@ def build_blocks(raw, vw, vh):
     kept = [root]; raw2id = {}
     for i in order:
         b = raw[i]
-        dup = next((k for k in kept[1:] if iou(b["rect"], k["rect"]) > 0.9), None)
+        dup = next((k for k in kept[1:] if iou(b["rect"], k["rect"]) > IOU_DUP), None)
         if dup:
             raw2id[i] = dup["id"]; continue
         b2 = dict(b); b2["id"] = "b%d" % len(kept)

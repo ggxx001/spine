@@ -1,0 +1,1131 @@
+{
+ "cases": [
+  {
+   "err": null,
+   "fn": "find_hwnd_by_client",
+   "id": "find:132788",
+   "in": [
+    2237,
+    1220
+   ],
+   "mod": "读屏",
+   "out": 132788
+  },
+  {
+   "err": null,
+   "fn": "find_hwnd_by_client",
+   "id": "find:132788",
+   "in": [
+    2237,
+    1220
+   ],
+   "mod": "读屏",
+   "out": 132788
+  },
+  {
+   "err": null,
+   "fn": "client_origin",
+   "id": "origin:132788",
+   "in": [
+    132788
+   ],
+   "mod": "读屏",
+   "out": [
+    172,
+    96,
+    2237,
+    1220
+   ]
+  },
+  {
+   "err": null,
+   "fn": "client_origin",
+   "id": "origin:132788",
+   "in": [
+    132788
+   ],
+   "mod": "读屏",
+   "out": [
+    172,
+    96,
+    2237,
+    1220
+   ]
+  },
+  {
+   "err": null,
+   "fn": "client_origin",
+   "id": "origin:132788",
+   "in": [
+    132788
+   ],
+   "mod": "场景",
+   "out": [
+    172,
+    96,
+    2237,
+    1220
+   ]
+  },
+  {
+   "err": null,
+   "fn": "client_origin",
+   "id": "origin:132788",
+   "in": [
+    132788
+   ],
+   "mod": "场景",
+   "out": [
+    172,
+    96,
+    2237,
+    1220
+   ]
+  },
+  {
+   "err": null,
+   "fn": "client_origin",
+   "id": "xy_origin:132788",
+   "in": [
+    132788
+   ],
+   "mod": "坐标",
+   "out": [
+    172,
+    96
+   ]
+  },
+  {
+   "err": null,
+   "fn": "client_origin",
+   "id": "xy_origin:132788",
+   "in": [
+    132788
+   ],
+   "mod": "坐标",
+   "out": [
+    172,
+    96
+   ]
+  },
+  {
+   "err": null,
+   "fn": "client_rect",
+   "id": "xy_rect:132788",
+   "in": [
+    132788
+   ],
+   "mod": "坐标",
+   "out": [
+    172,
+    96,
+    2237,
+    1220
+   ]
+  },
+  {
+   "err": null,
+   "fn": "client_rect",
+   "id": "xy_rect:132788",
+   "in": [
+    132788
+   ],
+   "mod": "坐标",
+   "out": [
+    172,
+    96,
+    2237,
+    1220
+   ]
+  },
+  {
+   "err": null,
+   "fn": "find_hwnd_by_client",
+   "id": "find:66026",
+   "in": [
+    2560,
+    1440
+   ],
+   "mod": "读屏",
+   "out": 197212
+  },
+  {
+   "err": null,
+   "fn": "find_hwnd_by_client",
+   "id": "find:66026",
+   "in": [
+    2560,
+    1440
+   ],
+   "mod": "读屏",
+   "out": 197212
+  },
+  {
+   "err": null,
+   "fn": "client_origin",
+   "id": "origin:66026",
+   "in": [
+    66026
+   ],
+   "mod": "读屏",
+   "out": [
+    0,
+    0,
+    2560,
+    1440
+   ]
+  },
+  {
+   "err": null,
+   "fn": "client_origin",
+   "id": "origin:66026",
+   "in": [
+    66026
+   ],
+   "mod": "读屏",
+   "out": [
+    0,
+    0,
+    2560,
+    1440
+   ]
+  },
+  {
+   "err": null,
+   "fn": "client_origin",
+   "id": "origin:66026",
+   "in": [
+    66026
+   ],
+   "mod": "场景",
+   "out": [
+    0,
+    0,
+    2560,
+    1440
+   ]
+  },
+  {
+   "err": null,
+   "fn": "client_origin",
+   "id": "origin:66026",
+   "in": [
+    66026
+   ],
+   "mod": "场景",
+   "out": [
+    0,
+    0,
+    2560,
+    1440
+   ]
+  },
+  {
+   "err": null,
+   "fn": "client_origin",
+   "id": "xy_origin:66026",
+   "in": [
+    66026
+   ],
+   "mod": "坐标",
+   "out": [
+    0,
+    0
+   ]
+  },
+  {
+   "err": null,
+   "fn": "client_origin",
+   "id": "xy_origin:66026",
+   "in": [
+    66026
+   ],
+   "mod": "坐标",
+   "out": [
+    0,
+    0
+   ]
+  },
+  {
+   "err": null,
+   "fn": "client_rect",
+   "id": "xy_rect:66026",
+   "in": [
+    66026
+   ],
+   "mod": "坐标",
+   "out": [
+    0,
+    0,
+    2560,
+    1440
+   ]
+  },
+  {
+   "err": null,
+   "fn": "client_rect",
+   "id": "xy_rect:66026",
+   "in": [
+    66026
+   ],
+   "mod": "坐标",
+   "out": [
+    0,
+    0,
+    2560,
+    1440
+   ]
+  },
+  {
+   "err": null,
+   "fn": "find_hwnd_by_client",
+   "id": "find:197212",
+   "in": [
+    2559,
+    1440
+   ],
+   "mod": "读屏",
+   "out": 197212
+  },
+  {
+   "err": null,
+   "fn": "find_hwnd_by_client",
+   "id": "find:197212",
+   "in": [
+    2559,
+    1440
+   ],
+   "mod": "读屏",
+   "out": 197212
+  },
+  {
+   "err": null,
+   "fn": "client_origin",
+   "id": "origin:197212",
+   "in": [
+    197212
+   ],
+   "mod": "读屏",
+   "out": [
+    0,
+    0,
+    2559,
+    1440
+   ]
+  },
+  {
+   "err": null,
+   "fn": "client_origin",
+   "id": "origin:197212",
+   "in": [
+    197212
+   ],
+   "mod": "读屏",
+   "out": [
+    0,
+    0,
+    2559,
+    1440
+   ]
+  },
+  {
+   "err": null,
+   "fn": "client_origin",
+   "id": "origin:197212",
+   "in": [
+    197212
+   ],
+   "mod": "场景",
+   "out": [
+    0,
+    0,
+    2559,
+    1440
+   ]
+  },
+  {
+   "err": null,
+   "fn": "client_origin",
+   "id": "origin:197212",
+   "in": [
+    197212
+   ],
+   "mod": "场景",
+   "out": [
+    0,
+    0,
+    2559,
+    1440
+   ]
+  },
+  {
+   "err": null,
+   "fn": "client_origin",
+   "id": "xy_origin:197212",
+   "in": [
+    197212
+   ],
+   "mod": "坐标",
+   "out": [
+    0,
+    0
+   ]
+  },
+  {
+   "err": null,
+   "fn": "client_origin",
+   "id": "xy_origin:197212",
+   "in": [
+    197212
+   ],
+   "mod": "坐标",
+   "out": [
+    0,
+    0
+   ]
+  },
+  {
+   "err": null,
+   "fn": "client_rect",
+   "id": "xy_rect:197212",
+   "in": [
+    197212
+   ],
+   "mod": "坐标",
+   "out": [
+    0,
+    0,
+    2559,
+    1440
+   ]
+  },
+  {
+   "err": null,
+   "fn": "client_rect",
+   "id": "xy_rect:197212",
+   "in": [
+    197212
+   ],
+   "mod": "坐标",
+   "out": [
+    0,
+    0,
+    2559,
+    1440
+   ]
+  },
+  {
+   "err": null,
+   "fn": "find_hwnd_by_client",
+   "id": "find:525950",
+   "in": [
+    1386,
+    1232
+   ],
+   "mod": "读屏",
+   "out": 525950
+  },
+  {
+   "err": null,
+   "fn": "find_hwnd_by_client",
+   "id": "find:525950",
+   "in": [
+    1386,
+    1232
+   ],
+   "mod": "读屏",
+   "out": 525950
+  },
+  {
+   "err": null,
+   "fn": "client_origin",
+   "id": "origin:525950",
+   "in": [
+    525950
+   ],
+   "mod": "读屏",
+   "out": [
+    1484,
+    -613,
+    1386,
+    1232
+   ]
+  },
+  {
+   "err": null,
+   "fn": "client_origin",
+   "id": "origin:525950",
+   "in": [
+    525950
+   ],
+   "mod": "读屏",
+   "out": [
+    1484,
+    -613,
+    1386,
+    1232
+   ]
+  },
+  {
+   "err": null,
+   "fn": "client_origin",
+   "id": "origin:525950",
+   "in": [
+    525950
+   ],
+   "mod": "场景",
+   "out": [
+    1484,
+    -613,
+    1386,
+    1232
+   ]
+  },
+  {
+   "err": null,
+   "fn": "client_origin",
+   "id": "origin:525950",
+   "in": [
+    525950
+   ],
+   "mod": "场景",
+   "out": [
+    1484,
+    -613,
+    1386,
+    1232
+   ]
+  },
+  {
+   "err": null,
+   "fn": "client_origin",
+   "id": "xy_origin:525950",
+   "in": [
+    525950
+   ],
+   "mod": "坐标",
+   "out": [
+    1484,
+    -613
+   ]
+  },
+  {
+   "err": null,
+   "fn": "client_origin",
+   "id": "xy_origin:525950",
+   "in": [
+    525950
+   ],
+   "mod": "坐标",
+   "out": [
+    1484,
+    -613
+   ]
+  },
+  {
+   "err": null,
+   "fn": "client_rect",
+   "id": "xy_rect:525950",
+   "in": [
+    525950
+   ],
+   "mod": "坐标",
+   "out": [
+    1484,
+    -613,
+    1386,
+    1232
+   ]
+  },
+  {
+   "err": null,
+   "fn": "client_rect",
+   "id": "xy_rect:525950",
+   "in": [
+    525950
+   ],
+   "mod": "坐标",
+   "out": [
+    1484,
+    -613,
+    1386,
+    1232
+   ]
+  },
+  {
+   "err": null,
+   "fn": "find_hwnd_by_client",
+   "id": "find:5900864",
+   "in": [
+    2538,
+    1357
+   ],
+   "mod": "读屏",
+   "out": 5900864
+  },
+  {
+   "err": null,
+   "fn": "find_hwnd_by_client",
+   "id": "find:5900864",
+   "in": [
+    2538,
+    1357
+   ],
+   "mod": "读屏",
+   "out": 5900864
+  },
+  {
+   "err": null,
+   "fn": "client_origin",
+   "id": "origin:5900864",
+   "in": [
+    5900864
+   ],
+   "mod": "读屏",
+   "out": [
+    11,
+    0,
+    2538,
+    1357
+   ]
+  },
+  {
+   "err": null,
+   "fn": "client_origin",
+   "id": "origin:5900864",
+   "in": [
+    5900864
+   ],
+   "mod": "读屏",
+   "out": [
+    11,
+    0,
+    2538,
+    1357
+   ]
+  },
+  {
+   "err": null,
+   "fn": "client_origin",
+   "id": "origin:5900864",
+   "in": [
+    5900864
+   ],
+   "mod": "场景",
+   "out": [
+    11,
+    0,
+    2538,
+    1357
+   ]
+  },
+  {
+   "err": null,
+   "fn": "client_origin",
+   "id": "origin:5900864",
+   "in": [
+    5900864
+   ],
+   "mod": "场景",
+   "out": [
+    11,
+    0,
+    2538,
+    1357
+   ]
+  },
+  {
+   "err": null,
+   "fn": "client_origin",
+   "id": "xy_origin:5900864",
+   "in": [
+    5900864
+   ],
+   "mod": "坐标",
+   "out": [
+    11,
+    0
+   ]
+  },
+  {
+   "err": null,
+   "fn": "client_origin",
+   "id": "xy_origin:5900864",
+   "in": [
+    5900864
+   ],
+   "mod": "坐标",
+   "out": [
+    11,
+    0
+   ]
+  },
+  {
+   "err": null,
+   "fn": "client_rect",
+   "id": "xy_rect:5900864",
+   "in": [
+    5900864
+   ],
+   "mod": "坐标",
+   "out": [
+    11,
+    0,
+    2538,
+    1357
+   ]
+  },
+  {
+   "err": null,
+   "fn": "client_rect",
+   "id": "xy_rect:5900864",
+   "in": [
+    5900864
+   ],
+   "mod": "坐标",
+   "out": [
+    11,
+    0,
+    2538,
+    1357
+   ]
+  },
+  {
+   "err": null,
+   "fn": "find_hwnd_by_client",
+   "id": "find:13502736",
+   "in": [
+    1599,
+    760
+   ],
+   "mod": "读屏",
+   "out": 46206020
+  },
+  {
+   "err": null,
+   "fn": "find_hwnd_by_client",
+   "id": "find:13502736",
+   "in": [
+    1599,
+    760
+   ],
+   "mod": "读屏",
+   "out": 46206020
+  },
+  {
+   "err": null,
+   "fn": "client_origin",
+   "id": "origin:13502736",
+   "in": [
+    13502736
+   ],
+   "mod": "读屏",
+   "out": [
+    512,
+    529,
+    1599,
+    760
+   ]
+  },
+  {
+   "err": null,
+   "fn": "client_origin",
+   "id": "origin:13502736",
+   "in": [
+    13502736
+   ],
+   "mod": "读屏",
+   "out": [
+    512,
+    529,
+    1599,
+    760
+   ]
+  },
+  {
+   "err": null,
+   "fn": "client_origin",
+   "id": "origin:13502736",
+   "in": [
+    13502736
+   ],
+   "mod": "场景",
+   "out": [
+    512,
+    529,
+    1599,
+    760
+   ]
+  },
+  {
+   "err": null,
+   "fn": "client_origin",
+   "id": "origin:13502736",
+   "in": [
+    13502736
+   ],
+   "mod": "场景",
+   "out": [
+    512,
+    529,
+    1599,
+    760
+   ]
+  },
+  {
+   "err": null,
+   "fn": "client_origin",
+   "id": "xy_origin:13502736",
+   "in": [
+    13502736
+   ],
+   "mod": "坐标",
+   "out": [
+    512,
+    529
+   ]
+  },
+  {
+   "err": null,
+   "fn": "client_origin",
+   "id": "xy_origin:13502736",
+   "in": [
+    13502736
+   ],
+   "mod": "坐标",
+   "out": [
+    512,
+    529
+   ]
+  },
+  {
+   "err": null,
+   "fn": "client_rect",
+   "id": "xy_rect:13502736",
+   "in": [
+    13502736
+   ],
+   "mod": "坐标",
+   "out": [
+    512,
+    529,
+    1599,
+    760
+   ]
+  },
+  {
+   "err": null,
+   "fn": "client_rect",
+   "id": "xy_rect:13502736",
+   "in": [
+    13502736
+   ],
+   "mod": "坐标",
+   "out": [
+    512,
+    529,
+    1599,
+    760
+   ]
+  },
+  {
+   "err": null,
+   "fn": "frames",
+   "id": "frames_real",
+   "in": "<cdp:软件工程系统实时同步进展 — DeepSeek Harness>",
+   "mod": "读屏",
+   "out": {
+    "check": {
+     "client_size_ok": true
+    },
+    "dpr": 1.5,
+    "hwnd": 132788,
+    "origin": [
+     172,
+     96
+    ],
+    "phys": [
+     2238,
+     1221
+    ],
+    "vh": 814,
+    "vw": 1492
+   }
+  },
+  {
+   "err": null,
+   "fn": "frames",
+   "id": "frames_real",
+   "in": "<cdp:软件工程系统实时同步进展 — DeepSeek Harness>",
+   "mod": "场景",
+   "out": {
+    "check": {
+     "client_size_ok": true
+    },
+    "dpr": 1.5,
+    "hwnd": 132788,
+    "origin": [
+     172,
+     96
+    ],
+    "phys": [
+     2238,
+     1221
+    ],
+    "vh": 814,
+    "vw": 1492
+   }
+  },
+  {
+   "err": null,
+   "fn": "css_to_screen",
+   "id": "css_real",
+   "in": [
+    [
+     10,
+     20,
+     100,
+     40
+    ],
+    "fr_real"
+   ],
+   "mod": "读屏",
+   "out": [
+    187,
+    126,
+    150,
+    60
+   ]
+  },
+  {
+   "err": null,
+   "fn": "screen_to_css",
+   "id": "back_real",
+   "in": [
+    [
+     192,
+     131
+    ],
+    "fr_real"
+   ],
+   "mod": "读屏",
+   "out": [
+    13.333333333333334,
+    23.333333333333332
+   ]
+  },
+  {
+   "err": null,
+   "fn": "css_to_screen",
+   "id": "xy_css_real",
+   "in": [
+    [
+     10,
+     20,
+     100,
+     40
+    ],
+    "fr_real"
+   ],
+   "mod": "坐标",
+   "out": [
+    187,
+    126,
+    150,
+    60
+   ]
+  },
+  {
+   "err": null,
+   "fn": "frames",
+   "id": "frames_synth",
+   "in": {
+    "dpr": 1.0,
+    "synthetic": [
+     2237,
+     1220
+    ]
+   },
+   "mod": "读屏",
+   "out": {
+    "check": {
+     "client_size_ok": true
+    },
+    "dpr": 1.0,
+    "hwnd": 132788,
+    "origin": [
+     172,
+     96
+    ],
+    "phys": [
+     2237,
+     1220
+    ],
+    "vh": 1220,
+    "vw": 2237
+   }
+  },
+  {
+   "err": null,
+   "fn": "css_to_screen",
+   "id": "css_synth",
+   "in": [
+    [
+     10,
+     20,
+     100,
+     40
+    ],
+    "fr_synth"
+   ],
+   "mod": "读屏",
+   "out": [
+    182,
+    116,
+    100,
+    40
+   ]
+  },
+  {
+   "err": null,
+   "fn": "screen_to_css",
+   "id": "back_synth",
+   "in": [
+    [
+     182,
+     116
+    ],
+    "fr_synth"
+   ],
+   "mod": "读屏",
+   "out": [
+    10.0,
+    20.0
+   ]
+  },
+  {
+   "err": null,
+   "fn": "frames",
+   "id": "frames_synth",
+   "in": {
+    "dpr": 1.0,
+    "synthetic": [
+     2237,
+     1220
+    ]
+   },
+   "mod": "场景",
+   "out": {
+    "check": {
+     "client_size_ok": true
+    },
+    "dpr": 1.0,
+    "hwnd": 132788,
+    "origin": [
+     172,
+     96
+    ],
+    "phys": [
+     2237,
+     1220
+    ],
+    "vh": 1220,
+    "vw": 2237
+   }
+  },
+  {
+   "err": null,
+   "fn": "find_hwnd_by_client",
+   "id": "wf_find",
+   "in": [
+    2237,
+    1220
+   ],
+   "mod": "网页帧",
+   "out": 132788
+  },
+  {
+   "err": null,
+   "fn": "client_origin",
+   "id": "wf_origin",
+   "in": [
+    132788
+   ],
+   "mod": "网页帧",
+   "out": [
+    172,
+    96,
+    2237,
+    1220
+   ]
+  }
+ ],
+ "cdp_target": {
+  "title": "软件工程系统实时同步进展 — DeepSeek Harness",
+  "url": "dsh-app://app/"
+ },
+ "modules": {
+  "网页帧": "present",
+  "读屏.frames_has_check": null
+ },
+ "patched": [
+  "元素.eval_js"
+ ],
+ "tag": "改后",
+ "windows": [
+  {
+   "ch": 1232,
+   "cw": 1386,
+   "hwnd": 525950,
+   "title": "dsh-pet 桌宠（桌面模式）"
+  },
+  {
+   "ch": 611,
+   "cw": 842,
+   "hwnd": 70847718,
+   "title": "probe.txt - Notepad"
+  },
+  {
+   "ch": 1220,
+   "cw": 2237,
+   "hwnd": 132788,
+   "title": "软件工程系统实时同步进展 — DeepSeek Harness"
+  },
+  {
+   "ch": 759,
+   "cw": 1599,
+   "hwnd": 46206020,
+   "title": "设置"
+  },
+  {
+   "ch": 760,
+   "cw": 1599,
+   "hwnd": 13502736,
+   "title": "设置"
+  },
+  {
+   "ch": 1357,
+   "cw": 2538,
+   "hwnd": 5900864,
+   "title": ""
+  },
+  {
+   "ch": 1440,
+   "cw": 2559,
+   "hwnd": 197212,
+   "title": "NVIDIA GeForce Overlay"
+  },
+  {
+   "ch": 1440,
+   "cw": 2560,
+   "hwnd": 327800,
+   "title": "Windows 输入体验"
+  },
+  {
+   "ch": 1440,
+   "cw": 2560,
+   "hwnd": 66026,
+   "title": "Program Manager"
+  }
+ ]
+}

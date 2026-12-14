@@ -1,0 +1,1114 @@
+[
+ {
+  "file": "_before_20261213_点并验.py",
+  "line": 140,
+  "func": "rect_for",
+  "def_line": 127,
+  "body_lines": 16,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w",
+   "rect",
+   "title_filter"
+  ]
+ },
+ {
+  "file": "_before_目标_20261213.py",
+  "line": 321,
+  "func": "enum_windows",
+  "def_line": 299,
+  "body_lines": 26,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w",
+   "rect",
+   "class_filter",
+   "iconic"
+  ]
+ },
+ {
+  "file": "_cleanup_tmp.py",
+  "line": 16,
+  "func": "<module>",
+  "def_line": 1,
+  "body_lines": 5,
+  "flags": []
+ },
+ {
+  "file": "_patch_t15.py",
+  "line": 77,
+  "func": "_cb",
+  "def_line": 40,
+  "body_lines": 43,
+  "flags": [
+   "visible",
+   "title_w",
+   "rect",
+   "toolwindow",
+   "cloaked",
+   "class_filter",
+   "iconic",
+   "swallow"
+  ]
+ },
+ {
+  "file": "_probe_t1_wins.py",
+  "line": 16,
+  "func": "<module>",
+  "def_line": 1,
+  "body_lines": 4,
+  "flags": []
+ },
+ {
+  "file": "_探点_网页帧_20261213.py",
+  "line": 52,
+  "func": "enum_windows",
+  "def_line": 32,
+  "body_lines": 24,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w",
+   "rect",
+   "swallow"
+  ]
+ },
+ {
+  "file": "_旧版_脊髓统_2355.py",
+  "line": 982,
+  "func": "focus_window",
+  "def_line": 962,
+  "body_lines": 165,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w",
+   "rect",
+   "title_filter",
+   "iconic",
+   "fg",
+   "dpi",
+   "swallow"
+  ]
+ },
+ {
+  "file": "_旧版_脊髓统_2355.py",
+  "line": 2182,
+  "func": "_dialogs_visible",
+  "def_line": 2132,
+  "body_lines": 54,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w",
+   "rect",
+   "class_filter",
+   "fg",
+   "dpi",
+   "swallow"
+  ]
+ },
+ {
+  "file": "_旧版_脊髓统_2355.py",
+  "line": 2993,
+  "func": "_win_list",
+  "def_line": 2972,
+  "body_lines": 25,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w",
+   "rect",
+   "title_filter",
+   "swallow"
+  ]
+ },
+ {
+  "file": "_旧版_脊髓统_2355.py",
+  "line": 3026,
+  "func": "_top_hwnds",
+  "def_line": 3011,
+  "body_lines": 21,
+  "flags": [
+   "visible",
+   "swallow"
+  ]
+ },
+ {
+  "file": "_旧版_脊髓统_2355.py",
+  "line": 7056,
+  "func": "_menu_win_sig",
+  "def_line": 7033,
+  "body_lines": 29,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w",
+   "class_filter",
+   "dpi",
+   "swallow"
+  ]
+ },
+ {
+  "file": "_普查_窗口枚举_20261213.py",
+  "line": 2,
+  "func": "<module>",
+  "def_line": 1,
+  "body_lines": 39,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w",
+   "rect",
+   "size",
+   "own_pid",
+   "toolwindow",
+   "cloaked",
+   "noactivate",
+   "owner",
+   "class_filter",
+   "iconic",
+   "fg",
+   "dpi"
+  ]
+ },
+ {
+  "file": "_测sendinput_20261201.py",
+  "line": 59,
+  "func": "cb",
+  "def_line": 46,
+  "body_lines": 20,
+  "flags": [
+   "visible",
+   "class_filter"
+  ]
+ },
+ {
+  "file": "_测弹层.py",
+  "line": 56,
+  "func": "<module>",
+  "def_line": 1,
+  "body_lines": 20,
+  "flags": [
+   "title_w",
+   "rect",
+   "toolwindow",
+   "owner",
+   "class_filter"
+  ]
+ },
+ {
+  "file": "_测菜单点击_20261201.py",
+  "line": 41,
+  "func": "cb",
+  "def_line": 28,
+  "body_lines": 20,
+  "flags": [
+   "visible",
+   "class_filter"
+  ]
+ },
+ {
+  "file": "_测试_t12_menu歧义_20261202.py",
+  "line": 34,
+  "func": "find_wins",
+  "def_line": 19,
+  "body_lines": 19,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w"
+  ]
+ },
+ {
+  "file": "_测试_t15_三场景.py",
+  "line": 42,
+  "func": "rect_of",
+  "def_line": 27,
+  "body_lines": 19,
+  "flags": [
+   "visible",
+   "title_w",
+   "rect"
+  ]
+ },
+ {
+  "file": "_测试_t17_子窗.py",
+  "line": 36,
+  "func": "win_by_title",
+  "def_line": 23,
+  "body_lines": 17,
+  "flags": [
+   "title_w",
+   "rect"
+  ]
+ },
+ {
+  "file": "_测试_t23.py",
+  "line": 157,
+  "func": "_rect_of",
+  "def_line": 142,
+  "body_lines": 19,
+  "flags": [
+   "visible",
+   "title_w",
+   "rect"
+  ]
+ },
+ {
+  "file": "_测试_t23_steps点击.py",
+  "line": 41,
+  "func": "_rect_of",
+  "def_line": 26,
+  "body_lines": 19,
+  "flags": [
+   "visible",
+   "title_w",
+   "rect"
+  ]
+ },
+ {
+  "file": "_测试_t7_b1_端到端_20261202.py",
+  "line": 40,
+  "func": "rect_of_title",
+  "def_line": 24,
+  "body_lines": 20,
+  "flags": [
+   "title_len",
+   "title_w",
+   "rect",
+   "title_filter"
+  ]
+ },
+ {
+  "file": "_测试_t7_b4_20261202.py",
+  "line": 49,
+  "func": "find_notepad",
+  "def_line": 38,
+  "body_lines": 15,
+  "flags": [
+   "visible",
+   "title_w"
+  ]
+ },
+ {
+  "file": "_测试_网页帧_20261213.py",
+  "line": 59,
+  "func": "list_windows",
+  "def_line": 44,
+  "body_lines": 19,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w",
+   "rect",
+   "size"
+  ]
+ },
+ {
+  "file": "_测试_菜单助记_20261201.py",
+  "line": 56,
+  "func": "_enum_windows",
+  "def_line": 54,
+  "body_lines": 6,
+  "flags": []
+ },
+ {
+  "file": "_调试_t23_tree.py",
+  "line": 75,
+  "func": "main",
+  "def_line": 59,
+  "body_lines": 26,
+  "flags": []
+ },
+ {
+  "file": "_验收_CDP归属.py",
+  "line": 46,
+  "func": "windows",
+  "def_line": 33,
+  "body_lines": 17,
+  "flags": [
+   "visible",
+   "title_w",
+   "class_filter"
+  ]
+ },
+ {
+  "file": "_验收_动作模型.py",
+  "line": 145,
+  "func": "find_windows",
+  "def_line": 124,
+  "body_lines": 26,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w",
+   "rect",
+   "title_filter",
+   "swallow"
+  ]
+ },
+ {
+  "file": "_验收_动作模型.py",
+  "line": 422,
+  "func": "EnumWindows",
+  "def_line": 422,
+  "body_lines": 9,
+  "flags": [
+   "swallow"
+  ]
+ },
+ {
+  "file": "hud真流.py",
+  "line": 57,
+  "func": "rect_by_title",
+  "def_line": 38,
+  "body_lines": 30,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w",
+   "rect",
+   "swallow"
+  ]
+ },
+ {
+  "file": "hud真流.py",
+  "line": 83,
+  "func": "rect_by_title2",
+  "def_line": 71,
+  "body_lines": 17,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w",
+   "rect"
+  ]
+ },
+ {
+  "file": "元素库回归.py",
+  "line": 24,
+  "func": "visible_titles",
+  "def_line": 10,
+  "body_lines": 17,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w",
+   "rect",
+   "size",
+   "dpi",
+   "swallow"
+  ]
+ },
+ {
+  "file": "反射服务.py",
+  "line": 586,
+  "func": "_enum_windows",
+  "def_line": 560,
+  "body_lines": 35,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w",
+   "title_filter",
+   "swallow"
+  ]
+ },
+ {
+  "file": "反射表.py",
+  "line": 110,
+  "func": "_visible_windows",
+  "def_line": 83,
+  "body_lines": 31,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w",
+   "title_strip",
+   "own_pid",
+   "swallow"
+  ]
+ },
+ {
+  "file": "变化判据.py",
+  "line": 26,
+  "func": "rect_for",
+  "def_line": 13,
+  "body_lines": 16,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w",
+   "rect",
+   "title_filter"
+  ]
+ },
+ {
+  "file": "夹具_t19_深链.py",
+  "line": 101,
+  "func": "main",
+  "def_line": 87,
+  "body_lines": 153,
+  "flags": [
+   "visible",
+   "title_w",
+   "toolwindow",
+   "swallow"
+  ]
+ },
+ {
+  "file": "弧.py",
+  "line": 142,
+  "func": "<module>",
+  "def_line": 1,
+  "body_lines": 26,
+  "flags": [
+   "dpi",
+   "swallow"
+  ]
+ },
+ {
+  "file": "弧.py",
+  "line": 180,
+  "func": "find",
+  "def_line": 164,
+  "body_lines": 42,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w",
+   "title_strip"
+  ]
+ },
+ {
+  "file": "弹窗判据.py",
+  "line": 287,
+  "func": "visible_popups",
+  "def_line": 218,
+  "body_lines": 71,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w",
+   "title_strip",
+   "rect",
+   "size",
+   "class_filter",
+   "fg",
+   "swallow"
+  ]
+ },
+ {
+  "file": "性质测试_脊髓.py",
+  "line": 46,
+  "func": "enum_windows",
+  "def_line": 29,
+  "body_lines": 20,
+  "flags": [
+   "visible",
+   "rect",
+   "class_filter"
+  ]
+ },
+ {
+  "file": "感官.py",
+  "line": 359,
+  "func": "enum_windows",
+  "def_line": 307,
+  "body_lines": 56,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w",
+   "rect",
+   "class_filter",
+   "iconic",
+   "fg",
+   "swallow"
+  ]
+ },
+ {
+  "file": "探针.py",
+  "line": 103,
+  "func": "list_windows",
+  "def_line": 77,
+  "body_lines": 29,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w",
+   "rect",
+   "size",
+   "dpi"
+  ]
+ },
+ {
+  "file": "断言.py",
+  "line": 145,
+  "func": "cb",
+  "def_line": 127,
+  "body_lines": 26,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w",
+   "rect",
+   "title_filter",
+   "swallow"
+  ]
+ },
+ {
+  "file": "查弹窗.py",
+  "line": 69,
+  "func": "POINT",
+  "def_line": 47,
+  "body_lines": 44,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w",
+   "class_filter",
+   "title_filter",
+   "fg"
+  ]
+ },
+ {
+  "file": "查弹窗.py",
+  "line": 128,
+  "func": "dialogs",
+  "def_line": 103,
+  "body_lines": 29,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w",
+   "class_filter"
+  ]
+ },
+ {
+  "file": "校验元素.py",
+  "line": 34,
+  "func": "<module>",
+  "def_line": 1,
+  "body_lines": 7,
+  "flags": []
+ },
+ {
+  "file": "模板体检.py",
+  "line": 46,
+  "func": "windows_now",
+  "def_line": 25,
+  "body_lines": 25,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w",
+   "rect"
+  ]
+ },
+ {
+  "file": "测试_plan批量.py",
+  "line": 102,
+  "func": "_top_titles",
+  "def_line": 83,
+  "body_lines": 23,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w",
+   "title_filter",
+   "swallow"
+  ]
+ },
+ {
+  "file": "测试_假红判据.py",
+  "line": 193,
+  "func": "_windows",
+  "def_line": 175,
+  "body_lines": 22,
+  "flags": [
+   "visible",
+   "swallow"
+  ]
+ },
+ {
+  "file": "测试_兼容矩阵.py",
+  "line": 180,
+  "func": "win_box",
+  "def_line": 164,
+  "body_lines": 26,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w",
+   "rect"
+  ]
+ },
+ {
+  "file": "测试_弹窗判据.py",
+  "line": 82,
+  "func": "EnumWindows",
+  "def_line": 82,
+  "body_lines": 6,
+  "flags": []
+ },
+ {
+  "file": "点到位.py",
+  "line": 52,
+  "func": "win_titles",
+  "def_line": 39,
+  "body_lines": 20,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w"
+  ]
+ },
+ {
+  "file": "点并验.py",
+  "line": 191,
+  "func": "rect_for",
+  "def_line": 178,
+  "body_lines": 16,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w",
+   "rect",
+   "title_filter"
+  ]
+ },
+ {
+  "file": "目标.py",
+  "line": 321,
+  "func": "enum_windows",
+  "def_line": 299,
+  "body_lines": 26,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w",
+   "rect",
+   "class_filter",
+   "iconic"
+  ]
+ },
+ {
+  "file": "真实点击评测.py",
+  "line": 64,
+  "func": "find_target",
+  "def_line": 51,
+  "body_lines": 29,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w",
+   "rect"
+  ]
+ },
+ {
+  "file": "真实点击评测.py",
+  "line": 69,
+  "func": "cb",
+  "def_line": 55,
+  "body_lines": 25,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w",
+   "rect"
+  ]
+ },
+ {
+  "file": "矩形推算.py",
+  "line": 341,
+  "func": "window_list",
+  "def_line": 322,
+  "body_lines": 23,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w",
+   "class_filter"
+  ]
+ },
+ {
+  "file": "突发阻挡.py",
+  "line": 210,
+  "func": "find_target",
+  "def_line": 193,
+  "body_lines": 21,
+  "flags": [
+   "visible",
+   "title_filter"
+  ]
+ },
+ {
+  "file": "突发阻挡.py",
+  "line": 226,
+  "func": "enum_dialogs",
+  "def_line": 214,
+  "body_lines": 16,
+  "flags": [
+   "visible",
+   "swallow"
+  ]
+ },
+ {
+  "file": "窗口选择验证.py",
+  "line": 21,
+  "func": "all_windows",
+  "def_line": 10,
+  "body_lines": 14,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w",
+   "rect"
+  ]
+ },
+ {
+  "file": "网页帧.py",
+  "line": 63,
+  "func": "_client_rects",
+  "def_line": 41,
+  "body_lines": 26,
+  "flags": [
+   "visible",
+   "rect",
+   "size",
+   "dpi"
+  ]
+ },
+ {
+  "file": "脊髓2.py",
+  "line": 72,
+  "func": "hwnd_by_title",
+  "def_line": 55,
+  "body_lines": 21,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w",
+   "title_filter",
+   "dpi"
+  ]
+ },
+ {
+  "file": "脊髓2.py",
+  "line": 245,
+  "func": "locate",
+  "def_line": 211,
+  "body_lines": 253,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w",
+   "title_strip",
+   "rect",
+   "class_filter",
+   "title_filter",
+   "fg",
+   "dpi",
+   "swallow"
+  ]
+ },
+ {
+  "file": "脊髓统.py",
+  "line": 2781,
+  "func": "focus_window",
+  "def_line": 2738,
+  "body_lines": 191,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w",
+   "title_strip",
+   "rect",
+   "title_filter",
+   "iconic",
+   "fg",
+   "dpi",
+   "swallow"
+  ]
+ },
+ {
+  "file": "脊髓统.py",
+  "line": 5287,
+  "func": "_win_all",
+  "def_line": 5262,
+  "body_lines": 29,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w",
+   "rect",
+   "swallow"
+  ]
+ },
+ {
+  "file": "脊髓统.py",
+  "line": 5318,
+  "func": "_win_list",
+  "def_line": 5291,
+  "body_lines": 31,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w",
+   "rect",
+   "title_filter",
+   "swallow"
+  ]
+ },
+ {
+  "file": "脊髓统.py",
+  "line": 5351,
+  "func": "_top_hwnds",
+  "def_line": 5336,
+  "body_lines": 21,
+  "flags": [
+   "visible",
+   "swallow"
+  ]
+ },
+ {
+  "file": "脊髓统.py",
+  "line": 5643,
+  "func": "_cb",
+  "def_line": 5606,
+  "body_lines": 43,
+  "flags": [
+   "visible",
+   "title_w",
+   "rect",
+   "toolwindow",
+   "cloaked",
+   "class_filter",
+   "iconic",
+   "swallow"
+  ]
+ },
+ {
+  "file": "脊髓统.py",
+  "line": 8104,
+  "func": "msg_cmd",
+  "def_line": 8057,
+  "body_lines": 170,
+  "flags": [
+   "visible",
+   "title_w",
+   "title_strip",
+   "size",
+   "title_filter",
+   "swallow"
+  ]
+ },
+ {
+  "file": "脊髓统.py",
+  "line": 13698,
+  "func": "_menu_win_sig",
+  "def_line": 13675,
+  "body_lines": 29,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w",
+   "class_filter",
+   "swallow"
+  ]
+ },
+ {
+  "file": "自转.py",
+  "line": 40,
+  "func": "windows",
+  "def_line": 27,
+  "body_lines": 16,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w",
+   "title_strip"
+  ]
+ },
+ {
+  "file": "语义.py",
+  "line": 48,
+  "func": "_win32_windows",
+  "def_line": 34,
+  "body_lines": 17,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w",
+   "title_filter"
+  ]
+ },
+ {
+  "file": "语义.py",
+  "line": 145,
+  "func": "_win32_pick",
+  "def_line": 127,
+  "body_lines": 21,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w",
+   "class_filter",
+   "title_filter"
+  ]
+ },
+ {
+  "file": "路径规划.py",
+  "line": 230,
+  "func": "_ths_client_origin",
+  "def_line": 214,
+  "body_lines": 27,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w",
+   "rect"
+  ]
+ },
+ {
+  "file": "路径规划.py",
+  "line": 324,
+  "func": "_ths_pids",
+  "def_line": 306,
+  "body_lines": 22,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w"
+  ]
+ },
+ {
+  "file": "路径规划.py",
+  "line": 468,
+  "func": "title",
+  "def_line": 445,
+  "body_lines": 27,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w",
+   "rect"
+  ]
+ },
+ {
+  "file": "问Kimi.py",
+  "line": 49,
+  "func": "find_window",
+  "def_line": 39,
+  "body_lines": 14,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w",
+   "title_strip",
+   "rect"
+  ]
+ },
+ {
+  "file": "随机链实验.py",
+  "line": 112,
+  "func": "_find_by_pid",
+  "def_line": 98,
+  "body_lines": 21,
+  "flags": [
+   "visible",
+   "title_len"
+  ]
+ },
+ {
+  "file": "随机链实验.py",
+  "line": 232,
+  "func": "enum_windows",
+  "def_line": 219,
+  "body_lines": 17,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w"
+  ]
+ },
+ {
+  "file": "验.py",
+  "line": 43,
+  "func": "titles",
+  "def_line": 26,
+  "body_lines": 21,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w",
+   "rect"
+  ]
+ },
+ {
+  "file": "验.py",
+  "line": 115,
+  "func": "check",
+  "def_line": 69,
+  "body_lines": 169,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w",
+   "title_strip",
+   "title_filter",
+   "iconic",
+   "fg",
+   "swallow"
+  ]
+ },
+ {
+  "file": "验收_多窗口.py",
+  "line": 290,
+  "func": "all_titled_windows",
+  "def_line": 262,
+  "body_lines": 32,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w",
+   "rect",
+   "class_filter"
+  ]
+ },
+ {
+  "file": "验收清单.py",
+  "line": 70,
+  "func": "point_in",
+  "def_line": 52,
+  "body_lines": 103,
+  "flags": [
+   "visible",
+   "title_len",
+   "title_w",
+   "title_strip",
+   "rect",
+   "title_filter",
+   "iconic",
+   "swallow"
+  ]
+ },
+ {
+  "file": "验收清单.py",
+  "line": 245,
+  "func": "fixture",
+  "def_line": 155,
+  "body_lines": 220,
+  "flags": [
+   "title_len",
+   "title_w",
+   "title_strip",
+   "class_filter",
+   "swallow"
+  ]
+ }
+]

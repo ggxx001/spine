@@ -308,8 +308,11 @@ def check_mine(rows, pids, exp_verbs, bucket=None):
     ok &= check(all(s is not None for s in seqs), "本次每一行的 seq 都是整数",
                 "seqs=%s" % seqs[:8], bucket)
     mono = [s for s in seqs if s is not None]
-    ok &= check(mono == sorted(set(mono)), "本次的 seq 严格单调递增（不重复、不回退）",
-                "seqs=%s" % mono[:12], bucket)
+    # 2026-12-14 债 events-mono-set-swallows-dupes：原来只比 sorted(set(mono))——set 会把重复 seq
+    # 直接吞掉，「两行同一个 seq」这种真故障判绿，而文案写的是「不重复」。先单独判重复，再判回退。
+    dup = len(mono) - len(set(mono))
+    ok &= check(dup == 0 and mono == sorted(mono), "本次的 seq 严格单调递增（不重复、不回退）",
+                "重复 %d 个；seqs=%s" % (dup, mono[:12]), bucket)
     return ok
 
 
@@ -378,7 +381,8 @@ def case_kill(env):
     check(all(s is not None for s in seq2) and bool(seq2) and seq2[0] > smax,
           "重跑 seq 接在重跑前全流最大值之后（%d → %s）" % (smax, seq2[:2]),
           "实际=%s" % seq2)
-    check(seq2 == sorted(set(seq2)), "重跑两行 seq 递增（中间可插别人的行，不要求 +1）",
+    check(len(seq2) == len(set(seq2)) and seq2 == sorted(seq2),
+          "重跑两行 seq 递增且不重复（中间可插别人的行，不要求 +1）",
           "实际=%s" % seq2)
     tr = {str(d.get("trace") or "") for d in mine2} - {""}
     check(len(mine2) == 2 and len(tr) == 1, "重跑两行属于同一个 trace",

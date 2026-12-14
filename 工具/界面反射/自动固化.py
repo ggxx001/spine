@@ -3,6 +3,8 @@
 import os, sys, json, time, collections
 BASE = r"D:\嘎嘎大鱼"
 HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:            # 2026-12-14：要 import 弧（唯一写入口），不靠 cwd
+    sys.path.insert(0, HERE)
 DATA = os.path.join(BASE, "训练", "ui-detect", "实验数据.jsonl")
 ARCS = os.path.join(HERE, "弧.json")
 LOG = os.path.join(BASE, "维护日志", "自动固化.log")
@@ -57,8 +59,15 @@ def main():
                      "auto": True, "steps": [{"do": "run", "script": cmd["script"], "args": cmd["args"]},
                                              {"do": "snapshot"}]})
     if apply and made:
-        arcs.setdefault("arcs", []).extend(made)
-        json.dump(arcs, open(ARCS, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+        # 2026-12-14（act-arcjson-four-direct-writers）：不再自己 open("w") 整份 dump——
+        # 弧.edit_arcs 是唯一写入口（持 弧.json.lock 读-改-写 + 校验 + .bak + 原子替换）。
+        # 原来这条路径与 弧.py 的 edit_arcs 并发时会互相覆盖，被杀还会留半截 JSON。
+        import 弧 as _弧
+
+        def _writer(data):
+            data.setdefault("arcs", []).extend(made)
+
+        _弧.edit_arcs(_writer, ARCS)
     for m in made: log(("写入" if apply else "建议") + " " + m["name"])
     out = {"apply": apply, "min": min_n, "proposed": len(made), "skipped": len(skipped),
            "made": made[:8], "skip_examples": skipped[:5]}

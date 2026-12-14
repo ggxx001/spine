@@ -357,7 +357,7 @@ def classify_step(r, ok, verified=None, st=None):
 
 def resume_verdict(*, resume=False, danger=False, is_write=False,
                    prev_failed=False, prev_running=False,
-                   hint=None, redoable=True):
+                   hint=None, redoable=True, confirmed=None):
     """续跑时「这一步该不该交人」的唯一判据（2026-12-14 flow-two-recovery-drivers 二层）。
 
     原来这五条散在 `序列.run_task` 的续跑分支里，每条自己拼一句长文案 + 一句短 note，
@@ -383,7 +383,8 @@ def resume_verdict(*, resume=False, danger=False, is_write=False,
         if hint is False or hint is None:
             return False, ""
         return True, "prev_failed"
-    if resume and danger:
+    if resume and danger and not confirmed:
+        # 人的确认凭证替代这条自动闸（见 序列.py 3154-3158 那段注释）
         return True, "danger"
     if prev_running:
         if is_write and hint is True:

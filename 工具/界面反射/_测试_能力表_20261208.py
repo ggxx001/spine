@@ -292,36 +292,20 @@ def has_key_lit(text, key):
 
 
 def verb_table():
-    """从 脊髓统.py 源码取 _VERB_TABLE 字面量（不 import，避免副作用）。
+    """读动词表：唯一读取器是 动词来源.py（2026-12-14 债 ability-verb-source-orphan-reader）。
 
-    返回 (全集按表序, quick 子集, 可分派子集)。2026-12-13 债 tst-capability-verblist-conflict：
-    以前这里读 `_VERBS_QUICK` 的 **list 字面量**，但该常量早就改成
-    `[v for v, s in _VERB_TABLE.items() if s.get("quick")]` 推导式了——`n.value.elts`
-    直接 AttributeError，整档 rc=1，且口径（quick 45 条）与能力表（52 条分派）正面冲突。
-    现在直接解析表本体：dispatch 缺省算 True，quick 只用于「help 子集 ⊆ 全集」这一条。
+    返回 (全集按表序, quick 子集, 可分派子集)。原来这里自己 ast 抠 `_VERB_TABLE` 字面量，
+    与 契约测试/指标 各写一遍解析——`动词来源.table()/verbs_quick()/verbs_where()` 才是唯一实现
+    （带 mtime 缓存与形态自检，防表写法改动把读取器打崩）。
     """
-    tree = spine()["tree"]
-    for n in tree.body:
-        if isinstance(n, ast.Assign) and any(
-                isinstance(t, ast.Name) and t.id == "_VERB_TABLE" for t in n.targets):
-            allv, quick, disp = [], [], []
-            if not isinstance(n.value, ast.Dict):
-                return [], [], []
-            for k, v in zip(n.value.keys, n.value.values):
-                if not (isinstance(k, ast.Constant) and isinstance(k.value, str)):
-                    continue
-                flags = {}
-                if isinstance(v, ast.Dict):
-                    for fk, fv in zip(v.keys, v.values):
-                        if isinstance(fk, ast.Constant):
-                            flags[fk.value] = getattr(fv, "value", None)
-                allv.append(k.value)
-                if flags.get("quick") is True:
-                    quick.append(k.value)
-                if flags.get("dispatch") is not False:
-                    disp.append(k.value)
-            return allv, quick, disp
-    return [], [], []
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    import 动词来源 as _VS
+    t = _VS.table()
+    allv = list(t.keys())
+    quick = list(_VS.verbs_quick())
+    disp = [v for v, s in t.items() if s.get("dispatch", True) is not False]
+    return allv, quick, disp
 
 
 def dispatch_verbs():
@@ -374,6 +358,18 @@ def main():
     spine()                                   # 预解析，后面分支/闭包都用它
     spine_src = _ST["src"]
     rows = cap.rows()
+    # 债 sense-ability-rows-shallow-copy（2026-12-14）：rows()/by_verb() 必须是深拷，
+    # args 是 list[dict]，浅拷会让调用方改到全局 _ROWS、之后所有渲染跟着变。
+    _with_args = [r for r in rows if r["args"]]
+    if _with_args:
+        _with_args[0]["args"][0]["type"] = "__polluted__"
+        _bv = cap.by_verb(_with_args[0]["verb"])
+        _bv["args"][0]["type"] = "__polluted2__"
+        ok(all(not (r["args"] and str(r["args"][0].get("type", "")).startswith("__polluted"))
+               for r in cap.rows()),
+           "rows() 深拷：改返回值不污染 _ROWS")
+        ok(str(cap.by_verb(_with_args[0]["verb"])["args"][0].get("type", "")) != "__polluted2__",
+           "by_verb() 深拷：改返回值不污染 _ROWS")
 
     print("[1] 集合相等（能力表必须等于可分派全集 _VERB_TABLE[dispatch!=False]；条数只比两边，不写死）")
     ok(len(vq) > 0, "可分派动词非空（实际 %d）" % len(vq))
@@ -472,8 +468,12 @@ def main():
        "落盘开关的动词级别够重（%s；违例：%s）" % (sorted(SWITCH_MIN_LEVEL), bad_switch[:6]))
 
     print("[5] params 拼写只在**该动词的作用域**里查 `--<key>` 字面量（review-2 m10）")
+    # 2026-12-14 债 ability-param-override-ghost：`os --danger` 由 `_os_parse()` 手写拆 argv
+    # （判 `name == "danger"`），不走 `arg("--danger")`，⑤ 的引号字面量判据看不到——登记为
+    # 已知缺口（`_os_parse` 自己的用例覆盖取值/重复/坏级别），不把它混进「拼写错」里。
+    _SCOPE_EXEMPT = {("os", "danger")}
     miss = [(r["verb"], k) for r in rows for k in r["params"]
-            if not has_lit(scope_text(r["verb"]), k)]
+            if (r["verb"], k) not in _SCOPE_EXEMPT and not has_lit(scope_text(r["verb"]), k)]
     ok(not miss,
        "每个 params 键都在本动词作用域里出现（作用域=_main_impl+分支+4 跳+分支点名脚本；缺：%s）"
        % (miss[:6],))
@@ -509,8 +509,11 @@ def main():
             mods.append(n.module or "")
     # 2026-12-14：能力表 12-13 起 import 动词属性（纯 AST 读 脊髓统 源码，不执行界面动作、
     # 不 import 动作层）——只 import stdlib 的断言跟着放宽这一项。
-    ok(set(mods) <= {"json", "os", "sys", "动词属性"},
-       "能力表.py 只 import stdlib + 只读的 动词属性（实际 %s）" % (sorted(set(mods)),))
+    # 2026-12-14 债 sense-ability-rows-shallow-copy：加 copy（stdlib，做深拷用）。
+    # 2026-12-14 债 sense-ability-argtype-guess：加 参数类型（纯 stdlib AST 叶子，读 arg()/has() 默认值）；
+    # 架 参数类型 里的 ast/io 在能力表侧是函数内 import，同一断言也看得见。
+    ok(set(mods) <= {"json", "os", "sys", "copy", "ast", "io", "动词属性", "参数类型"},
+       "能力表.py 只 import stdlib + 只读的 动词属性/参数类型（实际 %s）" % (sorted(set(mods)),))
     ok(not (set(mods) & {"脊髓统", "任务", "回执"}),
        "能力表.py 不 import 脊髓统/任务/回执（不起循环依赖、不执行界面动作）")
     fn = spine()["funcs"].get("os_cmd")

@@ -22,6 +22,8 @@ import mss
 import websocket
 from ctypes import wintypes
 import ctypes
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from 几何 import iou    # 唯一实现见 几何.py（2026-12-14 locate-iou-three-copies 去重）
 
 try:
     ctypes.windll.shcore.SetProcessDpiAwareness(2)
@@ -250,17 +252,6 @@ def cmd_visual(args):
         cv2.imencode(".png", img)[1].tofile(args.out)
         res["out"] = args.out
     print(json.dumps(res, ensure_ascii=False, indent=1))
-
-
-def iou(a, b):
-    ax, ay, aw, ah = a
-    bx, by, bw, bh = b
-    ix = min(ax + aw, bx + bw) - max(ax, bx)
-    iy = min(ay + ah, by + bh) - max(ay, by)
-    if ix <= 0 or iy <= 0:
-        return 0.0
-    inter = ix * iy
-    return inter / (aw * ah + bw * bh - inter)
 
 
 def cmd_eval(args):

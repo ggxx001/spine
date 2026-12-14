@@ -17,6 +17,7 @@ import argparse, ctypes, json, os, socket, sys, threading, time
 import uiautomation as auto
 
 sys.path.insert(0, r"D:\嘎嘎大鱼\工具\界面反射")
+import 图哈希  # 债 flow-phash-duplicated-from-spine：hash 唯一实现在 图哈希.py
 
 CLICKABLE = {
     "ButtonControl", "MenuItemControl", "ListItemControl", "TreeItemControl",
@@ -492,6 +493,20 @@ def cdp_execute(port, words, go, out):
         out["note"] = "只找没点（加 --go 才点）"
         return out, 0
     h = hits[0]
+    # 2026-12-14（core-spine-py-state-vocab-drift ②）：CDP 通道此前**不过让位闸**——UIA 分支在
+    # 1230 处三态判，这里直接 eval 点击。补同一道判：True 放行 / False 拒绝 / None 未查到底，
+    # 后两种都不开火（未验证不许借绿），判据仍是 闸门.check() 那一份。
+    g_state, g_msg, g_detail = gate_ok()
+    if g_state is not True:
+        _blocked = (g_state is False)
+        out.update({"ok": (False if _blocked else None),
+                    "reason": ("gate_blocked" if _blocked else "gate_unverified"),
+                    "why": (g_msg or ("让位闸没过" if _blocked else "让位闸没查到底")),
+                    "note": ("让位闸没过，不动手（她可能正在操作）" if _blocked
+                             else "让位闸没查到底（%s），不动手；别把没查到当放行" % (g_msg or "未查到底")),
+                    "gate": dict(g_detail, verdict=g_state),
+                    "need_user": True})
+        return out, 10
     click_js = """(() => {
       const els = [...document.querySelectorAll('a,button,div,span,li,select,input,textarea,label')];
       const hit = els.find(e => {
@@ -553,7 +568,10 @@ def list_available(root, limit=15):
 # 「没查到底」不许机器读成「成了」：显式 state="unverified" 时 ok 降 None、原值留 ok_raw。
 RECEIPT_CONTRACT = "spine-receipt/1"
 RECEIPT_LAYER = "spine"
-RECEIPT_STATES = ("ok", "failed", "unverified")
+# 2026-12-14（core-spine-py-state-vocab-drift）：词表收到 回执状态.py。本层是序列/一句话入口层
+# （三值：ok/failed/unverified），与动词层 脊髓统.RECEIPT_STATES（七值，含 no_effect/refused/…）
+# **不是子集关系**——别拿一张表去校验另一层的回执。
+from 回执状态 import SEQUENCE_STATES as RECEIPT_STATES
 _KEEP = object()
 
 
@@ -970,10 +988,10 @@ def _find_multi_core(img, t0, thresh, scales, mode, topk):
             "_spread": round(spread, 8)}
 
 def ahash(path, size=8):
+    """8x8 均值掩码（bool ndarray）。实现只在 图哈希.py（债 flow-phash-duplicated-from-spine）。"""
     img = imread_u(path, cv2.IMREAD_GRAYSCALE)
     if img is None: return None
-    small = cv2.resize(img, (size, size), interpolation=cv2.INTER_AREA)
-    return small > small.mean()
+    return 图哈希.mask(img, size)
 
 def hamming(a, b):
     return int(np.count_nonzero(a != b))

@@ -1163,14 +1163,25 @@ def _reparse_point(path):
             return False
 
 
+# 进程探测缓存：**带 TTL**。原来是无时间戳的永久字典，跨用例把上一次的探测结果
+# 直接喂给下一次（债 tst-closeout-dead-stub-and-proc-cache，2026-12-14）。现在每条记
+# (结论, 时间戳)，超过 _PROC_TTL_S 重探；每个用例开头由 _reset_proc_cache() 清干净。
 _PROC_CACHE = {}
+_PROC_TTL_S = 60.0
+
+
+def _reset_proc_cache():
+    """清进程探测缓存（用例之间不许互相喂结论）。"""
+    _PROC_CACHE.clear()
 
 
 def _procs_mention(path):
     """有没有正在跑的进程，命令行里带着这个路径（死副本被重新 link 回去的第一征兆）。"""
+    import time as _t
     key = os.path.normcase(path)
-    if key in _PROC_CACHE:
-        return _PROC_CACHE[key]
+    _hit = _PROC_CACHE.get(key)
+    if _hit is not None and (_t.time() - _hit[1]) < _PROC_TTL_S:
+        return _hit[0]
     hit = False
     try:
         import subprocess
@@ -1183,7 +1194,7 @@ def _procs_mention(path):
         hit = bool(txt) and txt[-1].strip() not in ("", "0")
     except Exception:
         hit = False
-    _PROC_CACHE[key] = hit
+    _PROC_CACHE[key] = (hit, _t.time())
     return hit
 
 
@@ -1806,11 +1817,6 @@ def _matrix_mutate_py(src, func, form):
     return "".join(lines)
 
 
-def _matrix_ps1(rel, form):
-    """动作.ps1 的两种适用形态（它没有 if 守卫，②③④⑤ 不适用）。"""
-    return None
-
-
 def selftest_matrix(root):
     """对每个已收口点造六种「闸被架空」形态，逐一必须变红 —— 矩阵自己守。
 
@@ -1933,6 +1939,7 @@ def main(argv=None):
         return run_gated_cli(root)
     if a.selftest_matrix:
         return run_matrix_cli(root, as_json=a.json)
+    _reset_proc_cache()      # 每次跑档从干净状态开始（进程探测缓存不跨跑档/跨用例）
     r = check_blocking(root)
 
     if a.json:

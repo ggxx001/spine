@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """租约.py —— 会话租约（窗口级独占）的唯一实现。
 
-一份事实源：`D:\\嘎嘎大鱼\\运行\\租约.json`
+一份事实源：数据根下的 `运行/租约.json`（本机是工作区根的 运行\租约.json）
   {"version": 1, "denied_total": 0,
    "leases": {"<lease_id>": {"lease_id","owner","window","window_norm","task","pid","ttl_s","acquired_at","expires_at"}}}
 

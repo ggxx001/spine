@@ -3,7 +3,7 @@
 
 只锁不变量，不锁实现细节：
   ① 分位算法对拍（nearest-rank，含窗口容量与浮点边界）
-  ② 动词标签齐全（脊髓统.py 的 _VERBS_QUICK 40 个，与 指标.VERBS 及端点输出三方一致）
+  ② 动词标签齐全（脊髓统.py 的 _VERBS_QUICK，与 指标.VERBS 及端点输出三方一致；个数不写死）
   ③ psutil TTL 缓存生效（TTL 内不重复采样；并发下也只采样一次）
   ④ 口径文档字段名与端点输出逐项对上（缺一失败）
   ⑤ 鉴权：无 token 401、带 token 200、无 Access-Control-Allow-Origin
@@ -218,23 +218,18 @@ def t_quantile(m):
 
 # ---------------- ② 动词标签 ----------------
 def _src_verbs():
-    with open(VERB_SRC, "r", encoding="utf-8", errors="replace") as f:
-        src = f.read()
-    i = src.find("_VERBS_QUICK")
-    if i < 0:
-        raise RuntimeError("脊髓统.py 找不到 _VERBS_QUICK")
-    j = src.find("[", i)
-    depth, k = 0, j
-    while k < len(src):
-        if src[k] == "[":
-            depth += 1
-        elif src[k] == "]":
-            depth -= 1
-            if depth == 0:
-                break
-        k += 1
-    block = src[j:k + 1]
-    return re.findall(r'"([a-z0-9_]+)"', block)
+    """quick 动词清单：唯一读取器是 动词来源.py（2026-12-14 债 ability-verb-source-orphan-reader）。
+
+    2026-12-14 之前：本文件自己 ast 解析 `_VERB_TABLE` 字面量取 quick=True（能力表那份也各写一遍）。
+    现在统一走 `动词来源.verbs_quick()`——带 mtime 缓存与形态自检，表写法改了也不用改这里。
+    """
+    import os as _os
+    import sys as _sys
+    _d = _os.path.dirname(_os.path.abspath(__file__))
+    if _d not in _sys.path:
+        _sys.path.insert(0, _d)
+    import 动词来源 as _VS
+    return list(_VS.verbs_quick())
 
 
 def t_labels(m, live_fams):
@@ -261,7 +256,7 @@ def t_labels(m, live_fams):
             if missing:
                 bad(name, "%s 缺标签 %r（实际 %d 个）" % (counter, missing, len(labels)))
                 return
-        ok(name, "源清单/指标/端点三方一致，各 40 个标签")
+        ok(name, "源清单/指标/端点三方一致，各 %d 个标签" % len(src_verbs))
     except Exception as e:
         bad(name, "异常：%r" % (e,))
 
@@ -424,10 +419,21 @@ def t_same_source():
         if int(h.get("queue") or 0) != int(q_m):
             bad(name, "queue 不等：health=%r metrics=%r" % (h.get("queue"), q_m))
             return
-        if int(h.get("tasks") or 0) != int(kept):
-            bad(name, "tasks 不等：health=%r metrics=%r" % (h.get("tasks"), kept))
+        # 2026-12-14（tst-metrics-doc-and-health-red）：原来拿 health.tasks（= 在飞 job 数 jobs_running）
+        # 去比 metrics.spine_tasks_kept_total（= /task 旧任务表**保留**数），两个本来就不是一个口径，
+        # 这条永远红。同源要同口径地比：
+        #   health.tasks_legacy ↔ metrics.spine_tasks_kept_total（都是 tasks_total）
+        #   health.tasks        ↔ health.jobs.list 长度（都是 jobs_running，/health 自证）
+        legacy = int(h.get("tasks_legacy") if h.get("tasks_legacy") is not None else -1)
+        if legacy != int(kept):
+            bad(name, "tasks_legacy 不等：health=%r metrics.spine_tasks_kept_total=%r" % (h.get("tasks_legacy"), kept))
             return
-        ok(name, "uptime 差 %.1fs、queue=%d、tasks=%d 一致" % (du, int(q_m), int(kept)))
+        running = int(h.get("tasks") or 0)
+        n_list = len((h.get("jobs") or {}).get("list") or [])
+        if running != n_list:
+            bad(name, "health.tasks 与 jobs.list 不一致：tasks=%r list=%d" % (running, n_list))
+            return
+        ok(name, "uptime 差 %.1fs、queue=%d、tasks_legacy=%d 一致；在飞 %d" % (du, int(q_m), legacy, running))
     except Exception as e:
         bad(name, "异常：%r" % (e,))
 

@@ -960,45 +960,29 @@ class _ScratchLock(object):
         self.path = os.path.join(task_dir(tid), ".scratch.lock")
         self.timeout_s = timeout_s
         self.stale_s = stale_s
-        self.fd = None
+        self._h = None
 
     def __enter__(self):
-        if not os.path.isdir(os.path.dirname(self.path)):
-            os.makedirs(os.path.dirname(self.path), exist_ok=True)
-        t0 = time.time()
-        while True:
-            try:
-                self.fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-                os.write(self.fd, ("%d" % os.getpid()).encode())
-                return self
-            except (FileExistsError, PermissionError):
-                # Windows：O_EXCL 撞上「另一进程正在建/删这把锁」时抛的是 EACCES(PermissionError)
-                # 而不是 EEXIST，4 进程并发写能把这条路径打出来（review-2 m2 的并发场景）。
-                # 两种都按「锁被占」处理：等、判陈旧、超时才报 lock_timeout。
-                try:
-                    age = time.time() - os.path.getmtime(self.path)
-                except OSError:
-                    age = 0.0
-                if age > self.stale_s:
-                    try:
-                        os.remove(self.path)
-                    except OSError:
-                        pass
-                    continue
-                if time.time() - t0 > self.timeout_s:
-                    raise ScratchRefused("lock_timeout", "scratch 锁等不到：%s" % self.path)
-                time.sleep(0.01)
+        # 2026-12-14（core-lock-four-implementations）：实现改走 `锁.acquire`（O_EXCL 唯一实现）。
+        # 口径原样：等 8s、锁龄 >15s 当陈旧直接清、不判 pid（只看锁龄）、EACCES 当忙继续。
+        h = _文件锁.acquire(
+            self.path, timeout_s=self.timeout_s, stale_s=self.stale_s,
+            stale_live_pid_s=None, check_pid=False, assume_stale_without_age=True,
+            poll_s=0.01, eacces="retry",
+            content=("%d" % os.getpid()))
+        if not h:
+            raise ScratchRefused("lock_timeout", "scratch 锁等不到：%s" % self.path)
+        self._h = h
+        return self
 
     def __exit__(self, *_a):
         try:
-            if self.fd is not None:
-                os.close(self.fd)
+            h = getattr(self, "_h", None)
+            if h is not None:
+                h.release()
         except OSError:
             pass
-        try:
-            os.remove(self.path)
-        except OSError:
-            pass
+        self._h = None
         return False
 
 

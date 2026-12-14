@@ -113,7 +113,8 @@ def hamming(a, b):
 
 
 def pixel_ratio(a, b, pixel_thresh=DELTA):
-    """与 手眼.py:38 diff_ratio 同公式（三通道最大绝对差）"""
+    """变化像素占比（三通道最大绝对差）。手眼/序列 两份同名 diff_ratio 已作死代码删除
+    （债 core-diff-ratio-dead-two-copies，2026-12-14）；这里是唯一保留的实现。"""
     if a is None or b is None or a.shape != b.shape:
         return 1.0
     d = np.abs(a.astype(np.int16) - b.astype(np.int16)).max(axis=2)

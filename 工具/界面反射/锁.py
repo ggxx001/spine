@@ -27,6 +27,15 @@
     锁.holder(path)                    # {"pid","token","raw","age_s","alive"}，只读不改
     锁.is_stale(path, stale_s=..., stale_live_pid_s=...) -> (bool, why)
     锁.steal(path, token, ...)         # 只经 <path>.steal 单赢家删陈旧锁
+
+本仓「锁」的全景（2026-12-14，core-lock-four-implementations；先看这张表再动手，别再加第五套）：
+  锁.py             O_CREAT|O_EXCL + pid 判活 + .steal 单赢家 —— **互斥锁**的唯一实现
+                    （任务 run/index、任务簿 steps、租约 lease、任务 scratch 都走这里）
+  落盘.py lock_file  msvcrt 区域锁（LK_LOCK 阻塞 / LK_NBLCK 轮询）—— **追加写账本**用：
+                    靠系统在进程死时自动解锁，不偷死锁、不需要 pid；语义不同，别并进本模块
+  反射服务.py         threading.Lock/RLock（_TASK_LOCK/_EVS_LOCK/_VISION_LOCK）—— 同进程线程互斥，
+                    与文件锁不在同一层
+  序列.py save()     O_CREAT|O_EXCL 只拿来「独占占一个 PNG 文件名」防同毫秒覆盖，**不是锁**
 """
 import ctypes
 import os
