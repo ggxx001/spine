@@ -642,10 +642,10 @@ def guard_offline(fg="记事本 - 验收.txt", landed="计算器", idle=999.0, c
         else:
             patch("focus_window", lambda t: (True, "ok"))
         patch("_idle_sec", lambda: idle)
-        patch("window_at", lambda a, b: (1234, "Notepad", landed))
-        patch("_covering_popup", lambda a, b: cover)
-        patch("control_at", lambda a, b: "EditControl:文本编辑器")
-        patch("_hwnd_for_title", lambda t: hwnd)
+        patch("window_at", lambda a, b, **k: (1234, "Notepad", landed))
+        patch("_covering_popup", lambda a, b, **k: cover)
+        patch("control_at", lambda a, b, **k: "EditControl:文本编辑器")
+        patch("_hwnd_for_title", lambda t, **k: hwnd)
         return spine.guard_common(x, y, want, rel=rel, allow_covering=allow_covering, verb="click")
     finally:
         unpatch_all()
@@ -957,7 +957,7 @@ def _g_setup():
     # 2026-12-14：window_at 给的 hwnd=1 是假句柄，_hwnd_pid 走真 ctypes 必回 0，
     # 于是 G8 前三条都卡在「窗口 1 的 pid 读不到」——那是测试夹具的问题，不是判据的问题。
     # 这里按「同进程窗口」给出确定的 pid，让身份判据能真的算下来。
-    patch("_hwnd_pid", lambda h: 4242)
+    patch("_hwnd_pid", lambda h, **k: 4242)
     # 同上：提权闸走 elevation_gate_hwnd → 坐标.elevation_gate_hwnd，
     # 内层直接调 GetWindowThreadProcessId(假 hwnd) 必判 unknown_elevation；
     # 而 G8 验的是 click_verdict 的实参映射，不是提权——放行。
