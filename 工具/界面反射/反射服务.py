@@ -4146,6 +4146,23 @@ class H(BaseHTTPRequestHandler):
         return
 
 
+    def _h_release(self, body):
+        """`/release` 分支（2026-12-14 act-http-handler-monolith 四层重试从 do_POST 搬出）。"""
+        hwnd = body.get("hwnd")
+        _ev = _ev_open("release", target_hwnd=(int(hwnd) if hwnd else None))
+        n, _rok, _rwhy = _own_release_ex(hwnd=int(hwnd) if hwnd else None,
+                                         owner=str(body.get("owner") or "") or None)
+        log("OWN-RELEASE hwnd=%s owner=%s 释放 %d 条%s" % (hwnd, body.get("owner"), n,
+                                                         "" if _rok else "（失败：" + _rwhy + "）"))
+        record(None, "release", _rok, None, ev=_ev, why=("" if _rok else _rwhy))
+        if not _rok:
+            self._send({"ok": False, "code": "owner_store_error", "released": 0,
+                        "why": _rwhy, "owners": _own_stats()}, 503)
+            return
+        self._send({"ok": True, "released": n, "owners": _own_stats()})
+        return
+
+
     def do_POST(self):
         path = self.path.split("?")[0]
         try:
@@ -4269,20 +4286,7 @@ class H(BaseHTTPRequestHandler):
             self._send(info, 200 if ok else (503 if _code in ("owner_degraded", "owner_store_bad",
                                                              "owner_store_error") else 409))
             return
-        if path == "/release":
-            hwnd = body.get("hwnd")
-            _ev = _ev_open("release", target_hwnd=(int(hwnd) if hwnd else None))
-            n, _rok, _rwhy = _own_release_ex(hwnd=int(hwnd) if hwnd else None,
-                                             owner=str(body.get("owner") or "") or None)
-            log("OWN-RELEASE hwnd=%s owner=%s 释放 %d 条%s" % (hwnd, body.get("owner"), n,
-                                                             "" if _rok else "（失败：" + _rwhy + "）"))
-            record(None, "release", _rok, None, ev=_ev, why=("" if _rok else _rwhy))
-            if not _rok:
-                self._send({"ok": False, "code": "owner_store_error", "released": 0,
-                            "why": _rwhy, "owners": _own_stats()}, 503)
-                return
-            self._send({"ok": True, "released": n, "owners": _own_stats()})
-            return
+        if path == "/release": return self._h_release(body)
         # /job：提交一个「多步任务对象」（落盘 + 可续跑）。/task 一字不动，两条路并存。
         if path == "/job":
             try:
