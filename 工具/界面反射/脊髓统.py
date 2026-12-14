@@ -2862,6 +2862,35 @@ _XGLOBALS = {
 }
 
 
+_XGLOBALS_MISS = {}
+
+
+def _xglobals_miss(name):
+    """未登记的读点计数（`_getg` 专用）。只记数不抛，方便先把历史遗留读点揪出来再收。"""
+    _XGLOBALS_MISS[name] = int(_XGLOBALS_MISS.get(name) or 0) + 1
+
+
+def _getg(name, default=None):
+    """跨动词全局的**唯一读入口**（与 `_setg()` 成对）。
+
+    2026-12-14（core-globals-cross-verb-state 五层）：读侧原来散着 `globals().get("X")`，
+    拼错名字静默拿 None、谁在读也查不到。这里收成一个入口：
+      - 登记过的名字 → 照原样读（行为不变）；
+      - **未登记**的名字 → 回 `default` 并计一次 `_XGLOBALS_MISS[name]`，**不抛**——
+        读点里有历史遗留（`_FOCUS_EMPTY_OK`/`_PROC_T0` 就是这么找出来的），
+        直接抛 KeyError 会让一个漏登记的读点把整条动词打挂。要看漏了谁：`_xglobals_missed()`。
+    """
+    if name not in _XGLOBALS:
+        _xglobals_miss(name)
+        return default
+    return globals().get(name, default)
+
+
+def _xglobals_missed():
+    """`{未登记名字: 读过几次}` —— 空 dict 表示所有读点都已登记。"""
+    return dict(_XGLOBALS_MISS)
+
+
 class _argv_ctx:
     """临时把 sys.argv 换成另一组参数，退出时**无条件**换回来（异常也换）。
 
@@ -4890,7 +4919,7 @@ def _attach_handle(d):
     """回执里附一个可直接执行的句柄（下游拿着它点，不必再报元素名字）。"""
     d = _stamp_handle(d)
     try:
-        r = globals().get("_RES_CLICK") or {}
+        r = _getg("_RES_CLICK") or {}
         rect = r.get("rect")
         ctr = r.get("center") or []
         if not rect or len(ctr) < 2:
@@ -5055,7 +5084,7 @@ def _try_refind(rec):
 def _stamp_handle(d):
     """回执里补句柄使用信息（handle_used / handle_win / handle_age_s / handle_ms / fast_ctl / rehandle）。"""
     try:
-        _hr = globals().get("_HANDLE")
+        _hr = _getg("_HANDLE")
         if _hr:
             d.setdefault("handle_used", True)
             d.setdefault("handle_win", _hr.get("win"))
@@ -5063,10 +5092,10 @@ def _stamp_handle(d):
             if _hr.get("ctl"):
                 d.setdefault("ctl", _hr.get("ctl"))
                 d.setdefault("fast_ctl", True)
-            _t0 = globals().get("_HANDLE_T0")
+            _t0 = _getg("_HANDLE_T0")
             if _t0:
                 d.setdefault("handle_ms", int((time.time() - _t0) * 1000))
-        _r = globals().get("_RES_CLICK") or {}
+        _r = _getg("_RES_CLICK") or {}
         if _r.get("rehandle"):
             d["rehandle"] = _r["rehandle"]
         if _r.get("rehandle_from"):
@@ -5146,9 +5175,9 @@ def _handle_apply(cmd):
             "source": rec.get("by") or "handle", "tier": rec.get("tier") or "H1",
             "rect": rec.get("rect"), "center": rec.get("center"),
             "handle": True, "age_s": int(time.time()) - int(rec.get("ts") or 0)}
-    if globals().get("_HANDLE_REFIND"):
+    if _getg("_HANDLE_REFIND"):
         _res["rehandle"] = "refind"
-        _res["rehandle_from"] = globals().get("_HANDLE_REFIND_FROM")
+        _res["rehandle_from"] = _getg("_HANDLE_REFIND_FROM")
     _setg("_RES_CLICK", _res)
     return None
 
@@ -5260,7 +5289,7 @@ def guard_common(cx, cy, want_win, rel=False, allow_covering=False, verb="click"
                 # 2026-11-29：focus 走「前台为空」分支时，_FOCUS_EMPTY_OK 为真——
                 # 此时 fg 标题恒为空，等它出现永远等不到。放行，但落点是不是真在目标窗口上，
                 # 下面 window_at(cx,cy) 还会再判一次（那才是真正的把关）。
-                _fg_empty_ok = bool(_okf and globals().get("_FOCUS_EMPTY_OK") and not _fg0.strip())
+                _fg_empty_ok = bool(_okf and _getg("_FOCUS_EMPTY_OK") and not _fg0.strip())
                 if ((not _okf) or (not fg_is_target(want_win))) and not _fg_empty_ok:
                     return _ret(2, {"ok": False, "why": "目标窗口没置前：want=%r fg=%r focus=%s" % (want_win, _fg0, _msgf),
                                     "gate_source": (_FOCUS_GATE or {}).get("gate_source"),
@@ -5339,7 +5368,7 @@ def guard_common(cx, cy, want_win, rel=False, allow_covering=False, verb="click"
     # 2026-11-27（t4 快路）：走 --handle 时用句柄里存的 ctl，不再重打 UIA 控件查询（control_at）。
     # 2026-11-27（lead）：加 SPINE_HANDLE_FAST=0 总开关与 control_ms/control_from 回执——快路是可关的优化，
     # 关掉后退回每次 UIA 复查（判定集合逐字不变，只多变慢）。
-    _hnd = globals().get("_HANDLE") or {}
+    _hnd = _getg("_HANDLE") or {}
     _hfast = bool(_hnd.get("ctl")) and (os.environ.get("SPINE_HANDLE_FAST", "1") != "0")
     _setg("_CUR_WIN_CLASS", _wcls)
     _ct0 = time.time()
@@ -11875,7 +11904,7 @@ def _main_impl(argv=None):
         return _rc_last, json.dumps(_d_last, ensure_ascii=False)
     if cmd == "see":
         _rc_s, _bs = see()
-        if globals().get("_HANDLE"):
+        if _getg("_HANDLE"):
             try:
                 _ds = _bs if isinstance(_bs, dict) else json.loads(_bs)
                 if isinstance(_ds, dict):
@@ -12703,9 +12732,9 @@ def _main_impl(argv=None):
             for _k in ("control_from", "control_ms", "guard_ms"):
                 if _gc.get(_k) is not None:
                     _d6[_k] = _gc[_k]
-            if globals().get("_RES_CLICK"):
+            if _getg("_RES_CLICK"):
                 _d6["resolved"] = _RES_CLICK
-            _d6["channel"] = "cdp" if ((globals().get("_RES_CLICK") or {}).get("by") == "web") else "win32"
+            _d6["channel"] = "cdp" if ((_getg("_RES_CLICK") or {}).get("by") == "web") else "win32"
             _attach_handle(_d6)
             return 0, json.dumps(_d6, ensure_ascii=False)
         # 2026-11-26（剪辑师报的存疑）：叠加窗口时可能点到别的窗口。点前记下目标句柄与
@@ -12774,7 +12803,7 @@ def _main_impl(argv=None):
         # 2026-11-28.24：--elem-state 点前读控件自己的状态（选中/展开/开关/值）。
         # 只读；找不到控件或超预算就不记，不影响点击。
         _es0, _esm = None, None
-        _nmx = str((globals().get("_RES_CLICK") or {}).get("name") or "")
+        _nmx = str((_getg("_RES_CLICK") or {}).get("name") or "")
         if has("--elem-state") and _nmx:
             try:
                 import 元素状态 as _esm
@@ -12871,7 +12900,7 @@ def _main_impl(argv=None):
                     d6[_k] = _gc[_k]
         # 2026-11-27：回执带一行 channel——cdp＝走页面坐标投递，win32＝真实鼠标/消息
         if isinstance(d6, dict):
-            _by6 = (globals().get("_RES_CLICK") or {}).get("by")
+            _by6 = (_getg("_RES_CLICK") or {}).get("by")
             d6["channel"] = "cdp" if (_by6 == "web" or d6.get("click_via") == "cdp") else "win32"
         # 2026-11-26：点完看一眼前台窗口是不是目标（叠加窗口/多标签记事本时最容易点错）
         try:
@@ -13268,7 +13297,7 @@ def _main_impl(argv=None):
             d6["sample"] = _click_samples(_cx, _cy, d6, _img1 if _img1 is not None else _img0, _box)
         except Exception as _es:
             d6["sample"] = {"err": str(_es)[:80]}
-        if globals().get("_RES_CLICK"):
+        if _getg("_RES_CLICK"):
             d6["resolved"] = _RES_CLICK
         _attach_handle(d6)
         # 2026-12-05 fix-4（复审 minor 4）：click 以前不看 ok 直接把动作层 rc 返回，
@@ -13334,7 +13363,7 @@ def _main_impl(argv=None):
         # 句柄带来的坐标/hwnd 到这里已经是解析好的输入，直接当参数传；want_win 用句柄带的那扇窗口。
         # 「先点一下输入框」不是闸的一部分，是放行之后的一步（stage 名 聚焦点击，回执 focus_clicked）。
         _focus_clicked = None
-        _hrec_t = globals().get("_HANDLE")
+        _hrec_t = _getg("_HANDLE")
         _handle_on_t = bool(_hrec_t) and (not has("--dry"))
         _would_focus_t = None
         if _want_t and not _handle_on_t:
@@ -13416,7 +13445,7 @@ def _main_impl(argv=None):
         # 2026-12-06 fix-4（C1）：算得早一步——紧接着的 ^{END} 与 type 都要带着它进闸
         # （原来 type 不带 -Hwnd，run_motor 只能靠前台猜目标，管理员窗口就会被静默吞掉）。
         try:
-            _thw = _spec_hwnd(_want_t) if _want_t else int((globals().get("_HANDLE") or {}).get("hwnd") or 0)
+            _thw = _spec_hwnd(_want_t) if _want_t else int((_getg("_HANDLE") or {}).get("hwnd") or 0)
         except Exception:
             _thw = 0
         if not _thw:
@@ -13632,7 +13661,7 @@ def _main_impl(argv=None):
         return _rc_v, json.dumps(_dv, ensure_ascii=False)
     if cmd == "msg":
         _rc_m, _bm = msg_cmd()
-        if globals().get("_HANDLE"):
+        if _getg("_HANDLE"):
             try:
                 _dm = _bm if isinstance(_bm, dict) else json.loads(_bm)
                 if isinstance(_dm, dict):
@@ -14295,7 +14324,7 @@ def main():
             if isinstance(_dac, dict):
                 _dl = int(_FIND_ACCT.get("deadline_ms") or 0)
                 _wall = int((time.time() - _t0) * 1000)
-                _pwall = int((time.time() - globals().get("_PROC_T0", _t0)) * 1000)
+                _pwall = int((time.time() - _getg("_PROC_T0", _t0)) * 1000)
                 _dac["deadline_ms"] = _dl
                 _dac["deadline_unit"] = _FIND_ACCT.get("deadline_unit")
                 _dac["wall_ms"] = _wall
@@ -14433,7 +14462,7 @@ if __name__ == "__main__":
     # 只给 plan 打：别的动词的 elapsed_ms 是另一套口径（main 起手算），混着读会错。
     try:
         if _CMD0 == "plan":
-            _cmd_ms = int((time.time() - globals().get("_PROC_T0", time.time())) * 1000 + 0.999)
+            _cmd_ms = int((time.time() - _getg("_PROC_T0", time.time())) * 1000 + 0.999)
             _dc = json.loads(blob)
             if isinstance(_dc, dict):
                 _dc["cmd_wall_ms"] = _cmd_ms
