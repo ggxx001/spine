@@ -152,7 +152,7 @@ def verdict(im0, im1, rect, hwnd, cap=None, thr=None, knobs=None):
         return out
     sx = float(_sc["sx"])
     sy = float(_sc["sy"])
-    zs = _z_windows()
+    zs = z_windows()
     out["z_scanned"] = len(zs)
     out["granularity_px"] = round(max(sx, sy), 2)
     import ctypes
@@ -197,7 +197,7 @@ def verdict(im0, im1, rect, hwnd, cap=None, thr=None, knobs=None):
                 fsample.append({"p": [px, py], "on": None,
                                 "note": "这一点上没有可见窗口"})
             continue
-        hit, _tr = _deepest_at(top["hwnd"], px, py, _cache)
+        hit, _tr = deepest_at(top["hwnd"], px, py, _cache)
         if _tr:
             # 撞上限：这一点的归属**没查到底**，不许算成任何一类的证据
             trunc_pts += 1
@@ -217,7 +217,7 @@ def verdict(im0, im1, rect, hwnd, cap=None, thr=None, knobs=None):
             continue
         # 2026-12-11 假红判据：目标进程自己的前台子窗（如 Chrome_RenderWidgetHostHWND）
         # 也算 target_child——按 hwnd/GA_ROOT/同 pid 判，不再只认「root+pid 双等」。
-        if _tgt and _hit_belongs_to_target(hit, _tgt):
+        if _tgt and hit_belongs_to_target(hit, _tgt):
             mine += 1
             child_pts += 1
             owners[_key("target_child", hit)] = owners.get(_key("target_child", hit), 0) + 1
