@@ -295,6 +295,31 @@ def _ms(t0):
     return int((time.perf_counter() - t0) * 1000)
 
 
+# 2026-12-14（locate-resolve-mega-function 十二层）：回执骨架的**只读**自检。
+# 不校验、不拒绝、不改任何回执——只在 `SPINE_LOCATE_SHAPE=1` 时给每次 `_json` 记一笔
+# 「这次少了哪些共同键、多出哪些非骨架键」，用来回答「哪个出口形状最离谱」。
+# 骨架定义见 `交接\脊髓-resolve回执骨架.md`（6 个共同键），这里不重复维护名单来源，
+# 常量只作快照，改了文档要连它一起改。
+_LOCATE_COMMON = ("ok", "why", "next", "source", "tier", "ms")
+_SHAPE = {"calls": 0, "missing": {}, "extra": {}}
+
+
+def _json_shape(d):
+    """`{missing, extra}` —— 相对 6 个共同键缺了哪些、多出哪些（多出不是错，是诊断附加）。"""
+    if not isinstance(d, dict):
+        return {"missing": list(_LOCATE_COMMON), "extra": []}
+    ks = set(d)
+    miss = [k for k in _LOCATE_COMMON if k not in ks]
+    extra = sorted(k for k in ks if k not in _LOCATE_COMMON)
+    return {"missing": miss, "extra": extra}
+
+
+def shape_stats():
+    """迄今累计的 `{calls, missing:{键:次数}, extra:{键:次数}}`（只在本进程内，不落盘）。"""
+    return {"calls": _SHAPE["calls"], "missing": dict(_SHAPE["missing"]),
+            "extra": dict(_SHAPE["extra"])}
+
+
 def _json(d, rc=0):
     """`resolve()` 的 30 个出口全都走这里（2026-12-14 实测：35 个 return 里 30 个是 `_json`）。
 
@@ -306,6 +331,13 @@ def _json(d, rc=0):
     if isinstance(d, dict) and isinstance(d.get("registry"), dict):
         d.setdefault("over_budget", _over_budget(d))
     _ensure_receipt(d)
+    if os.environ.get("SPINE_LOCATE_SHAPE") == "1" and isinstance(d, dict):
+        _s = _json_shape(d)
+        _SHAPE["calls"] += 1
+        for _k in _s["missing"]:
+            _SHAPE["missing"][_k] = _SHAPE["missing"].get(_k, 0) + 1
+        for _k in _s["extra"]:
+            _SHAPE["extra"][_k] = _SHAPE["extra"].get(_k, 0) + 1
     print(json.dumps(d, ensure_ascii=False))
     return rc
 

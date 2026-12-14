@@ -39,7 +39,15 @@
 
 另有 20 个零散键（`selector`/`viewport_diag`/`stages`/`via`/`depth`/`warn`/`hits`/`n_hits`/`tpl`/`tpl_hint`/`tag`/`action`/`clickable`/`auto_picked`/`retries`/`how`/`cls`/`state`/`name`），每个只在 1-2 个出口出现，**不要去「统一」它们**——它们各自回答的是那一路独有的问题。
 
-## 四、读回执的三条经验
+## 四、`_ensure_receipt` 统一补的键（不在上面 30 个出口的实参里）
+
+`_json()` 在打印前会调 `_ensure_receipt(d)`，给每个回执**补**一批键。2026-12-14 实测（两次 `_json` 调用后统计 `shape_stats()`），被补出来的是这 8 个：
+
+`complete` / `contract` / `degrade_why` / `degraded` / `layer` / `layer_ms` / `route` / `state`
+
+**所以读一个真实回执时，键数 = 6 骨架 + 出口自己写的附加 + 这 8 个统一补的**。上面第三节说的「33 个附加」只是**出口实参里写的**，不含这 8 个。
+
+## 五、读回执的三条经验
 
 1. **先看 `ok`，再看 `tier`，最后才看附加键**。附加键是诊断，不是结论。
 2. **`why` 是给人读的，`reason` 才是给程序判的**。`why` 措辞会改，`reason` 是稳定码（改它要连测试一起改）。
