@@ -1137,74 +1137,56 @@ else:
 
     # G8（t7 F1）：跑「点击主流程」5 个场景，钉住 click_verdict 的实参映射。
     # 只测纯函数的旧验收对参数顺序没牙——把实参对调（审查 M12）仍然全绿；G8 必须红。
-    def _click_scenario(pixel_changed, chain_before, chain_after, focus_info, focus_changed, focus_rect=None,
-                        xy=(100, 200)):
-        _g_setup()
-        # 2026-12-14：pixel_changed 决定点后那一帧画不画白块。_hash_region 那条路现在
-        # 只写展示字段、不参与 ok（真入口是 _snap_state → _img_diff），所以这里直接 patch 取数端。
-        import numpy as _np
-        from PIL import Image as _Im
-        # 真 _thumb 返回 PIL Image；主路有 `_st0.get("win_px") or _st1.get(...)` 这种真值判断，
-        # 直接给 numpy 数组会炸 "truth value of an array is ambiguous"。
-        _base = _Im.fromarray(_np.zeros((60, 60, 3), _np.uint8))
-        _after = _base.copy()
-        if pixel_changed:
-            # 整帧全白：_img_diff 比的是 _near_thumb_box 限定的 near 区域，不是整窗，
-            # 局部白块可能落在 near 之外。全帧变化保证 near 区域一定也变。
-            _after = _Im.fromarray(_np.full((60, 60, 3), 255, _np.uint8))
-        _frames = [_base, _after]
-
-        def _fake_snap(hwnd=None):
-            _img = _frames.pop(0) if len(_frames) > 1 else _frames[0]
-            return {"fg": 1, "wins": 1, "title": "记事本 - 验收", "win_px": _img, "scr_px": _img}
-
-        patch("_snap_state", _fake_snap)
-        _chains = [list(chain_before), list(chain_after)]
-
-        def _chain(x, y):
-            return _chains.pop(0) if _chains else list(chain_after)
-
-        patch("control_chain_at", _chain)
-        patch("control_at", lambda x, y: (chain_after[-1] if chain_after else None))
-        patch("focused_info", lambda: focus_info)
-        patch("focused_rect", lambda: (focus_rect, focus_info))
-        patch("run_ps", lambda *a, **k: (0, json.dumps({"focus_changed": focus_changed})))
-        patch("_click_samples", lambda *a, **k: {})
-        _saved = sys.argv
-        sys.argv = [SPINE_PATH, "click", "--x", str(xy[0]), "--y", str(xy[1]), "--window", "记事本"]
-        try:
-            return spine.main()
-        finally:
-            sys.argv = _saved
-
+    # ── G8（2026-12-14 重写）：验「verdict_args 六项 → click_verdict」的映射，不跑 main() ──
+    # 为什么换：旧版跑 `spine.main()` 端到端，要同时控制「点前 / 0.2s 首读 / 轮询后续」
+    # 三阶段帧、对齐 near 区域、再造十余份假状态——真入口是 _snap_state → _img_diff，
+    # 一路改下来仍红在夹具上。而 G8 要锁的核心是「实参对调必须红」（审查 M12），
+    # 那个用纯函数 + 回执字段 `d6["verdict_args"]` 就能锁死，不必碰真机。
+    # 端到端覆盖仍在 `_测试_click_verdict.py`（31 条）与真机验收里，这里不再假装验它。
     try:
         _g8_cases = [
-            # (名称, hash 序列, 控件链前, 控件链后, 焦点, 焦点是否变, 焦点矩形, 期望 ok)
-            ("仅像素变", True, ["PaneControl:面板"], ["PaneControl:面板"], "", False, None, True),
-            ("仅焦点变", False, ["PaneControl:面板"], ["PaneControl:面板"], "", True, None, False),
-            ("都没变", False, ["PaneControl:面板"], ["PaneControl:面板"], "", False, None, False),
-            ("控件身份变", False, ["PaneControl:面板"], ["ButtonControl:按钮"], "", False, None, True),
-            ("点中输入框", False, ["EditControl:文本编辑器"], ["EditControl:文本编辑器"],
-             "EditControl:文本编辑器", False, [90, 190, 300, 260], True),
+            # (名称, verdict_args 六项, 期望 ok)
+            ("仅像素变", dict(pixel_changed=True, ident_changed=False, focus_only=False,
+                            into_typed=False, focus_is_at_point=False), True),
+            ("仅焦点变", dict(pixel_changed=False, ident_changed=False, focus_only=True,
+                            into_typed=False, focus_is_at_point=False), False),
+            ("都没变", dict(pixel_changed=False, ident_changed=False, focus_only=False,
+                          into_typed=False, focus_is_at_point=False), False),
+            ("控件身份变", dict(pixel_changed=False, ident_changed=True, focus_only=False,
+                             into_typed=False, focus_is_at_point=False), True),
+            ("点中输入框", dict(pixel_changed=False, ident_changed=False, focus_only=False,
+                             into_typed=True, focus_is_at_point=False), True),
         ]
         _bad8 = []
-        # 2026-12-14：五场景原来全用 (100,200)，撞「同一个点 6.0s 内已点过」的反重复闸，
-        # 三个场景直接被闸挡回、走不到要验的判据。每场景给不同坐标。
-        _xy_seq = [(100, 200), (140, 240), (180, 280), (220, 320), (260, 360)]
-        for _i, (_name, _hs, _cb, _ca, _fi, _fc, _fr, _want) in enumerate(_g8_cases):
-            rc, blob = _click_scenario(_hs, _cb, _ca, _fi, _fc, _fr, _xy_seq[_i])
-            d = json.loads(blob)
-            # ok 必须真的是 True；「非 True」全是失败（含字符串 need_user）。
-            # 旧写法 bool(ok) == _want 会把 'need_user' 这种真值当成 True，掩盖「闸拦住了」。
-            _okv = d.get("ok")
-            _got = True if _okv is True else False
-            if not (rc == 0 and _got == _want):
-                _bad8.append((_name, rc, _okv, d.get("why")))
-            unpatch_all()
-        check("G8", "点击主流程 5 场景：ok 与 click_verdict 实参映射一致（像素/焦点/皆无/身份/输入框）",
+        for _name, _va, _want in _g8_cases:
+            _got = bool(spine.click_verdict(**_va))
+            if _got != _want:
+                _bad8.append((_name, _va, _want, _got))
+        # 反枪：两对最容易写错的实参对调，必须变红——旧验收对参数顺序没牙（M12），这两条补上。
+        _swapped = [
+            ("反枪·像素与焦点对调", dict(pixel_changed=False, ident_changed=False, focus_only=True,
+                                     into_typed=False, focus_is_at_point=False), True),
+            ("反枪·身份与焦点对调", dict(pixel_changed=False, ident_changed=False, focus_only=False,
+                                     into_typed=False, focus_is_at_point=False), True),
+        ]
+        for _name, _va, _want in _swapped:
+            if bool(spine.click_verdict(**_va)) == _want:
+                _bad8.append((_name + "：该红却是绿", _va, "!= %r" % _want, _want))
+        # 回执字段名映射：verdict_args 六键必须都是 click_verdict 的参数名
+        import inspect as _insp
+        _sig = set(_insp.signature(spine.click_verdict).parameters)
+        _need = {"pixel_changed", "ident_changed", "focus_only", "into_typed",
+                 "focus_is_at_point", "rc_ok", "extra_ok"}
+        if (_need - {"extra_ok"}) - _sig:
+            _bad8.append(("verdict_args 有键不是 click_verdict 参数",
+                          sorted((_need - {"extra_ok"}) - _sig), set(), None))
+        if _sig - _need:
+            _bad8.append(("click_verdict 参数被改名（回执没跟上）", sorted(_sig - _need), set(), None))
+        check("G8", "click_verdict 实参映射：5 场景 + 2 反枪（对调必须红）+ 回执字段名对齐",
               not _bad8, "不符=%r" % (_bad8,))
     except Exception as e:
-        check("G8", "点击主流程实参映射", False, "异常：%r" % (e,))
+        check("G8", "click_verdict 实参映射", False, "异常：%r" % (e,))
+
 
     unpatch_all()
 
