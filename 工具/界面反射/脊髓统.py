@@ -294,7 +294,7 @@ def _trace_id():
 # 没有目标，恒 null —— 「无目标就不许有 hwnd」是测试断言的一部分，别顺手放宽。
 _EV_START_TARGET_VERBS = frozenset({
     "find", "act", "see", "elements", "menu", "menupath",
-    "msg", "settext", "focus", "type", "key", "keyseq",
+    "msg", "settext", "focus", "type", "key", "keyseq", "text",
     "click", "rclick", "dbl", "drag", "hover", "scroll", "choose",
     # 2026-12-13（节点 f8156242，换基座后重做）：verify 是「断言某个窗里有没有某段文字」，
     # 它确实围着一个窗口，HUD 该框住它。首轮漏在白名单外，覆盖率 A 口径掉到 54.6% 就是这里。
@@ -306,7 +306,7 @@ _EV_START_TARGET_VERBS = frozenset({
 # 用的。要是 status/verbs/windows 这类命令也吃到兜底，账本里就会出现「读状态也框一个窗」的
 # 假目标。判据 3 断言的就是这批动词不带目标，所以先于一切兜底拦掉。
 _EV_NO_TARGET_VERBS = frozenset({
-    "status", "verbs", "windows", "list-windows", "mem", "lease",
+    "status", "verbs", "windows", "window", "list-windows", "mem", "lease",
     "os", "ps", "ledger", "plan", "task", "sense", "lessons", "vitals",
     "selfcheck", "gate", "models", "record", "arc", "icons", "popups",
 })
@@ -423,22 +423,284 @@ def _ev_rect_of(hwnd):
     return _measure()
 
 
+def _ev_active_top():
+    """动作发出瞬间的活动顶层窗（GetForegroundWindow→GA_ROOT，排除桌面/HUD）；拿不到 0。"""
+    try:
+        _m = _ev_mod()
+        if _m is None:
+            return 0
+        _h = int(_m._fg_top() or 0)
+        return int(_ev_root(_h) or _h) if _h else 0
+    except Exception:
+        return 0
+
+
+def _ev_is_action_now(verb):
+    """fix-3 C3/m1：按当前命令行判断此动词此刻算不算动作类（规则在 事件流._action_verb_now）。"""
+    _v = str(verb or "").strip().lower()
+    _m = _ev_mod()
+    _f = getattr(_m, "_action_verb_now", None) if _m is not None else None
+    if _f is not None:
+        try:
+            return bool(_f(_v))
+        except Exception:
+            pass
+    if _v in ("text", "see"):
+        return bool(has("--click"))
+    if _v == "msg" and has("--list"):
+        return False
+    return _v in _ev_action_verbs()
+
+
+def _ev_key_fg_ok(v, want):
+    """key/type 动作自己判断「前台就是要的窗」的口径（与动作守卫同一套函数）。"""
+    try:
+        _s = str(want or "").strip()
+        if not _s or _s.lower() in ("@fg", "fg"):
+            return False
+        if v == "type" or _s.isdigit():
+            return bool(fg_is_target(_s))
+        return _s.lower() in (fg_title() or "").lower()
+    except Exception:
+        return False
+
+
+def _ev_window_pick_like_focus(want):
+    """按 focus_window 的择优口径解析标题/数字窗（非最小化优先、面积大优先；找不到退 pick_window）。"""
+    try:
+        _s = str(want or "").strip()
+        if not _s or _s.lower() in ("@fg", "fg"):
+            return 0
+        import ctypes as _c
+        from ctypes import wintypes as _wt
+        _u = _c.windll.user32
+        _found = []
+        if _s.isdigit() and _u.IsWindow(_c.c_void_p(int(_s))):
+            _found = [int(_s)]
+        else:
+            try:
+                import 窗口表
+                _found = [int(w["hwnd"]) for w in 窗口表.安全列举(
+                    过滤=[{"visible": True, "title": True}, {"title_in": _s}], 排序="z")]
+            except Exception:
+                _found = []
+            if not _found:
+                try:
+                    _tw, _err = _target_mod().pick_window(_s)
+                    if _tw and _tw.get("hwnd"):
+                        _found = [int(_tw["hwnd"])]
+                except Exception:
+                    _found = []
+            if not _found:
+                return 0
+
+            def _area(_hh):
+                _rg = _wt.RECT()
+                try:
+                    if _u.GetWindowRect(_c.c_void_p(_hh), _c.byref(_rg)):
+                        return max(0, _rg.right - _rg.left) * max(0, _rg.bottom - _rg.top)
+                except Exception:
+                    pass
+                return 0
+
+            def _icon(_hh):
+                try:
+                    return bool(_u.IsIconic(_c.c_void_p(_hh)))
+                except Exception:
+                    return False
+
+            _found.sort(key=lambda _x: (_icon(_x), -_area(_x)))
+        _h = _found[0]
+        return int(_ev_root(_h) or _h) or 0
+    except Exception:
+        return 0
+
+
+def _ev_web_target_info():
+    """fix-4 C3：web 动作实际作用的浏览器窗口。返回 (hwnd, rect, why)。
+
+    显式给了 --window/--hwnd（包括 =写法）却解析不到 → 不回退活动顶层窗，
+    返回 (None, None, "web_window_unresolved")，调用方必须拒绝、不得执行。
+    只有没显式给窗口的 web 动作，才允许解析不到后按活动顶层窗兜底。
+    """
+    try:
+        _explicit_win = bool(has("--window"))
+        _explicit_hw = bool(has("--hwnd"))
+        _raw = arg("--window", None)
+        _s = str(_raw or "").strip()
+        _wh = 0
+        if _explicit_hw:
+            # fix-6：web 动作显式 --hwnd 也按声明窗处理（非法/解析不到同样不回退）
+            _hraw = str(arg("--hwnd", None) or "").strip().lstrip("+")
+            try:
+                _hn = int(_hraw, 16) if _hraw.lower().startswith("0x") else int(_hraw)
+            except Exception:
+                _hn = 0
+            if _hn > 0:
+                _wh = int(_ev_root(_hn) or _hn)
+        if not _wh and not (_explicit_win and not _s):
+            if not (_explicit_hw and not _explicit_win):
+                try:
+                    _tw, _werr = _target_mod().pick_window(_s or None)
+                    if _tw and _tw.get("hwnd"):
+                        _wh = int(_tw["hwnd"])
+                except Exception:
+                    _wh = 0
+        if not _wh:
+            if _explicit_win or _explicit_hw:
+                return None, None, "web_window_unresolved"
+            _wh = _ev_active_top()
+            if not _wh:
+                return None, None, "web_fg_unavailable"
+        _h = int(_ev_root(_wh) or _wh)
+        return _h, _ev_rect_of(_h), None
+    except Exception:
+        if bool(has("--window")) or bool(has("--hwnd")):
+            return None, None, "web_window_unresolved"
+        return None, None, "web_target_error"
+
+
+def _ev_window_decl_state(verb):
+    """fix-6：当前 argv 是否显式声明了窗口 + 解析失败原因。
+
+    返回 (explicit, fail_why)：
+      - 没给 --window/--hwnd（focus 另认 --name）→ (False, None)
+      - 显式值解析到具体窗，或明说 @fg/fg（允许按前台）→ (True, None)
+      - 显式值空/非法/找不到窗口 → (True, 非空原因串)
+    解析函数与 CLU 动作自身同口径（key/type/text 走 _ev_window_pick_like_focus，
+    其余走 _hwnd_for_title，web 走 _ev_web_target_info）。只读，不动键鼠。
+    """
+    try:
+        v = str(verb or "").strip().lower()
+        _by = str(arg("--by", "") or "").strip().lower()
+        if _by == "web":
+            _has = bool(has("--window") or has("--hwnd"))
+            if not _has:
+                return False, None
+            _wh, _wr, _ww = _ev_web_target_info()
+            if _ww:
+                return True, str(_ww)
+            return True, None
+        _w = bool(has("--window"))
+        _h = bool(has("--hwnd"))
+        _n = bool(v == "focus" and not _w and has("--name"))
+        if not (_w or _h or _n):
+            return False, None
+        _resolved = False
+        _fg_ok = False
+        _bad = []
+        if _h:
+            _raw = arg("--hwnd", None)
+            _s = str(_raw if _raw is not None else "").strip().lstrip("+")
+            try:
+                _hn = int(_s, 16) if _s.lower().startswith("0x") else int(_s)
+            except Exception:
+                _hn = 0
+            if _hn > 0:
+                _resolved = True
+            else:
+                _bad.append("--hwnd 非法或不存在：%s" % ("" if _raw is None else _raw))
+        if _w and not _resolved:
+            _raw = arg("--window", None)
+            _s = str(_raw if _raw is not None else "").strip()
+            if _s.lower() in ("@fg", "fg"):
+                _fg_ok = True
+            elif not _s:
+                _bad.append("--window 为空")
+            else:
+                _hit = 0
+                try:
+                    if v in ("key", "type", "text"):
+                        if _ev_key_fg_ok(v, _s):
+                            _hit = int(_ev_active_top() or 0)
+                        else:
+                            _hit = int(_ev_window_pick_like_focus(_s) or 0)
+                    else:
+                        _hit = int(_hwnd_for_title(_s) or 0)
+                except Exception:
+                    _hit = 0
+                if _hit:
+                    _resolved = True
+                else:
+                    _bad.append("--window 未找到窗口：%s" % _s)
+        if _n and not _resolved and not _fg_ok:
+            _raw = arg("--name", None)
+            _s = str(_raw if _raw is not None else "").strip()
+            if _s.lower() in ("@fg", "fg"):
+                _fg_ok = True
+            elif not _s:
+                _bad.append("--name 为空")
+            else:
+                try:
+                    _hit = int(_hwnd_for_title(_s) or 0)
+                except Exception:
+                    _hit = 0
+                if _hit:
+                    _resolved = True
+                else:
+                    _bad.append("--name 未找到窗口：%s" % _s)
+        if _resolved or _fg_ok:
+            return True, None
+        return True, ("declared_window_unresolved：" + "；".join(_bad or ["解析不到窗口"]))[:200]
+    except Exception:
+        return True, "declared_window_unresolved"
+
+
+def _ev_web_target():
+    """fix-3 C1 兼容入口：返回 (hwnd, rect)；显式窗解析不到时给 (None, None)。"""
+    _h, _r, _why = _ev_web_target_info()
+    return _h, _r
+
+
 def _ev_start_target(verb):
     """(target_hwnd, target_rect) —— start 行要带的目标；推不出就给 (None, None)。
 
-    推导顺序（全部来自 **命令行参数**，与执行结果无关）：
-      0) 无窗口语义动词（status/verbs/windows/list-windows/mem/lease/os/ps…）→ 恒 (None, None)；
-      1) --hwnd 直给（>0 才算），归一 GA_ROOT；
-      2) 没带 --rel 的 --x/--y：window_at 反查那个点上是谁的顶层窗
-         （WindowFromPoint → GA_ROOT；落在桌面/壁纸类窗口上不算目标）；
-      3) --window 标题片段 → _hwnd_for_title；
-      4) 只有键盘类动词（不带窗口也要打字）才退到前台窗。
-    矩形一律是屏幕**物理**像素 [x, y, w, h]（与 坐标.py 的落点契约同一套，见 _ev_rect_of）。
+    推导顺序（全部来自 **命令行参数** 与动作自身的解析，不拿计划目标顶替）：
+      0) 无窗口语义动词（status/verbs/windows/msg --list/text 无 --click…）→ 恒 (None, None)；
+      1) web 动作（--by web / web 子路径）→ 与动作自身一致的浏览器窗口，解析不到退活动顶层窗；
+      2) key/type：显式 --window/--hwnd → 动作同口径的窗口；--fg/省略窗口 → 发出瞬间活动顶层窗；
+      3) text --click / 其它动作：--hwnd → 落点 → --window → 活动顶层窗；
+      4) 非动作断言步才用计划目标窗兜底。
+      矩形一律是屏幕**物理**像素 [x, y, w, h]（与 坐标.py 的落点契约同一套，见 _ev_rect_of）。
     """
     try:
         v = str(verb or "").strip().lower()
         # 2026-12-13（节点 f8156242）：先拦「无窗口语义」动词，一条都不许带目标。
-        if v in _EV_NO_TARGET_VERBS:
+        # fix-1 C1: window 是窗口信息查询；msg --list 是只读子分支，两者都不带目标。
+        if v in _EV_NO_TARGET_VERBS or (v == "msg" and has("--list")):
+            return None, None
+        if v == "text" and not has("--click"):
+            return None, None
+        # fix-6：显式 --window/--hwnd 解析失败/非法值 → 恒 (None, None)，不落到点/前台兜底
+        _decl, _dwhy = _ev_window_decl_state(v)
+        if _decl and _dwhy:
+            return None, None
+        if str(arg("--by", "") or "").strip().lower() == "web":
+            return _ev_web_target()
+        if v in ("key", "type", "text"):
+            # fix-3 C2/C3：显式 --hwnd/--window → 动作自己会作用的那扇窗（与 key_cmd/type_cmd/
+            # focus_window 同口径：前台已命中就记实际前台，否则按 focus_window 的择优顺序解析）；
+            # --fg 或省略窗口 → 动作发出瞬间的实际活动顶层窗，不拿计划目标/任何上次目标顶替。
+            raw = arg("--hwnd", None)
+            if raw is not None:
+                _s = str(raw).strip().lstrip("+")
+                try:
+                    n = int(_s, 16) if _s.lower().startswith("0x") else int(_s)
+                except (TypeError, ValueError):
+                    n = 0
+                if n > 0:
+                    h = int(_ev_root(n) or n)
+                    if h:
+                        return h, _ev_rect_of(h)
+            want = str(arg("--window", None) or "").strip()
+            if not want or want.lower() in ("@fg", "fg"):
+                h = _ev_active_top()
+            elif _ev_key_fg_ok(v, want):
+                h = _ev_active_top()
+            else:
+                h = _ev_window_pick_like_focus(want)
+            if h:
+                return h, _ev_rect_of(h)
             return None, None
         # 2026-12-13（上一轮 fix-3 / lead m01064）：白名单外的步（verify/断言步）也要有框 ——
         # 用计划目标窗兜底，别在第一步就 return None。
@@ -454,8 +716,9 @@ def _ev_start_target(verb):
         hw = 0
         raw = arg("--hwnd", None)
         if raw is not None:
+            _s = str(raw).strip().lstrip("+")
             try:
-                n = int(str(raw).strip().lstrip("+"))
+                n = int(_s, 16) if _s.lower().startswith("0x") else int(_s)
             except (TypeError, ValueError):
                 n = 0
             if n > 0:
@@ -476,26 +739,29 @@ def _ev_start_target(verb):
                     hw = 0
         if not hw:
             want = arg("--window", None)
-            if want and str(want).strip() and str(want).strip() != "@fg":
-                try:
-                    hw = int(_hwnd_for_title(str(want)) or 0)
-                except Exception:
-                    hw = 0
-        if not hw and v in _GATE_KEY_ACTIONS:
-            try:
-                hw = int(_fg_hwnd() or 0)
-            except Exception:
-                hw = 0
+            if (not want) and v == "focus":
+                want = arg("--name", None)
+            if want and str(want).strip():
+                _w = str(want).strip()
+                if _w.lower() in ("@fg", "fg"):
+                    hw = int(_ev_active_top() or 0)
+                else:
+                    try:
+                        hw = int(_hwnd_for_title(_w) or 0)
+                    except Exception:
+                        hw = 0
         if not hw:
             # 2026-12-13（上一轮 fix-3 / lead m01064）：这一步自己没有目标（断言步）→ 用
             # 「计划目标窗」。这不是编目标：plan 是围着一个窗口干的一串动作，HUD 该在这一步
             # 也框住那个窗。
-            try:
-                _ph, _pr = _PLAN_TARGET[0] or (None, None)
-            except Exception:
-                _ph, _pr = None, None
-            if _ph:
-                return int(_ph), (list(_pr) if _pr else None)
+            # fix-3：动作类不再拿计划目标顶替（C2/裁定 9）。
+            if not _ev_is_action_now(v):
+                try:
+                    _ph, _pr = _PLAN_TARGET[0] or (None, None)
+                except Exception:
+                    _ph, _pr = None, None
+                if _ph:
+                    return int(_ph), (list(_pr) if _pr else None)
             return None, None
         return hw, _ev_rect_of(hw)
     except Exception:
@@ -510,17 +776,70 @@ def model_flags():
     return {k: bool(d.get(k, True)) for k in MODELS}
 
 
+_EV_START_DONE = [None]   # 已写过 start 行的 trace id（fix-2：动作类延迟到执行点写）
+_EV_DEFERRED = [None]     # 动作类待写 start 行的 trace id
+
+
+def _ev_action_verbs():
+    """真实动作 verb 集合：以 事件流._ACTION_VERBS 为唯一来源（不维护两份名单）。"""
+    m = _ev_mod()
+    s = getattr(m, "_ACTION_VERBS", None) if m is not None else None
+    return s if s else frozenset()
+
+
+def _ev_action_start(reject=None, target=None):
+    """动作真正执行前（或确定被拒/未执行时）补写 start 行；每条 trace 只写一次。
+
+    fix-2 C1：动作被守卫拒绝、实际没执行 → reject 给 null+target_why；执行 → 带目标。
+    fix-3 C1：web 子路径可传 target=(hwnd, rect)（与动作自身解析一致），避免再解析走岔。
+    """
+    if _T is None:
+        return
+    _tid = _T.get("id")
+    if _EV_START_DONE[0] == _tid:
+        return
+    _EV_START_DONE[0] = _tid
+    try:
+        _v = _T.get("verb")
+        if reject:
+            _ev_emit("start", _v, trace=_tid, target_hwnd=None, target_rect=None,
+                     reject=str(reject)[:200] or "not_executed")
+        else:
+            # fix-6：显式窗口解析失败/非法值 → start 行一律 null + 非空原因，
+            # 即使调用方传了 target（如 see --click 的落点窗）也不许挂上去。
+            _decl, _dwhy = _ev_window_decl_state(_v)
+            if _decl and _dwhy:
+                _ev_emit("start", _v, trace=_tid, target_hwnd=None, target_rect=None,
+                         reject=_dwhy)
+                return
+            if target is not None:
+                _st_hw, _st_rect = target
+            else:
+                _st_hw, _st_rect = _ev_start_target(_v)
+            _ev_emit("start", _v, trace=_tid, target_hwnd=_st_hw, target_rect=_st_rect)
+    except Exception:
+        pass
+
+
 def trace_begin(verb):
     global _T
     _T = {"id": _trace_id(), "ts": int(time.time() * 1000), "t0": time.time(),
           "verb": verb, "mode": MODE, "stages": [],
           "parent": arg("--trace-parent", None),
           "window": arg("--window", "") or ""}
-    # 事件流 start：唯一出口的第一笔。放在最前——动作还没做，行就已经能被别人读走（一行一落）。
-    # 2026-12-12（节点 4fb893ef）：目标也在这一笔里落地（只从参数推，见 _ev_start_target）。
+    # 事件流 start：查询类仍在入口写；动作类（_ACTION_VERBS）延迟到真正执行点（或拒时）再写，
+    # 这样才能区分「被守卫拒绝（null+why）」与「可执行/已执行（带目标）」。
+    _tid_tb = _T.get("id")
+    _EV_START_DONE[0] = None
+    _EV_DEFERRED[0] = None
     try:
-        _st_hw, _st_rect = _ev_start_target(verb)
-        _ev_emit("start", verb, trace=_T.get("id"), target_hwnd=_st_hw, target_rect=_st_rect)
+        _vl = str(verb or "").strip().lower()
+        if _ev_is_action_now(_vl):
+            _EV_DEFERRED[0] = _tid_tb
+        else:
+            _st_hw, _st_rect = _ev_start_target(verb)
+            _ev_emit("start", verb, trace=_tid_tb, target_hwnd=_st_hw, target_rect=_st_rect)
+            _EV_START_DONE[0] = _tid_tb
     except Exception:
         pass
     _live()
@@ -835,6 +1154,15 @@ def trace_end(rc, blob):
         live = dict(line)
         live["done"] = True
         json.dump(live, open(TRACELIVE, "w", encoding="utf-8"), ensure_ascii=False)
+    except Exception:
+        pass
+    # 动作类若从头到尾没走到「真正执行」那一笔（被拒/未执行）→ 先补一条 null + target_why 的 start
+    try:
+        _tid_e = _T.get("id")
+        if _EV_DEFERRED[0] == _tid_e and _EV_START_DONE[0] != _tid_e:
+            _rw = (why or str(data.get("reason") or "") or str(data.get("gate_reason") or "")
+                   or "not_executed")
+            _ev_action_start(reject=_rw)
     except Exception:
         pass
     # 事件流 end：唯一出口的第二笔（与 start 同一个函数、同一份字段表）。
@@ -1323,9 +1651,11 @@ def _run_verb_inproc(verb, args, dry=False, parent=None):
     if parent:
         argv += ["--trace-parent", str(parent)]
     saved_argv, saved_T, saved_bypass = sys.argv[:], _T, _EV_BYPASS[0]
+    saved_vp_src = _VP.src()
     rec_depth = len(_REC_PENDING)
     try:
         sys.argv = argv
+        _VP.set_src(argv)
         _T = None
         # 2026-12-13（fix-3 / lead m01064）：这一步自己的一对 start/end 必须落进生产事件流，
         # 否则 HUD 只看得见「整条 plan 一个框」（她原话：测试时没出现可视化）。
@@ -1353,6 +1683,7 @@ def _run_verb_inproc(verb, args, dry=False, parent=None):
             pass
     finally:
         sys.argv = saved_argv
+        _VP.set_src(saved_vp_src)
         _T = saved_T
         # 2026-12-13（issue core-plan-path-events-never-emitted）：旁路也按「进函数前的值」恢复，
         # 别让异常路径把 _EV_BYPASS 留在 True（那会让 _NO_EV 在别处失效）。
@@ -2240,6 +2571,10 @@ def _run_motor_raw(*args, timeout=120):
         except Exception:
             pass
         return 3, _sb
+    try:
+        _ev_action_start()
+    except Exception:
+        pass
     if os.environ.get("SPINE_MOTOR") == "ps" or has("--ps-motor"):
         return run_ps(*args)
     global _SPINE_MOTOR
@@ -3044,6 +3379,11 @@ def focus_window(title, gate=None):
             return 0
         order = sorted(found, key=lambda x: (bool(u.IsIconic(x)), -_area(x)))
         h = order[0]
+        try:
+            if _T and str(_T.get("verb") or "").strip().lower() == "focus":
+                _ev_action_start()
+        except Exception:
+            pass
         if u.IsIconic(h):
             # 最小化的窗口 SetForegroundWindow 只亮任务栏、窗口不动（rect 还是 -32000）：
             # 先 SW_RESTORE 还原，再往后走置前。
@@ -3798,6 +4138,7 @@ def key_cmd():
     # 键照样真发（实测干跑把 F3 打进了她的行情窗口）。--dry 必须一个键都不发，
     # 连 addressbar 的鼠标点击也不能做。
     if _dry0:
+        _ev_action_start()
         _drd = {"ok": True, "dry": True, "keys": keys, "window": win,
                 "focus": f0, "would_send": keys,
                 "why": "--dry：只判前台与焦点，没有发键"}
@@ -3840,6 +4181,7 @@ def key_cmd():
         except Exception:
             _edit_ready = True
         mark("回读焦点", True, method=method)
+        _ev_action_start()
         return 0, json.dumps({"ok": True, "sent": "", "method": method, "edit_ready": _edit_ready,
                               "focus_before": f0, "focus_after": f1, "window": win,
                               "why": "焦点已在地址栏编辑框，不再发 ^L（避免把地址栏切回非编辑态）；要输入请接着 spine type"},
@@ -4006,15 +4348,8 @@ def see():
         if win:
             _cdp, _cdpwhy = _cdp_for_window(win.replace("(printwindow)", "").strip())
             if _cdp:
-                # 2026-12-14（她「叫你完成脊髓可视化」）：CDP 通道原来一条 HUD 事件都不发，
-                # 对 Electron/Chromium 窗口的每次 see/click 屏幕上都没有框，看起来像可视化没做。
-                # 这里补发 start（与视觉通道同一套 HUD、同一条 trace 账本），框住同一个窗口。
-                try:
-                    _hc, _rc = _ev_start_target("see")
-                    if _hc or _rc:
-                        _ev_emit("start", "see", target_hwnd=_hc, target_rect=_rc)
-                except Exception:
-                    pass
+                # fix-4 C2：see --click 已按动作类延迟写 start；CDP 分支返回 use_cdp（未点），
+                # 由 trace_end 统一补 null + target_why。查询类见 trace_begin 已写 start，这里不重复写。
                 _pcmd = 'python 脊髓.py --info --window "%s"' % win
                 return 2, json.dumps({
                     "ok": False, "reason": "use_cdp", "channel": "cdp",
@@ -4121,9 +4456,44 @@ def see():
                 if not isinstance(d, dict):
                     continue
                 box = d.get("box") or ((d.get("candidates") or [{}])[0].get("box")) or box
+        def _see_click_target(_bx):
+            """fix-9 C1：dry 与非 dry 共用一套 see --click 目标解析（落点窗→声明窗→detection 窗）。"""
+            try:
+                _pt = [int(_bx[0] + _bx[2] // 2), int(_bx[1] + _bx[3] // 2)]
+            except Exception:
+                return 0
+            _h = 0
+            try:
+                _evm = _ev_mod()
+                _hf = getattr(_evm, "_hwnd_at", None) if _evm is not None else None
+                if _hf is not None:
+                    _h = int(_hf(_pt) or 0)
+            except Exception:
+                _h = 0
+            if not _h and str(arg("--window", "") or "").strip():
+                _h = int(_ev_window_pick_like_focus(arg("--window", "")) or 0)
+            if not _h and win:
+                _h = int(_ev_window_pick_like_focus(win.replace("(printwindow)", "").strip()) or 0)
+            if not _h:
+                return 0
+            return int(_ev_root(_h) or _h)
+
         _unverified = ""
         if has("--dry"):
             mark("点前校验", bool(box), dry=True)
+            # fix-9 C1：dry 路径在返回前同样解析目标并写 start，不能留给 trace_end 补 not_executed。
+            _see_h = _see_click_target(box) if box else 0
+            if _see_h:
+                _ev_action_start(target=(_see_h, _ev_rect_of(_see_h)))
+            elif box:
+                _ev_action_start(reject="see_click_target_unresolved")
+                mark("点击", False, why="目标窗口解析不到")
+                return 2, json.dumps({"ok": False, "reason": "see_click_target_unresolved",
+                                      "verb": "see", "clicked": None, "dry": True,
+                                      "why": "see --click --dry 的目标窗口解析不到，已拒绝、未点击"},
+                                     ensure_ascii=False)
+            else:
+                _ev_action_start(reject="see_box_not_found")
             _tw = {"ok": bool(box), "dry": True, "box": box, "would_click": bool(box)}
             _attach_owner_busy(_tw)
             return 0, json.dumps(_tw, ensure_ascii=False)
@@ -4190,9 +4560,24 @@ def see():
             # 2026-12-06 fix-2（C2）：see+click 原来不看权限就直接驱动鼠标。
             _gate_sc = gate_before_motor("see_click", win or None, x + w // 2, y + h // 2)
             if _gate_sc:
+                _ev_action_start(reject=str(_gate_sc.get("why") or _gate_sc.get("reason")
+                                            or "see_click_gate_refused"))
                 mark("点击", False, why="目标进程提权")
                 return 2, json.dumps(dict(_gate_sc, verb="see", step="gate", state="refused",
                                           clicked=None), ensure_ascii=False)
+
+            # fix-4 C2：see --click 是真实鼠标点击，动作 start 必须在点击前带真实目标；
+            # 目标取落点窗口（与动作同一点），取不到再从 --window/本次 detection 的 win 解析，
+            # 仍取不到就拒绝执行，不能空目标去动鼠标。
+            _see_h = _see_click_target(box)
+            if not _see_h:
+                _ev_action_start(reject="see_click_target_unresolved")
+                mark("点击", False, why="目标窗口解析不到")
+                return 2, json.dumps({"ok": False, "reason": "see_click_target_unresolved",
+                                      "verb": "see", "clicked": None,
+                                      "why": "see --click 的目标窗口解析不到，已拒绝、未点击"},
+                                     ensure_ascii=False)
+            _ev_action_start(target=(_see_h, _ev_rect_of(_see_h)))
 
             # 2026-11-19（测试员乙）：锁被占用（动作.ps1 rc=6）时不能报 clicked
             rc2, b2 = run_motor("-Action", "click", "-X", str(x + w // 2), "-Y", str(y + h // 2))
@@ -6020,6 +6405,7 @@ def _click_family(kind, points, make_receipt, motor, collect, *,
                 _out[_k] = _g[_k]
                 break
     if dry:
+        _ev_action_start()
         _out["ok"] = True
         _out["dry"] = True
         if dry_fields:
@@ -6972,7 +7358,7 @@ def _cdp_for_window(win_title):
         return None, "%s: %s" % (e.__class__.__name__, e)
 
 
-MSG_LEDGER = os.path.join(HERE, "动作账本.jsonl")
+MSG_LEDGER = os.environ.get("SPINE_MSG_LEDGER") or os.path.join(HERE, "动作账本.jsonl")
 MSG_WHITELIST = os.path.join(HERE, "消息动作白名单.json")
 
 
@@ -7402,8 +7788,10 @@ def msg_cmd():
                                  ensure_ascii=False)
     if act == "click":
         if dry:
+            _ev_action_start()
             _ledger("msg_dry", act="click", hwnd=h, exe=exe)
             return 0, json.dumps(dict(base, ok=True, would_post="BM_CLICK"), ensure_ascii=False)
+        _ev_action_start()
         ok = bool(u.PostMessageW(wintypes.HWND(h), 0x00F5, 0, 0))
         _ledger("msg_click", hwnd=h, exe=exe, ok=ok, class_=info["class"], title=info["title"])
         return (0 if ok else 9), json.dumps(dict(base, ok=ok, posted="BM_CLICK",
@@ -7420,8 +7808,10 @@ def msg_cmd():
         if bad:
             return 2, json.dumps(dict(base, ok=False, why="; ".join(bad)), ensure_ascii=False)
         if dry:
+            _ev_action_start()
             _ledger("msg_dry", act="key", hwnd=h, exe=exe, keys=[k for k, _ in vks])
             return 0, json.dumps(dict(base, ok=True, would_send=[k for k, _ in vks]), ensure_ascii=False)
+        _ev_action_start()
         sent = []
         for name, vk in vks:
             sc = u.MapVirtualKeyW(vk, 0)
@@ -7440,8 +7830,10 @@ def msg_cmd():
         if not txt:
             return 2, json.dumps(dict(base, ok=False, why="text 缺 --text"), ensure_ascii=False)
         if dry:
+            _ev_action_start()
             _ledger("msg_dry", act="text", hwnd=h, exe=exe, chars=len(txt))
             return 0, json.dumps(dict(base, ok=True, would_settext_chars=len(txt)), ensure_ascii=False)
+        _ev_action_start()
         # 指针必须指向活着的缓冲区：直接 cast(c_wchar_p(txt)) 会在调用前被回收，控件收到乱码
         _src = ctypes.create_unicode_buffer(txt)
         ptr = ctypes.cast(_src, ctypes.c_void_p).value
@@ -8328,6 +8720,10 @@ def _receipt_wrap(rc, blob, cmd=None, elapsed_ms=None):
     # 2026-12-02（t23 ㈢）：steps 是「步数」还是「每步回执」，让回执自己说清，别让读的人猜。
     if "steps" in d and "steps_kind" not in d:
         d["steps_kind"] = _steps_info(d.get("steps"))["kind"]
+    if isinstance(d.get("state"), bool):
+        # 回执.build(action,"action",ok) 的 state 是 bool；这里是动词层出口，
+        # 必须归一成词表里有的 "ok"/"no_effect"，否则成功动作会被写成 no_effect。
+        d["state"] = "ok" if d["state"] else "no_effect"
     if "state" not in d:
         d["state"] = _receipt_state(d, rc)
     if d["state"] not in RECEIPT_STATES:
@@ -10425,6 +10821,7 @@ def _cmd_focus(cmd):
             return 2, json.dumps({"ok": False, "dry": True, "reason": "no_target_window",
                                   "why": "找不到窗口：%s" % _fw, "want": _fw,
                                   "next": "spine windows 看标题，或用 --window @fg"}, ensure_ascii=False)
+        _ev_action_start()
         mark("置前", True, dry=True)
         return 0, json.dumps({"ok": True, "dry": True, "want": _fw,
                               "would_focus": {"hwnd": _dtgt.get("hwnd"),
@@ -10509,6 +10906,9 @@ def _cmd_text(cmd):
     _fok, _fwhy = focus_window(_w.replace("(printwindow)", ""))
     if not _fok:
         return 1, json.dumps({"ok": False, "why": "置前失败：" + _fwhy}, ensure_ascii=False)
+    # fix-3 C3：text --click 是动作类 —— 延迟 start 由 run_motor→_run_motor_raw 在闸/STOP
+    # 通过后、真正派发点击之前落盘（带 _ev_start_target("text") 解析出的目标）；闸拒时
+    # trace_end 仍写 null+why。
     _rc, _b2 = run_motor("-Action", "click", "-X", str(_b[0] + _b[2] // 2), "-Y", str(_b[1] + _b[3] // 2))
     if _rc == 6:
         # 2026-12-13：原来只有一句 why="lock_blocked"，连「谁占着、等多久」都没有。
@@ -10555,6 +10955,13 @@ def _cmd_type(cmd):
             return 2, json.dumps({"ok": False, "reason": "no_window",
                                   "why": "type --by web 需要 --window（哪个网页）"},
                                  ensure_ascii=False)
+        _w_h, _w_r, _w_why = _ev_web_target_info()
+        if _w_why:
+            _ev_action_start(reject=_w_why)
+            return 2, json.dumps({"ok": False, "reason": _w_why,
+                                  "why": "type --by web 的窗口「%s」解析不到（%s），已拒绝、未执行"
+                                         % (_w_t, _w_why)}, ensure_ascii=False)
+        _ev_action_start(target=(_w_h, _w_r))   # fix-3 m2/C1：start 在动作发生之前写
         _r_t = _T.web_type(_w_t, _txt, selector=arg("--selector") or None)
         _r_t["text"] = _txt
         if has("--dry"):
@@ -10629,6 +11036,7 @@ def _cmd_type(cmd):
             _focus_clicked = [_fx_g, _fy_g]
     f0 = focused_info()
     if has("--dry"):
+        _ev_action_start()
         _dt = {"ok": True, "dry": True, "would_type": _txt,
                "chars": len(_txt), "focus": f0,
                "why": "--dry：只判焦点，没有打字"}
@@ -11246,6 +11654,7 @@ def _cmd_click(cmd):
     _type_ok, _is_leaf = _gc["type_clickable"], _gc["is_leaf"]
     _dry = has("--dry")
     if _dry:
+        _ev_action_start()
         mark("点击", True, dry=True)
         _d6 = {
             "ok": True, "dry": True, "at": [_cx, _cy],
@@ -11955,7 +12364,9 @@ def _main_impl(argv=None):
                 "settext", ["window", "name"], "settext 需要 --window 与 --name",
                 "写法：settext --window <标题> --name <控件名> --text \"字\"",
                 _VERB_ARGS.get("settext"))[1], ensure_ascii=False)
-        return run_py("设值.py", "--window", _w, "--name", _n, "--text", _t)
+        _ev_action_start()   # fix-3 m2：start 在动作发生之前写（参数校验后、调设值前）
+        _rc_s, _blob_s = run_py("设值.py", "--window", _w, "--name", _n, "--text", _t)
+        return _rc_s, _blob_s
     if cmd == "text":
         return _cmd_text(cmd)
     if cmd == "focus":
@@ -12482,6 +12893,15 @@ def _main_impl(argv=None):
                 _wtx = str(arg("--window", "") or "").strip()
                 _hwx = _hwnd_for_title(_wtx) if _wtx else 0
                 _st0x = _snap_state(_hwx or _fg_hwnd())
+                _w_hc, _w_rc, _w_why_c = _ev_web_target_info()
+                if _w_why_c:
+                    _ev_action_start(reject=_w_why_c)
+                    return 2, json.dumps({"ok": False, "reason": _w_why_c,
+                                          "window": _wtx,
+                                          "why": "web 点击的窗口「%s」解析不到（%s），已拒绝、未执行"
+                                                 % (_wtx or "(未指定)", _w_why_c)},
+                                         ensure_ascii=False)
+                _ev_action_start(target=(_w_hc, _w_rc))   # fix-3 C1：web 点击前写 start（守卫已通过）
                 try:
                     import contextlib as _cl3, io as _io3
                     _tm3 = _target_mod()
@@ -12761,6 +13181,7 @@ def _main_impl(argv=None):
                 return _rc_h, json.dumps(_gh, ensure_ascii=False)
             _hx, _hy = _gh["cx"], _gh["cy"]
         if has("--dry"):
+            _ev_action_start()
             mark("悬停", True, dry=True)
             _hout = {"ok": True, "dry": True, "at": [_hx, _hy], "would_hover": True,
                      "window_title": (window_at(_hx, _hy)[2] or "")[:40],
@@ -12831,6 +13252,13 @@ def _main_impl(argv=None):
                 return 2, json.dumps({"ok": False, "reason": "no_window",
                                       "why": "key --by web 需要 --window（哪个网页）"},
                                      ensure_ascii=False)
+            _w_hk, _w_rk, _w_why_k = _ev_web_target_info()
+            if _w_why_k:
+                _ev_action_start(reject=_w_why_k)
+                return 2, json.dumps({"ok": False, "reason": _w_why_k,
+                                      "why": "key --by web 的窗口「%s」解析不到（%s），已拒绝、未执行"
+                                             % (_w_k, _w_why_k)}, ensure_ascii=False)
+            _ev_action_start(target=(_w_hk, _w_rk))   # fix-3 C1：web 按键前写 start
             _r_k = _T.web_key(_w_k, _k_k)
             return (0 if _r_k.get("ok") else 2), json.dumps(_r_k, ensure_ascii=False)
         # 2026-11-20：原来直接 run_ps 发键（SendKeys 无窗口参数、不验焦点）→ ^L 打空。
@@ -13312,6 +13740,7 @@ def cmd_menu(want_win="", path="", dry=False, gap_ms=260, accel="", verify=True)
             "next_cmd": "python 脊髓统.py menu --window 记事本 --accel \"Ctrl+F\"",
         }, ensure_ascii=False)
     if dry:
+        _ev_action_start()
         return 0, json.dumps({
             "ok": True, "dry": True, "window": want_win, "path": _items,
             "keys": _mk, "accel": _accel_to_spine(accel) if accel else None,

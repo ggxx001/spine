@@ -51,14 +51,12 @@ SPINE = os.path.join(HERE, "脊髓统.py")
 PY = sys.executable
 TMP = tempfile.mkdtemp(prefix="evselftest-")
 
-# 生产流的位置从 事件流.py 自己那儿取（它才是落点的唯一真源），不在测试里再抄一份路径。
-sys.path.insert(0, HERE)
-try:
-    import 事件流 as _EVMOD
-
-    EV = _EVMOD.DEFAULT_PATH
-except Exception:
-    EV = os.path.join(os.path.dirname(HERE), "运行", "事件流.jsonl")
+# 2026-12-14（节点 73fc38d0 fix-2 m4）：测试一律跑在 TMP 里的私有事件流上，**不读也不写生产流**。
+# 以前这里 EV 取 事件流.DEFAULT_PATH（=生产流），base_env 又 pop 掉 SPINE_EV_PATH → 自测跑完
+# 就往生产 运行\事件流.jsonl 写进实验行（复审误跑实证 9 行）。现在 EV 固定落 TMP，所有子进程默认带
+# SPINE_EV_PATH=EV + SPINE_EV_BASE=TMP。
+EV = os.path.join(TMP, "事件流.jsonl")
+open(EV, "w", encoding="utf-8").close()
 
 # plan 就这一份，期望值全部从它推：步数 = len(steps)，verbs = [st["verb"] for st in steps]。
 PLAN_DOC = {
@@ -196,8 +194,11 @@ def _max_seq(rows):
 def base_env(extra=None):
     e = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
     # 这三个是我们自己控制的开关，别让外层环境把它们漏进来（会悄悄改被测行为）
-    for k in ("SPINE_EV_MUT", "SPINE_EV_PATH", "SPINE_PLAN_SUBPROC"):
+    for k in ("SPINE_EV_MUT", "SPINE_EV_PATH", "SPINE_EV_BASE", "SPINE_PLAN_SUBPROC"):
         e.pop(k, None)
+    # 默认隔离到测试临时流/临时根；extra 可覆盖（如 case_stub_drop/case_no_ev_scope 自己的 tmp_ev）
+    e["SPINE_EV_PATH"] = EV
+    e["SPINE_EV_BASE"] = TMP
     if extra:
         e.update(extra)
     return e

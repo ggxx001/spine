@@ -27,6 +27,7 @@ r"""事件流.py —— 动作事件流（运行\事件流.jsonl）：脊髓所�
   target_hwnd   这一笔要框住的窗口句柄（start 行；HUD 靠它决定画哪个窗）
   target_rect   同上，[x, y, w, h] 物理像素（DWM 可见框口径，见下方「目标窗补齐」）
   target_src    target_hwnd 是怎么来的：null（没补/关掉）/ "arg"（事件或命令行已带）/ "fg"（前台窗）
+  target_why    为什么是这扇：pt_abs / elem / front_by_design / fg_active_window:<原原因> …
 
 测试接口（测试_事件流.py 直接用）：
   emit(phase, verb, ...)   ← 也接受 emit('end','x', at=..., gate=...)
@@ -65,7 +66,21 @@ except ImportError:                     # 被别的目录当脚本/模块拉起�
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import 落盘 as _落盘
 
-BASE = r"D:\嘎嘎大鱼"
+# fix-5 C1：参数解析与 脊髓统.py 的 CLI 分发**共用同一份实现**（动词参数.py），
+# 不在本模块再手写第二套。与 脊髓统 同进程时拿到的是同一个已配置过开关表的模块对象；
+# 独立拉起时它按默认开关表工作，仍支持 `--key=value`。
+try:
+    import 动词参数 as _EV_VP
+except ImportError:
+    if os.path.dirname(os.path.abspath(__file__)) not in sys.path:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    try:
+        import 动词参数 as _EV_VP
+    except ImportError:
+        _EV_VP = None
+
+# 测试侧可用 SPINE_EV_BASE 隔离数据目录；生产默认不变
+BASE = os.environ.get("SPINE_EV_BASE") or r"D:\嘎嘎大鱼"
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_PATH = os.path.join(BASE, "运行", "事件流.jsonl")
 
@@ -205,7 +220,13 @@ def _num(v):
     try:
         if isinstance(v, bool):
             return None
-        return int(v)
+        try:
+            return int(v)
+        except (TypeError, ValueError):
+            s = str(v).strip()
+            if s[:2].lower() in ("0x",):
+                return int(s, 16)
+            return None
     except (TypeError, ValueError):
         return None
 
@@ -689,11 +710,11 @@ _HINT_SIDES = (7, 0, 7, 7)        # (左, 上, 右, 下)
 _DWMWA_EXTENDED_FRAME_BOUNDS = 9  # 与 hud_frame.py:657 同一个值
 # 与 脊髓统._EV_NO_TARGET_VERBS 同口径（那份是「判据 3 断言这批动词不带目标」的权威，这份跟着它）
 _START_NO_TARGET_VERBS = frozenset({
-    "status", "verbs", "windows", "list-windows", "mem", "lease",
+    "status", "verbs", "windows", "window", "list-windows", "mem", "lease",
     "os", "ps", "ledger", "plan", "task", "sense", "lessons", "vitals",
     "selfcheck", "gate", "models", "record", "arc", "icons", "popups",
 })
-_TGT = {"api": None, "argv": None, "rel": None}
+_API = {"api": None}   # 只缓存只读的 Win32 API 句柄；argv/rel 每次按当前 sys.argv 现解析
 
 # ── 2026-12-13（t13 / 成员 hud-emit）：真耦合 —— 目标必须是这次动作真正作用的窗口 ──
 # 她的判词（用户 2026-12-13 17:22 原话）：「都要真耦合，要操作可视化」。t6 把「没目标就退前台窗」
@@ -708,12 +729,41 @@ _TGT = {"api": None, "argv": None, "rel": None}
 #     src="fg" 且 why="front_by_design"：这是**真目标**，与被禁掉的兜底前台分开记。
 #   · 其余推不出来 → 不写 target_hwnd，写 target_unknown:true，HUD 不画框（宁可不显示，不许假装）。
 #   · 老行为（一律退前台窗）只在 HUD_TARGET_FG_FALLBACK=1 时恢复，**默认关**。
+# ── 2026-12-14（节点 73fc38d0 / fix-2 C1）：三档目标语义 ──
+#   a) 动作有天然目标（--window/--hwnd/落点窗口/元素所属窗）→ 记那个窗口；
+#   b) 动作按自身语义会在前台窗口上真实执行（key/type 无窗、无落点 scroll、
+#      省略 --window 的 act --name 等）→ 记发出瞬间的活动顶层窗口（_fg_top）；
+#   c) 被任何守卫拒绝、实际没有执行 → 一律 null + target_why（脊髓统 延迟 start 时
+#      以 reject 原因补写；_target_for 的 reject 入口直接返回 null+why）。
+# 只有 _ACTION_VERBS 里真实存在于 CLI 分派的动作 verb 才按 b 兜底；查询类与 msg --list
+# 只读路径一个字都不变（它们没有「动手的那个窗」）。
 _COORD_VERBS = frozenset({"click", "rclick", "dbl", "dclick", "hover", "move", "drag", "scroll"})
 _ELEM_VERBS = frozenset({"act", "find", "elements", "settext", "see", "menu", "menupath",
-                         "choose", "verify", "focus"})
+                         "choose", "verify", "focus", "msg"})
 _KEY_VERBS = frozenset({"key", "keys", "keyseq", "type", "hotkey", "press"})
+# 动作类白名单（与 CLI 分派一致，只列真实存在的 14 个动作动词）；脊髓统 用它在执行点写 start 行
+_ACTION_VERBS = frozenset({
+    "click", "rclick", "dbl", "drag", "scroll", "type", "key",
+    "act", "hover", "focus", "menu", "menupath", "msg", "settext",
+})
+# 同一 verb 既有只读子路径又有动作子路径：当前 argv 带这个旗标才按动作类算。
+# text/see 不带 --click 是查询；msg 的只读 --list 在 _action_verb_now 里单独排除。
+_CONDITIONAL_ACTION_VERBS = {"text": "--click", "see": "--click"}
+_CLI_ACTION_VERBS = frozenset(set(_ACTION_VERBS) | set(_CONDITIONAL_ACTION_VERBS))
 _GA_ROOT = 2
 _DESKTOP_CLASSES = frozenset({"progman", "workerw"})   # 桌面的根窗：点上去不算「有目标」
+
+
+def _action_verb_now(verb):
+    """fix-3 C3/m1：当前命令行下此 verb 是否算动作类（会动输入/改界面）。
+    text/see 只有带 --click 才是动作类，不带 --click 是只读查询；
+    msg --list 是只读查询；其余以 _ACTION_VERBS 为准。"""
+    v = str(verb or "").strip().lower()
+    if v in _CONDITIONAL_ACTION_VERBS:
+        return _flag_on(_CONDITIONAL_ACTION_VERBS[v])
+    if v == "msg" and _flag_on("--list"):
+        return False
+    return v in _ACTION_VERBS
 
 
 def _fg_fallback_on():
@@ -736,8 +786,8 @@ def _tgt_on():
 
 def _api():
     """user32 / dwmapi 句柄：第一次真要量框才建，平时连 ctypes 都不 import。"""
-    if _TGT["api"] is not None:
-        return _TGT["api"]
+    if _API["api"] is not None:
+        return _API["api"]
     api = {}
     try:
         import ctypes
@@ -770,7 +820,7 @@ def _api():
         api = {"ctypes": ctypes, "wt": wt, "u": u, "d": d}
     except Exception:
         api = {}
-    _TGT["api"] = api       # 失败也记住（记成空表），不每个事件重试 import
+    _API["api"] = api       # 失败也记住（记成空表），不每个事件重试 import
     return api
 
 
@@ -794,44 +844,98 @@ def _hxnum(v):
     return None
 
 
+def _ev_view():
+    """当前这次调用的参数视图：复用 动词参数.解析()（与 脊髓统 arg()/has() 同一口径）。
+
+    它按 `_SRC`（脊髓统 main(argv) 注入的命令行）或 sys.argv 现读现算并按 argv 缓存，
+    plan 同进程每步换 argv 不会吃上一步的缓存。解析器不可用时返回 None（只可能发生在
+    模块损坏/被搬走，正常同目录部署不会走到）。
+    """
+    if _EV_VP is None:
+        return None
+    try:
+        return _EV_VP.解析()
+    except Exception:
+        return None
+
+
 def _argv():
-    """本进程命令行里的 --key value（缓一次；argv 不会变）。"""
-    if _TGT["argv"] is None:
-        d = {}
+    """当前命令行的值参数表 `{"--key": value}`；`--key value` 与 `--key=value` 同口径。
+
+    与 脊髓统.py 的 arg() 读的是同一个视图（动词参数.视图.opts），不另写第二套扫描。
+    """
+    d = {}
+    v = _ev_view()
+    if v is not None:
         try:
-            a = sys.argv
-            for i in range(1, len(a) - 1):
-                if isinstance(a[i], str) and a[i].startswith("--"):
-                    d[a[i]] = a[i + 1]
+            for k, val in v.opts.items():
+                d["--" + k] = val
         except Exception:
             pass
-        _TGT["argv"] = d
-    return _TGT["argv"]
+    return d
+
+
+def _flag_on(flag):
+    """本次命令行是否带了开关 flag —— 与 脊髓统 has()/动词参数.有 同口径：**出现即开**。
+
+    fix-5 m1：CLI 分发读的是 has("--click")/has("--rel")/has("--list")，即 ``--click=0``
+    依然算带了开关（会走点击/相对坐标/列表子路径）。事件判定必须与**实际分发**一致，
+    所以这里不再把 =0/false/no/off 当关。
+    """
+    v = _ev_view()
+    if v is None:
+        return False
+    try:
+        name = str(flag or "")
+        if name.startswith("--"):
+            name = name[2:]
+        return bool(v.有(name))
+    except Exception:
+        return False
 
 
 def _rel_on():
     """本次命令行带了 `--rel` 吗？—— 决定 --x/--y 是客户区相对还是屏幕绝对。
 
-    2026-12-13（t14 红1）：`--rel` 在 脊髓统.py 的 guard_common 里由
-    `坐标.client_to_screen(句柄, x, y)` 现换算，所以事件里的 (x,y) 对 --rel 而言是
-    **窗口客户区相对**坐标。它是坐标语义的唯一开关，必须逐字识别（含 `--rel=0` 关）。
+    CLI 的 guard_common 用 has("--rel")（出现即算，含 `--rel=0`），事件这边同口径。
     """
-    if _TGT.get("rel") is None:
-        r = False
-        try:
-            for s in sys.argv:
-                if not isinstance(s, str):
-                    continue
-                if s == "--rel":
-                    r = True
-                    break
-                if s.startswith("--rel="):
-                    r = s.split("=", 1)[1].strip().lower() not in ("0", "false", "no", "off", "")
-                    break
-        except Exception:
-            r = False
-        _TGT["rel"] = r
-    return _TGT["rel"]
+    return _flag_on("--rel")
+
+
+def _declared_window_why(verb):
+    """fix-6：当前 argv 显式给了 --window/--hwnd（focus 的 --name 同义）但解析失败时的原因串。
+
+    只在「显式声明了窗、却没有解析出窗」时返回非空串：给调用方在 start 行写
+    target_hwnd=null / target_rect=null / target_why=<原因>，禁止再退活动顶层窗。
+    没有显式窗口、或明说 @fg/fg（允许按前台）时返回 None。
+    """
+    try:
+        av = _argv() or {}
+        v = str(verb or "").strip().lower()
+        has_w = _flag_on("--window")
+        has_h = _flag_on("--hwnd")
+        has_n = (v == "focus" and not has_w and _flag_on("--name"))
+        if not (has_w or has_h or has_n):
+            return None
+        parts = []
+        if has_w:
+            raw = av.get("--window")
+            s = str(raw if raw is not None else "").strip()
+            if s.lower() in ("@fg", "fg"):
+                return None                      # 明说前台：允许按活动顶层窗
+            parts.append("--window 为空" if not s else "--window 未找到窗口：%s" % s)
+        if has_h:
+            raw = av.get("--hwnd")
+            parts.append("--hwnd 非法或窗口不存在：%s" % ("" if raw is None else raw))
+        if has_n:
+            raw = av.get("--name")
+            s = str(raw if raw is not None else "").strip()
+            if s.lower() in ("@fg", "fg"):
+                return None
+            parts.append("--name 为空" if not s else "--name 未找到窗口：%s" % s)
+        return ("declared_window_unresolved：" + "；".join(parts))[:200]
+    except Exception:
+        return None
 
 
 def _clue_hwnd(target, gate):
@@ -905,6 +1009,27 @@ def _fg_hwnd():
         return None
 
 
+def _fg_top():
+    """动作发出时的**活动顶层窗口**：GetForegroundWindow → GetAncestor(GA_ROOT)，拿不到 None。
+
+    2026-12-14（节点 73fc38d0）：这是 spec 推导顺序的第 ③ 条 —— 动作类动词没有天然目标时，
+    「它此刻在哪个窗口上动手」的答案就是当前活动顶层窗（键跟着焦点走、落在哪儿就是哪儿）。
+    与 `_fg_hwnd()` 的区别：这里归一 GA_ROOT（防止拿到子窗），并且**桌面/我们的 HUD 框不算目标**
+    （桌面不是人干活的对象；框住自己的 HUD 是自欺）。
+    """
+    h = _fg_hwnd()
+    if not h:
+        return None
+    try:
+        h = _root(h) or h
+        c = (_class_of(h) or "").strip().lower()
+        if not c or c in _DESKTOP_CLASSES or c.startswith("gagahud"):
+            return None
+        return h
+    except Exception:
+        return None
+
+
 def _pt_of(at):
     """事件里的落点 → (x, y) 物理像素。at 可能是 dict（logical/physical）、list/tuple 或 {x,y}。
 
@@ -973,7 +1098,7 @@ def _argv_pt():
         x, y = float(xs), float(ys)
     except Exception:
         return None
-    if av.get("--rel") is not None:
+    if _rel_on():
         c = _cursor()
         if not c:
             return None
@@ -1128,7 +1253,7 @@ def _pt_in_rect(pt, rect):
         return False
 
 
-def _target_for(ph, verb, target, gate, target_hwnd, target_rect, at=None):
+def _target_for(ph, verb, target, gate, target_hwnd, target_rect, at=None, reject=None):
     """start 行 → (hwnd, rect, src, why, unknown)。
 
     2026-12-13（t13）：改成**真耦合**——目标必须是这次动作真正作用的窗口，推不出来就写空
@@ -1141,20 +1266,75 @@ def _target_for(ph, verb, target, gate, target_hwnd, target_rect, at=None):
         if ph != "start" or not _tgt_on():
             return hw, rc, None, None, False
         v = str(verb or "").strip().lower()
-        if v in _START_NO_TARGET_VERBS:
-            # 查询类：没有「它动手的那个窗」，一个都不写（HUD 不画框）
+        if reject:
+            # 被守卫拒绝/实际未执行的动作：一律 null + target_why，不挂前台窗
+            return None, None, None, str(reject)[:200] or "not_executed", True
+        _is_web_action = (str((_argv() or {}).get("--by") or "").strip().lower() == "web"
+                          and _action_verb_now(v))
+        if (v in _START_NO_TARGET_VERBS or (v == "msg" and _flag_on("--list"))
+                or (v in ("text", "see") and not _flag_on("--click"))):
+            # 查询类、只读 msg --list、不带 --click 的 text/see：没有「它动手的那个窗」，一个都不写（HUD 不画框）
             return None, None, None, "query_no_target", bool(not hw)
+        # Web 动作显式声明了窗口（--window/--hwnd），但解析不到时：不回退活动顶层窗，
+        # 也不拿调用方误传的 target_hwnd 顶替；start 必须 null + 非空原因。
+        if _is_web_action and (_flag_on("--window") or _flag_on("--hwnd")):
+            _dwv = _argv().get("--window")
+            _dhv = _argv().get("--hwnd")
+            if _flag_on("--window") and (_dwv is None or not str(_dwv).strip()):
+                return None, None, None, "web_window_unresolved", True
+            if _flag_on("--hwnd") and (_dhv is None or not str(_dhv).strip()):
+                return None, None, None, "web_window_unresolved", True
+            if not hw:
+                return None, None, None, "web_window_unresolved", True
+        # fix-6：非 web 动作同样——显式给了 --window/--hwnd 却没解析出窗（调用方传进来
+        # 的 hw 为空）→ 立刻 null + 原因，禁止任何活动顶层窗/焦点窗兜底。
+        if not hw:
+            _dw_why = _declared_window_why(v)
+            if _dw_why:
+                return None, None, None, _dw_why, True
         src = None
         why = None
+
+        def _give_up(reason):
+            """推不出天然目标/被守卫拒绝时的唯一出口（fix-1 C2）。
+
+            不拿活动顶层窗兜底：未实际执行的动作不许留假框。原因串原样保留在 target_why，
+            target_hwnd/target_rect 为空，target_unknown=true。
+            """
+            return None, None, None, reason, True
         # ① 天生发给焦点窗的动词（key/keys/keyseq/type/hotkey/press）：**前台窗就是真目标**——
         #    键跟着焦点走，不跟着 --window 走；所以调用方给了 hwnd 也要以前台为准，
         #    否则又是「框了打算去的窗、键其实打在别处」。写清 target_why 与 ⑤ 的兜底区分开。
-        if v in _KEY_VERBS:
-            h = _fg_hwnd()
+        if v in ("key", "type"):
+            # fix-3 C2：带显式 --window/--hwnd → 那个窗口；带 --fg 或省略窗口 →
+            # 动作发出瞬间的活动顶层窗（GetForegroundWindow→GA_ROOT），不再拿计划目标/调用方
+            # 传入的 target_hwnd 顶替（计划窗 A ≠ 实际前台 B 时必须记 B）。
+            _av = _argv() or {}
+            _dw = str(_av.get("--window") or "").strip()
+            _dh = _num(_av.get("--hwnd"))
+            _explicit = bool(_dh or (_dw and _dw.lower() not in ("@fg", "fg")))
+            if not _explicit:
+                h = _fg_top()
+                if h:
+                    hw, src, why = h, "fg", "front_by_design"
+                else:
+                    hw, why = None, "fg_unavailable"
+            else:
+                h = _dh or hw or _num(target_hwnd) or _clue_hwnd(target, gate)
+                if h:
+                    hw, src, why = _root(h) or h, "arg", "given_window"
+                else:
+                    hw, why = None, "declared_window_unresolved"
+        elif v in _KEY_VERBS:
+            h = hw or _num(target_hwnd) or _clue_hwnd(target, gate)
             if h:
-                hw, src, why = h, "fg", "front_by_design"
-            elif hw:
-                src, why = "fg", "front_by_design_assumed"
+                hw, src, why = _root(h) or h, "arg", "given_window"
+            else:
+                h = _fg_top()
+                if h:
+                    hw, src, why = h, "fg", "front_by_design"
+                else:
+                    why = "fg_unavailable"
         # ② 坐标动词：落点是它真碰的地方 —— 优先于任何 --hwnd（那只是「本来打算」）
         #    2026-12-13（t14 红1，根因）：`--rel` 时 --x/--y 是**客户区相对**坐标，
         #    guard_common 里才由 client_to_screen(句柄, x, y) 换算成屏幕点。以前不分 rel，
@@ -1169,11 +1349,21 @@ def _target_for(ph, verb, target, gate, target_hwnd, target_rect, at=None):
             pt = None if rel else (_pt_of(at) or _argv_pt())
             if rel:
                 h = hw or _clue_hwnd(target, gate)
-                if h:
+                if not h:
+                    av = _argv() or {}
+                    want = str(av.get("--window") or "").strip()
+                    if _flag_on("--window") and want.lower() in ("@fg", "fg"):
+                        h = _fg_top()
+                        if h:
+                            hw = _root(h) or h
+                            src, why = "fg", "fg_active_window"
+                        else:
+                            return _give_up("fg_unavailable")
+                    else:
+                        return _give_up("rel_needs_window")
+                else:
                     hw = _root(h) or h
                     src, why = "pt_client", "rel_client_in_window"
-                else:
-                    return None, None, None, "rel_needs_window", True
             if v == "drag" and pt:
                 h = _hwnd_at(pt)
                 if not h:
@@ -1198,18 +1388,20 @@ def _target_for(ph, verb, target, gate, target_hwnd, target_rect, at=None):
                         # 点会穿透到声明窗，守卫也放行 —— 按声明窗记。
                         hw, src, why = dhint, "arg", "window_hint_over_overlay"
                     else:
-                        return None, None, None, "point_off_declared_window", True
+                        return _give_up("point_off_declared_window")
                 elif dhint and h:
                     hw, src, why = dhint, "arg", "declared_window_on_top"
                 elif dhint and not h:
-                    return None, None, None, "point_hit_none", True   # 落到桌面/无窗：同样注定被拒
+                    return _give_up("point_hit_none")   # 落到桌面/无窗：坐标这边注定被拒
                 elif h:
                     hw, src, why = h, "pt_abs", "point_hit_abs"
             if not hw and v == "scroll" and not rel:
                 # 没带落点的滚轮：系统把它交给**焦点窗口**——这就是真目标，不是兜底
-                h = _fg_hwnd()
+                h = _fg_top()
                 if h:
                     hw, src, why = h, "fg", "wheel_to_focus"
+                else:
+                    why = "fg_unavailable"
         # ③ 元素动词：元素所属顶层窗（调用方经 target/target_hwnd 给句柄，归一 GA_ROOT）。
         #    给了 hwnd 也照走：元素句柄常是子窗，必须换成顶层窗才算「这一笔贴谁」。
         if not src and v in _ELEM_VERBS:
@@ -1223,14 +1415,26 @@ def _target_for(ph, verb, target, gate, target_hwnd, target_rect, at=None):
             if h:
                 hw = _root(h)
                 src, why = "arg", "given_window"
-        # ④ 老兜底（一律退前台窗）：默认关；HUD_TARGET_FG_FALLBACK=1 才恢复
+        # ④ 动作类推不出天然目标（可执行）→ 发出瞬间的活动顶层窗（排除桌面/HUD）
+        if not hw and _action_verb_now(v) and v not in _KEY_VERBS:
+            h = _fg_top()
+            if h:
+                hw, src, why = h, "fg", "fg_active_window"
+            else:
+                why = why or "fg_unavailable"
+        # 老兜底（一律退前台窗）：默认关；HUD_TARGET_FG_FALLBACK=1 才恢复
         if not hw and _fg_fallback_on():
-            h = _fg_hwnd()
+            h = _fg_top()
             if h:
                 hw, src, why = h, "fg", "fg_fallback"
         if not hw:
-            # 拿不到就不写：宁可不显示，也不许假装（HUD 见不到 target_hwnd 就不画框）
-            return None, None, None, why or "no_target", True
+            # 拿不到目标：写空 + 原因（HUD 见不到 target_hwnd 就不画框）。
+            return _give_up(why or "no_target")
+        if not src:
+            # 调用方已经解析好并通过 target_hwnd/target_rect 传入（如 web 子路径）：
+            # 记来源，别让 target_src/target_why 缺省成空。
+            _is_web = str((_argv() or {}).get("--by") or "").strip().lower() == "web"
+            src, why = "arg", ("web_window" if _is_web else "given_window")
         if not rc or (hw and _num(target_hwnd) and hw != _num(target_hwnd)):
             rc = _meas(hw)          # 只补空的；换了窗口（key 以前台为准）就按新窗口重量，
                                     # 否则会出现「hwnd 是这扇、rect 是那扇」的错配
@@ -1240,7 +1444,7 @@ def _target_for(ph, verb, target, gate, target_hwnd, target_rect, at=None):
 
 
 def emit(phase, verb, target=None, at=None, gate=None, state=None, ms=None,
-         why="", pid=None, trace=None, target_hwnd=None, target_rect=None):
+         why="", pid=None, trace=None, target_hwnd=None, target_rect=None, reject=None):
     """所有动词共用的唯一写入口。返回写下的 seq；写不进返回 None（动作不受影响）。
 
     phase: start / end / error。state 只对 end 有意义（三态 true/false/"unknown"）。
@@ -1265,7 +1469,7 @@ def emit(phase, verb, target=None, at=None, gate=None, state=None, ms=None,
         if ph not in ("start", "end", "error"):
             ph = "end"
         _hw, _rc, _src, _tw, _unk = _target_for(ph, verb, target, gate, target_hwnd,
-                                                target_rect, at=at)
+                                                target_rect, at=at, reject=reject)
         rec = {"ts": _now_ts(), "phase": ph, "verb": str(verb or "")[:64],
                "target": target, "at": at, "gate": gate,
                "state": state if ph == "end" else None,
