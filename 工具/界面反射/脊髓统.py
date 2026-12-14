@@ -6305,54 +6305,13 @@ def _贴身份期望(d6, 声明实例, 声明构建, hwnd, 前缀键="identity")
 
 
 def _控件文本行(hwnd):
-    """读一个窗口（或它的 EDIT 子控件）当前的正文，按行返回。C4：nonce 要在动作后
-    由被点对象自己写出来——这里读的就是它，不是判据自己编的行。跨进程 GetWindowText 读不到，
-    先走 UIA ValuePattern，再退回 SendMessage(WM_GETTEXT)。"""
-    import ctypes
-    from ctypes import wintypes
-    h = int(hwnd or 0)
-    if not h:
-        return []
-    txt = None
-    try:
-        import uiautomation as auto
-        auto.SetGlobalSearchTimeout(0.6)
-        c = auto.ControlFromHandle(h)
-        if c is not None:
-            try:
-                txt = c.GetValuePattern().Value
-            except Exception:
-                txt = None
-            if not txt:
-                try:
-                    txt = c.GetTextPattern().GetText(2000) or None
-                except Exception:
-                    txt = None
-            if not txt and c.ControlTypeName in ("EditControl", "DocumentControl"):
-                txt = c.Name or None
-    except Exception:
-        txt = None
-    if txt is None:
-        try:
-            import ctypes
-            from ctypes import wintypes
-            u = ctypes.windll.user32
-            # 跨进程 EDIT：GetWindowTextW 拿不到其他进程控件的正文（返回空），必须走 WM_GETTEXT。
-            # 2026-12-05（节点 4182 C4）：UIA 偶尔读不到（ControlFromHandle 返 None）时，
-            # 这里原来退回 GetWindowTextW → 恒空 → 回执写成「没读到任何一行」，把真写过的行判丢了。
-            n = int(u.SendMessageW(wintypes.HWND(h), 0x000E, 0, 0))   # WM_GETTEXTLENGTH
-            if n > 0:
-                b = ctypes.create_unicode_buffer(n + 1)
-                u.SendMessageW(wintypes.HWND(h), 0x000D, n + 1, b)    # WM_GETTEXT
-                txt = b.value or None
-            if txt is None:
-                n2 = int(u.GetWindowTextLengthW(wintypes.HWND(h)))
-                b2 = ctypes.create_unicode_buffer(n2 + 1)
-                u.GetWindowTextW(wintypes.HWND(h), b2, n2 + 1)
-                txt = b2.value or None
-        except Exception:
-            txt = None
-    return [ln for ln in str(txt or "").splitlines()]
+    """读一个窗口（或它的 EDIT 子控件）当前的正文，按行返回。
+
+    跨进程 GetWindowText 读不到，先走 UIA ValuePattern，再退回 SendMessage(WM_GETTEXT)。
+    2026-12-14 core-monolith-scope-creep 第二十五层：实现搬进 输入框值.py，这里只转发。
+    """
+    import 输入框值 as _IV
+    return _IV.control_text_lines(hwnd)
 
 
 def _文本面(hwnd, top=0):
