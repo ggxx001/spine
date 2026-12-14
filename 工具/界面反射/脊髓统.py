@@ -10756,6 +10756,20 @@ def _apply_min_score(d, lo=None):
     return d
 
 
+# 2026-12-14（core-main-impl-god-if 四层）：纯转发型动词收成表。
+# 这六个都只有一行 `if cmd == "x": return x_cmd()`，收成表之后加一个同类动词只改这张表，
+# 不用在 2600 行的 if 链里找位置。**顺序仍是表里的顺序**（= 原来书写的顺序），派发语义不变。
+# 注意：`_VERB_DISPATCH`（:1834）是另一回事——那是「哪些动词要派发」的名字集合，不是处理函数表。
+_QUICK_DISPATCH = (
+    ("task", lambda: task_cmd()),
+    ("ps", lambda: ps_cmd()),
+    ("sense", lambda: sense_cmd()),
+    ("mem", lambda: mem_cmd()),
+    ("lease", lambda: lease_cmd()),
+    ("os", lambda: os_cmd()),
+)
+
+
 def _main_impl(argv=None):
     global MODE, _DRY_OB
     # 2026-11-22（独立验收 #222403 实测发现）：这里以前**没**设 DPI awareness。
@@ -10831,12 +10845,10 @@ def _main_impl(argv=None):
         # 必复位——异常/提前 return 都一样，不会漏给同进程的下一条动词。
         with _no_events():
             return ops_cmd()
-    if cmd == "task": return task_cmd()   # 2026-12-07：task submit/status/resume（任务对象，不动键鼠）
-    if cmd == "ps": return ps_cmd()       # 2026-12-08：ps 看现在在跑什么（只读，不动键鼠）
-    if cmd == "sense": return sense_cmd() # 2026-12-08（e4bdc0d8）：感官总线增量（只读，不动键鼠）
-    if cmd == "mem": return mem_cmd()     # 2026-12-08（节点 50989bb3）：任务工作记忆（只追加，不动键鼠）
-    if cmd == "lease": return lease_cmd() # 2026-12-09（1b13efe7）：窗口租约 acquire/release/list/renew（不动键鼠）
-    if cmd == "os": return os_cmd()       # 2026-12-09（b37afe1a）：os status —— 8 字段聚合，只读服务已有数（不动键鼠）
+    # 六个纯转发动词走表（_QUICK_DISPATCH，2026-12-14 四层）：task/ps/sense/mem/lease/os
+    for _qn, _qf in _QUICK_DISPATCH:
+        if cmd == _qn:
+            return _qf()
     if cmd == "verbs": return verbs_cmd() # 2026-12-09（b37afe1a）：verbs --json [--write] —— 能力清单（不动键鼠）
     if cmd == "selfcheck": return selfcheck_cmd()
     if cmd == "status": return status()
