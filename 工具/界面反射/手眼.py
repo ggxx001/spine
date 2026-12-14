@@ -442,39 +442,13 @@ def _ps_action(args):
 
 
 def _elevation_refusal(args, act):
-    """提权闸（fix-4 C2）：这条路径的真点击在 click_at → run_action，静态扫 token 看不见，
-    所以在 run_action 里补一次显式判定。判据只有一份：坐标.elevation_gate_hwnd。
-    目标解析：-Hwnd 优先；click/move/drag 按落点；其余（type/key/scroll）按前台（焦点窗口）。
+    """提权闸（fix-4 C2）：见 提权闸.elevation_refusal 的 docstring。
+
+    2026-12-14（act-handeye-god-module 十二层）实现搬进 提权闸.py（它体内只调 int/str + import 提权闸），
+    这里留同名转发，调用点未动。
     """
-    _moving = ("click", "rclick", "dbl", "move", "hover", "drag", "scroll", "type", "key")
-    if act not in _moving:
-        return None
-    try:
-        import 提权闸 as EG
-    except Exception as e:
-        return {"ok": False, "need_user": True, "reason": "unknown_elevation",
-                "why": "提权闸不可用（%s）——判不了就不动" % str(e)[:120], "via": "手眼"}
-    _h = 0
-    for _n in ("-Hwnd", "--hwnd"):
-        if _n in args:
-            try:
-                _h = int(str(args[args.index(_n) + 1]), 0)
-            except Exception:
-                _h = 0
-    if _h:
-        d = EG.for_hwnd(_h)
-    elif act in ("click", "move", "hover", "rclick", "dbl", "drag"):
-        try:
-            _x = int(str(args[args.index("-X") + 1]))
-            _y = int(str(args[args.index("-Y") + 1]))
-        except Exception:
-            _x = _y = None
-        d = EG.for_point(_x, _y) if (_x is not None and _y is not None) else EG.for_fg()
-    else:
-        d = EG.for_fg()
-    if d:
-        d.setdefault("via", "手眼")
-    return d
+    import 提权闸 as _EG2
+    return _EG2.elevation_refusal(args, act)
 
 
 def run_action(args, action=None):
