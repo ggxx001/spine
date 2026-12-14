@@ -11249,6 +11249,37 @@ def _dispatch_mismatch(verbs=None):
     return {"only_in_source": sorted(got - want), "only_in_table": sorted(want - got)}
 
 
+def _find_layer_of(d):
+    """把 目标.py 回执的 source 归到层名，写进 find 回执的 layer 字段（2026-11-28 A3）。
+
+    2026-12-14（core-main-impl-god-if 一层）：原先是 `_main_impl` 里的闭包 `_layer_of`，
+    零捕获，提出来即可单独调。web→web；uia/text/win32→name；template→template；其余原样。
+    """
+    s = str((d or {}).get("source") or "")
+    return "name" if s in ("uia", "text", "win32") else (s or "none")
+
+
+def _apply_min_score(d, lo=None):
+    """模板层分数下限：给了 `--min-score` 且回执 layer=template 而 score 低于线，就地改红。
+
+    2026-12-14（core-main-impl-god-if 一层）：原先是 `_main_impl` 里的闭包 `_score_gate`，
+    唯一捕获是模块级 `arg()`，提出后可直接调（`lo` 不给就自己读 argv）。
+    """
+    try:
+        _lo = float(lo) if lo is not None else (float(arg("--min-score") or 0) or None)
+    except Exception:
+        _lo = None
+    if _lo and isinstance(d, dict) and d.get("layer") == "template":
+        _sc = d.get("score")
+        if _sc is not None and float(_sc) < _lo:
+            d["ok"] = False
+            d["state"] = "refused"
+            d["reason"] = "template_low_score"
+            d["min_score"] = _lo
+            d["why"] = ("模板匹配分数 %.3f 低于下限 %.3f：不返回这个坐标" % (float(_sc), _lo))
+    return d
+
+
 def _main_impl():
     global MODE, _DRY_OB
     # 2026-11-22（独立验收 #222403 实测发现）：这里以前**没**设 DPI awareness。
@@ -11541,11 +11572,6 @@ def _main_impl():
         except Exception as _e:
             return False, "err:%s" % str(_e)[:60]
 
-    def _layer_of(d):
-        """把 目标.py 回执的 source 归到层名，写进 find 回执的 layer 字段（2026-11-28 A3）。
-        web→web；uia/text/win32→name；template→template；其余原样。"""
-        s = str((d or {}).get("source") or "")
-        return "name" if s in ("uia", "text", "win32") else (s or "none")
 
     if cmd == "act":
         # 2026-11-29（她问「脊髓能不能简便一些」）：一条命令 = 找 + 点（+ 验）。
@@ -11952,7 +11978,7 @@ def _main_impl():
                 _dw = _parse_json_blob(_b_w) or {}
                 if _rc_w == 0 and _dw.get("ok"):
                     _dw["by_auto"] = "web-first"
-                    _dw["layer"] = _layer_of(_dw)
+                    _dw["layer"] = _find_layer_of(_dw)
                     _dw["window_exe"] = _wexe
                     _dw.setdefault("state", "ok")
                     mark("查找", True, target=nm, src=_dw.get("source"), tier=_dw.get("tier"))
@@ -11960,20 +11986,7 @@ def _main_impl():
                 # 名字层没拿到唯一目标：继续走模板，回执里会带 by_auto_miss
             # A3 core：本地窗口默认名字层优先，模板只在名字层无果时兜底。
             # 2026-11-28.22：模板命中分数下限（任何来源的模板结果都过这道闸）
-        def _score_gate(_d):
-            try:
-                _lo = float(arg("--min-score") or 0) or None
-            except Exception:
-                _lo = None
-            if _lo and isinstance(_d, dict) and _d.get("layer") == "template":
-                _sc = _d.get("score")
-                if _sc is not None and float(_sc) < _lo:
-                    _d["ok"] = False; _d["state"] = "refused"
-                    _d["reason"] = "template_low_score"
-                    _d["min_score"] = _lo
-                    _d["why"] = ("模板匹配分数 %.3f 低于下限 %.3f：不返回这个坐标" % (float(_sc), _lo))
-            return _d
-        if not _template_first:
+            if not _template_first:
                 _args_n = ["resolve", "--by", "auto", "--name", nm, "--window", _w]
                 if arg("--type"): _args_n += ["--type", arg("--type")]
                 if arg("--cls"): _args_n += ["--cls", arg("--cls")]
@@ -11985,7 +11998,7 @@ def _main_impl():
                 _dn = _parse_json_blob(_b_n) or {}
                 if _rc_n == 0 and _dn.get("ok"):
                     _dn["by_auto"] = "name-first"
-                    _dn["layer"] = _layer_of(_dn)
+                    _dn["layer"] = _find_layer_of(_dn)
                     _dn.setdefault("state", "ok")
                     mark("查找", True, target=nm, src=_dn.get("source"), tier=_dn.get("tier"))
                     return 0, json.dumps(_dn, ensure_ascii=False)
@@ -12058,13 +12071,13 @@ def _main_impl():
                 _d2 = _parse_json_blob(_b2) or {}
             if _d2.get("ok"):
                 _d2["fallback"] = "name-layer"
-                _d2["layer"] = _layer_of(_d2)
+                _d2["layer"] = _find_layer_of(_d2)
                 _d2["note"] = "模板库没有/不适用这个窗口；按名字层（auto 判层）唯一命中"
                 mark("查找", True, target=nm, src="uia-name")
                 return 0, json.dumps(_d2, ensure_ascii=False)
             if _d2.get("candidates"):
                 _d2["fallback"] = "uia-name"
-                _d2["layer"] = _layer_of(_d2)
+                _d2["layer"] = _find_layer_of(_d2)
                 _d2["note"] = "模板库没有；UIA 名字有多个同名，不猜，候选交回"
                 mark("查找", False, target=nm, src="uia-name")
                 return _rc2, json.dumps(_d2, ensure_ascii=False)
@@ -12083,7 +12096,7 @@ def _main_impl():
             else:
                 _skipped.append("ocr")
         _d_last = _parse_json_blob(_b_f) or {}
-        _d_last = _score_gate(_d_last)
+        _d_last = _apply_min_score(_d_last)
         _rc_last = 0 if (_d_last.get("ok") and _rc_f == 0) else (_rc_f or 2)
         # 2026-11-28.58：find 失败也要给下一步。之前这里只回 reason:"failed"，
         # 干净会话拿到「没有同名元素」就只能自己乱试——跟 click/key 的拒绝保持一致。
