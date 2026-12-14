@@ -353,15 +353,39 @@ class 视图(object):
 _缓存 = [None, None]      # (key, 视图)
 
 
+# 2026-12-14（core-argv-rewrite-reentry 一层）：参数源可注入。
+# 默认 None = 读 sys.argv（生产路径一字未变）；谁要「拿一份独立 argv 调同一套解析」（外移
+# cmd_menu/plan_cmd、写回归、跑 plan 步做进程内复算），set_src(argv) 指过去，用完 set_src(None) 还原。
+# 只影响本模块的 取值/有/解析/位置；`脊髓统` 里那些直接 `sys.argv[...]` 的手扫点不在范围内。
+_SRC = None
+
+
+def src():
+    """当前参数源（None 表示跟随 sys.argv）。"""
+    return _SRC
+
+
+def set_src(argv=None):
+    """指一份独立 argv 当参数源；传 None 还原成跟随 sys.argv。返回旧值，便于 with 风格还原。"""
+    global _SRC
+    old, _SRC = _SRC, (None if argv is None else list(argv))
+    重置()
+    return old
+
+
 def 解析(argv=None):
-    """按 tuple(sys.argv) 缓存——_handle_apply / plan / --rel 展开会改写 sys.argv，
-    key 一变自动重解析；就地显式失效用 重置()。"""
+    """按 tuple(参数源) 缓存——_handle_apply / plan / --rel 展开会改写 sys.argv，
+    key 一变自动重解析；就地显式失效用 重置()。
+
+    参数源优先级：显式 `argv` 入参 > `set_src()` 定的 `_SRC` > `sys.argv`。
+    """
     import sys
-    src = list(sys.argv) if argv is None else list(argv)
-    key = tuple(src)
+    base = sys.argv if _SRC is None else _SRC
+    src_l = list(base) if argv is None else list(argv)
+    key = tuple(src_l)
     if _缓存[0] == key and _缓存[1] is not None:
         return _缓存[1]
-    v = 视图(src)
+    v = 视图(src_l)
     _缓存[0], _缓存[1] = key, v
     return v
 
