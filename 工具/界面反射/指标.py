@@ -1061,4 +1061,17 @@ def render(core, version="", pid=0, vision=None, spine=None, lease=None, jsonlin
     if _ls.get("warn"):
         L.append("# lease_metrics_warn %s" % str(_ls.get("warn"))[:200].replace("\n", " "))
 
+    # 2026-12-14（observability-handrolled-prometheus 第三层）：出口前自检一次形状。
+    # 不阻断（坏形状照样输出，Prometheus 忽略注释行），但把违规项写成注释留在正文里——
+    # 这样「格式坏了」不用等人去跑测试，抓一次 /metrics 就看得见。SPINE_METRICS_SHAPE_CHECK=0 关闭。
+    if os.environ.get("SPINE_METRICS_SHAPE_CHECK", "1") != "0":
+        try:
+            _r = check_prom_shape("\n".join(L))
+            if not _r.get("ok"):
+                _bad = {k: _r[k] for k in ("no_help", "no_type", "bad_type", "orphan", "bad_le")
+                        if _r.get(k)}
+                L.append("# shape_violation %s" % json.dumps(_bad, ensure_ascii=False)[:600])
+        except Exception as _e:
+            L.append("# shape_check_error %s" % str(_e)[:120].replace("\n", " "))
+
     return "\n".join(L) + "\n"
