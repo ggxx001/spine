@@ -11926,10 +11926,9 @@ def _main_impl(argv=None):
                 _rc2, _b_r = run_py("目标.py", *_rargs)
             _d_r = _last_json(_b_r) or {}
             if not _d_r.get("ok"):
-                return 2, json.dumps({"ok": False,
-                                      "why": "按名字解析失败：%s" % (_d_r.get("why") or str(_b_r)[:200]),
-                                      "source": _d_r.get("source"), "tier": _d_r.get("tier"),
-                                      "degraded": _d_r.get("degraded")}, ensure_ascii=False)
+                return _click_fail("按名字解析失败：%s" % (_d_r.get("why") or str(_b_r)[:200]),
+                                   source=_d_r.get("source"), tier=_d_r.get("tier"),
+                                   degraded=_d_r.get("degraded"))
             # 2026-11-28.16（不会的不硬闯）：OCR 认字本身有分数，低于 0.90 就当「没把握」，
             # 不点、交人。OCR 一次 2-4 秒，点错一次可能要她收拾半天，这笔账不划算。
             # --force 可以强行点（调试/已知就那一个字）。
@@ -12152,9 +12151,7 @@ def _main_impl(argv=None):
                 return _rc3, json.dumps(_d3, ensure_ascii=False)
             _ctr_c = _d_r.get("center") or []
             if len(_ctr_c) < 2:
-                return 2, json.dumps({"ok": False,
-                                      "why": "解析命中但没返回 center：%s" % json.dumps(_d_r, ensure_ascii=False)[:300]},
-                                     ensure_ascii=False)
+                return _click_fail("解析命中但没返回 center：%s" % json.dumps(_d_r, ensure_ascii=False)[:300])
             # 解析到的控件可能在屏幕外（资源管理器「详细信息窗格」这类折叠/超长窗常见）：
             # 直接报「元素在屏幕外」，比下面通用的坐标越界好排查。
             import ctypes as _ctc
