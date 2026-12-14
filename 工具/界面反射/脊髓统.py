@@ -4656,6 +4656,7 @@ def _attach_handle(d):
 # ==== 2026-11-27（keeper）：句柄扩展到全部动词 + 失效重定位（--refind） ====
 def _near_names(*a, **kw):
     """2026-12-14（core-monolith-scope-creep 十八层）：实现搬进 文字相似.near_names，这里留同名转发。"""
+    import 文字相似
     return 文字相似.near_names(*a, **kw)
 
 
@@ -9076,6 +9077,7 @@ def _svc_call(path, body=None, timeout=60):
 
 def _brief(*a, **kw):
     """2026-12-14（core-monolith-scope-creep 十八层）：实现搬进 文字相似.brief，这里留同名转发。"""
+    import 文字相似
     return 文字相似.brief(*a, **kw)
 
 
