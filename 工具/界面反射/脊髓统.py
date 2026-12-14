@@ -12463,6 +12463,18 @@ def _main_impl(argv=None):
         else:
             d6["effect"] = "none"
         d6["ident_changed"] = bool(ident_changed)
+        # 2026-12-14：把喂给判决的实参原样记进回执。
+        # 为什么：G8 想验「main() 有没有把实参喂对」，但它走抓屏、要构造十余份假状态才能
+        # 让 ok 走到目标分支；有了这个字段，测试只需断言 verdict_args 与场景语义一致，
+        # 不必再靠像素/焦点去反猜判决吃到了什么。
+        d6["verdict_args"] = {
+            "pixel_changed": bool(_changed_any),
+            "ident_changed": bool(ident_changed),
+            "focus_only": bool(focus_only),
+            "into_typed": bool(_into_typed),
+            "focus_is_at_point": bool(_focus_is_at_point),
+            "rc_ok": bool(rc6 == 0),
+        }
         # **唯一判决入口**：click / rclick / dbl 一律走 _点击ok（verb 自带的补充证据经 extra_ok 传进来）。
         d6["ok"] = _点击ok(d6, rc6, pixel_changed=_changed_any, ident_changed=ident_changed,
                            focus_only=focus_only, into_typed=_into_typed,
