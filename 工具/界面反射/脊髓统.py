@@ -4643,14 +4643,17 @@ def _ancestors(hwnd, max_depth=8):
 
 
 def _hwnd_pid(hwnd):
-    """窗口所属进程 pid（0 表示查不到）。"""
+    """窗口所属进程 pid（0 表示查不到）。转发 坐标.pid_of_hwnd——ctypes 直调只留那一份。
+
+    2026-12-14（core-monolith-scope-creep 八层）：原来自己调 GetWindowThreadProcessId。
+    这里用函数内 import（这个文件历来如此），拿不到就回 0 并**留一条日志**——
+    静默返回 0 会让 `hwnd_is_target` 判成「不是目标窗口」，那种失败很难查。
+    """
     try:
-        import ctypes as _ct
-        from ctypes import wintypes as _wt
-        _pid = _wt.DWORD(0)
-        _ct.windll.user32.GetWindowThreadProcessId(_ct.c_void_p(int(hwnd)), _ct.byref(_pid))
-        return int(_pid.value)
-    except Exception:
+        import 坐标 as _XY
+        return int(_XY.pid_of_hwnd(int(hwnd)))
+    except Exception as _e:
+        log("hwnd_pid 转发失败 hwnd=%r：%s" % (hwnd, str(_e)[:60]))
         return 0
 
 
