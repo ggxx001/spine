@@ -2110,6 +2110,20 @@ def _same_after_click(el, hit_after):
     return _ha, _same
 
 
+# 2026-12-14（core-click-dual-evidence-chain 第二层）：CDP 选择器路**不过** `验收关卡`，
+# 这不是漏做，而是那条关卡的判据（窗口身份 pid/hwnd/build + 像素归属/稳定绿 + 整窗差分）在网页壳里
+# 一条都拿不到——DOM 命中（hit_after/hit_same）不等于「屏幕上那个像素变了」。这里显式写「不适用」，
+# 让读回执的人看到「没验收过」，而不是像以前那样以为「验收过了、只是没写出来」。
+# 级别「不适用」沿用 `_验收关卡` 对 arg_gate 的同一口径：既不说绿（没执行过判据），也不算红。
+WEB_NO_GATE = {
+    "验收": {
+        "verb": "click", "pass": None, "级别": "不适用",
+        "why": ("CDP 选择器路：只有 DOM 命中证据（hit_after/hit_same），没有窗口身份与像素归属；"
+                "动作类判据不适用 —— 「没验收」不等于「验收通过」"),
+    }
+}
+
+
 def web_click_selector(win, css_sel, dry=True):
     """按 CSS 选择器 CDP 直点（2026-11-28.33）。只对网页壳有效，点前 STOP 检查照旧。"""
     t0 = time.perf_counter()
@@ -2167,7 +2181,7 @@ def web_click_selector(win, css_sel, dry=True):
     _ha, _same = _same_after_click(el, hit_after)
     return dict(base, dry=False, clicked=True, click_via="cdp", at=center,
                 css_point=[round(css[0], 1), round(css[1], 1)],
-                hit_after=_ha, hit_same=_same, ms=_ms(t0))
+                hit_after=_ha, hit_same=_same, ms=_ms(t0), **WEB_NO_GATE)
 
 
 def web_type(win, text, selector=None):
