@@ -39,6 +39,7 @@ sys.path.insert(0, HERE)
 import 视觉契约 as VC   # 2026-12-13：模板通道的超时/回执形状/失败分类收口（叶子模块）
 import 抓屏  # 2026-12-13（sense-screenshot-three-impls）：抓屏唯一实现（叶子模块）
 import 图哈希  # 债 flow-phash-duplicated-from-spine：hash 唯一实现在 图哈希.py
+import 窗口表  # 2026-12-14（act-handeye-god-module 十三层）：client_roi 的实现搬去那里
 VIA = "template"        # 三出口统一用 via 区分：ocr-cli / worker / template
 
 def log(m): print(m, flush=True)
@@ -121,34 +122,11 @@ def grab_array():
 
 
 def client_roi(x, y):
-    """点击点所在顶层窗口的客户区 (x0,y0,x1,y1)，物理像素。
-    返回 (roi, roi_src, window_title)；取不到就退回整屏并标 roi_src="screen"（不装作拿到了 ROI）。"""
-    try:
-        import ctypes
-        from ctypes import wintypes
-        u = ctypes.windll.user32
-        hwnd = u.WindowFromPoint(wintypes.POINT(int(x), int(y)))
-        root = u.GetAncestor(hwnd, 2)   # GA_ROOT
-        if root:
-            hwnd = root
-        rc = wintypes.RECT()
-        if not u.GetClientRect(hwnd, ctypes.byref(rc)):
-            raise ValueError("GetClientRect failed")
-        w, h = rc.right - rc.left, rc.bottom - rc.top
-        if w <= 0 or h <= 0:
-            raise ValueError("empty client rect")
-        tl = wintypes.POINT(0, 0)
-        u.ClientToScreen(hwnd, ctypes.byref(tl))
-        n = u.GetWindowTextLengthW(hwnd)
-        buf = ctypes.create_unicode_buffer(n + 2)
-        u.GetWindowTextW(hwnd, buf, n + 2)
-        return (tl.x, tl.y, tl.x + w, tl.y + h), "client", buf.value
-    except Exception:
-        try:
-            sw, sh = ImageGrab.grab(all_screens=True).size
-        except Exception:
-            sw, sh = 2560, 1440
-        return (0, 0, sw, sh), "screen", ""
+    """点击点所在顶层窗口的客户区 (x0,y0,x1,y1)，物理像素。2026-12-14（act-handeye-god-module 十三层）
+
+    实现搬进 窗口表.client_roi（ctypes 几何 + 取不到时退整屏）；这里留同名转发，调用点未动。
+    """
+    return 窗口表.client_roi(x, y)
 
 
 
