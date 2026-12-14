@@ -9903,43 +9903,11 @@ def verbs_cmd():
 def _os_parse(raw):
     """拆 `os` 的 argv：子命令 + `--danger` 取值，顺手判重复与多余位置参数。
 
-    返回 (sub, danger, (rc, body)|None)。子命令只认 status / capabilities；
-    `danger is None` 表示没给 `--danger`，`""` 表示给了但没值（交给 bad_danger 判）。
+    返回 (sub, danger, (rc, body)|None)。
+    2026-12-14 core-monolith-scope-creep 第二十七层：实现搬进 能力表.os_parse，这里只转发。
     """
-    sub, danger, i, seen, n = "", None, 0, {}, len(raw)
-    _HINT = ("用法：python 脊髓统.py os status ｜ "
-             "python 脊髓统.py os capabilities [--json] [--danger 级] [--table]")
-    while i < n:
-        t = raw[i]
-        if not t.startswith("-"):
-            if i == 0:
-                sub = t
-                i += 1
-                continue
-            return "", None, (2, json.dumps(
-                {"ok": False, "verb": "os", "arg_gate": True, "reason": "unexpected_positional",
-                 "got": t, "state": "no_effect", "rc": 2, "hint": _HINT,
-                 "why": "os 只认一个子命令（status / capabilities），多了这个位置参数：%s" % t},
-                ensure_ascii=False))
-        name, eq, val = t[2:].partition("=")
-        seen[name] = seen.get(name, 0) + 1
-        if name == "danger":
-            if eq:
-                danger = val
-            elif i + 1 < n and not raw[i + 1].startswith("-"):
-                danger = raw[i + 1]
-                i += 1
-            else:
-                danger = ""
-        i += 1
-    dup = sorted(k for k, c in seen.items() if c > 1)
-    if dup:
-        return "", None, (2, json.dumps(
-            {"ok": False, "verb": "os", "arg_gate": True, "reason": "duplicate_arg",
-             "duplicate": ["--" + k for k in dup], "state": "no_effect", "rc": 2, "hint": _HINT,
-             "why": "同一个参数给了不止一次：%s" % " ".join("--" + k for k in dup)},
-            ensure_ascii=False))
-    return sub, danger, None
+    from 能力表 import os_parse
+    return os_parse(raw)
 
 
 def _os_capabilities(danger, raw, hint):
