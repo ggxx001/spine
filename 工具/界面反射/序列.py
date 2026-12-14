@@ -2807,6 +2807,17 @@ def run_task(task_id, steps, resume=False):
             raise _TrueSourceWriteFault(
                 "步 %d 记 human_required 状态失败：%s" % (i, e),
                 step=i, verb=norm["verb"], executed=False) from e
+        # 2026-12-14（flow-two-recovery-drivers 二层）：交人时把 tracker 的连续失败数一并写进
+        # note——「因为是第 3 次失败才交人」和「第一次失败就交人」是完全不同的处置依据，
+        # 而原来 progress 行只有 why、看不出这一点。**只读不据此停**（任务模式仍是失败即交人）。
+        try:
+            _sn = tr.snapshot() if tr is not None else {}
+            _cn = int(_sn.get("consecutive") or 0)
+            if _cn > 1:
+                note = ("%s｜连续失败 %d 次（同目标 %s）" %
+                        (note or "", _cn, _sn.get("target_fails") or {}))
+        except Exception:
+            pass
         T.append_progress(task_id, _progress_row(
             "human_required", "permission_or_stop", "human_required", norm, i, why,
             note=note))
