@@ -3378,7 +3378,12 @@ def _ocr_resolve(want, window_title="", exact=False, *,
     2026-12-14（core-monolith-scope-creep 十二层）：三个跨界依赖改成**可注入**——
     `pick_window` / `trace_recall` / `find_text`，不传就用原来的 目标.pick_window、
     轨迹.recall、识屏.find_text。注入之后这个函数能脱离真实窗口与 OCR 引擎单测，
-    也为将来整块搬出脊髓统铺路（搬走时不用把三个模块跟着搬）。"""
+    也为将来整块搬出脊髓统铺路（搬走时不用把三个模块跟着搬）。
+
+    2026-12-14（十五层，搬之前的账）：整段搬走还差**三个本模块名字**——`_low_conf`、
+    `_low_conf_why`、`_receipt_api_version`（都是 脊髓统 里的模块级函数，不是在函数体内的局部）。
+    这三个要么一起搬、要么也做成可注入；加上 100 行的体量和「识屏 是本模块自己 import 的」，
+    所以这一轮没有动它，先把账写在这里。"""
     try:
         import 识屏 as _OCR
         import 目标 as _T
