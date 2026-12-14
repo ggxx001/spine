@@ -357,6 +357,8 @@ _缓存 = [None, None]      # (key, 视图)
 # 默认 None = 读 sys.argv（生产路径一字未变）；谁要「拿一份独立 argv 调同一套解析」（外移
 # cmd_menu/plan_cmd、写回归、跑 plan 步做进程内复算），set_src(argv) 指过去，用完 set_src(None) 还原。
 # 只影响本模块的 取值/有/解析/位置；`脊髓统` 里那些直接 `sys.argv[...]` 的手扫点不在范围内。
+import sys  # 2026-12-14：`原始()` 要读 sys.argv。这个模块此前只在函数内零散 import，文件级没有
+
 _SRC = None
 
 
@@ -371,6 +373,17 @@ def set_src(argv=None):
     old, _SRC = _SRC, (None if argv is None else list(argv))
     重置()
     return old
+
+
+def 原始():
+    """当前参数源**整条 argv 的副本**（含 argv[0]）。要走「按位置扫全表」的调用方用这个。
+
+    2026-12-14（core-argv-rewrite-reentry 四层）：`脊髓统.py` 里还有若干处直接写
+    `sys.argv[i]`/`enumerate(sys.argv)` 做「动词识别」或「记录原始参数」。它们**不该**改成
+    读这里——识别动词本来就是入口的职责，注入对这个场景没意义。但将来如果把 `cmd_menu`
+    这类块整块外移，它需要一条完整的 argv，那时读 `原始()` 才跟 `set_src()` 对得上。
+    """
+    return list(_SRC) if _SRC is not None else list(sys.argv)
 
 
 def 解析(argv=None):
