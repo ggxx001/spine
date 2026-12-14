@@ -6,6 +6,7 @@
 这两件纯计算，门槛仍由调用方给（它们各自服务不同档位，不在这里统一）。
 """
 import difflib
+import json
 import os
 import re
 
@@ -112,7 +113,14 @@ def near_names(want, k=5):
     _p = os.environ.get("SPINE_LIB") or os.path.join(HERE, "学习到的元素.json")
     try:
         _items = json.load(open(_p, encoding="utf-8")).get("items", [])
-    except Exception:
+    except Exception as _e:
+        # 2026-12-14：原来静默 return []，与「库里确实没有相近名」无法区分——
+        # 本函数曾因缺 import json 一直是空表，没人发现。留一行 stderr 说明读失败。
+        try:
+            import sys as _sys
+            _sys.stderr.write("[文字相似.near_names] 读元素库失败 %s: %s\n" % (_p, _e))
+        except Exception:
+            pass
         return []
     _names = sorted({str(_i.get("name")) for _i in _items
                      if _i.get("name") and str(_i.get("name")) != "?"})
