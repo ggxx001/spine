@@ -114,3 +114,66 @@ def points(im0, im1, cap=64, thr=THR_PIXEL):
             seen.append(p)
     return seen, {"mode": "strided+grid", "total": total, "bbox": list(bb),
                   "stride": round(stride, 2), "grid_step": step, "picked": len(seen)}
+
+
+def img_diff(im0, im1, min_ratio=None, min_block=None, near=None):
+    """两张缩略图的差异是否「够大」：{significant, ratio, changed_px, bbox, size}。
+
+    判据两条取或（实现见 `画面差.stats`）：变化像素占比 ≥0.15%；或变化区域 ≥12×12 且像素数 ≥40。
+    只按比例，长列表里一行字的变化会被稀释；只按包围盒，闪烁光标会被放大成「变了」。
+
+    2026-12-14（债 core-pixel-diff-clones）：像素算术与阈值默认值都搬进 `画面差.py`，
+    本函数只剩「近/远怎么分区」这条业务规则。分区理由见下（2026-12-01 t2）：
+    给 near=(l,t,r,b) 就把变化拆两区，各带 changed_px / bbox / significant——旧版只给一个聚合
+    bbox，「菜单在落点外弹出 / 标题栏刷新 / 落点内真变了」三种情况全塞进一个 far 标志里，
+    回执只能笼统喊「坐标偏了」。注意分区里的 significant 仍按**全图**面积比，不是按分区自身面积。
+    """
+    # 2026-12-14（core-monolith-scope-creep 三层）：从 脊髓统._img_diff 原样搬来，只把两个默认值
+    # 改成 None 现读，这样同进程改 env（SHRE_MIN_RATIO / SHRE_MIN_BLOCK）立刻生效。
+    if min_ratio is None:
+        min_ratio = MIN_RATIO
+    if min_block is None:
+        min_block = MIN_BLOCK
+    out = {"significant": False, "ratio": 0.0, "changed_px": 0, "bbox": [0, 0], "size": [0, 0]}
+    if im0 is None or im1 is None:
+        return out
+    if im0.size != im1.size:
+        out.update({"significant": True, "ratio": 1.0, "reason": "size",
+                    "bbox": [0, 0, im1.size[0], im1.size[1]], "size": [im1.size[0], im1.size[1]]})
+        return out
+    try:
+        g = mask(im0, im1)
+        if g is None:
+            return out
+        st = stats(g, min_ratio, min_block)
+        out.update({"ratio": st["ratio"], "changed_px": st["changed_px"],
+                    "bbox": st["bbox"], "size": st["size"], "significant": st["significant"]})
+        if near:
+            _full_area = float(max(1, g.size[0] * g.size[1]))
+
+            def _zone(img, ox=0, oy=0):
+                # min_ratio 传 0：只要计数与包围盒，显著性按**全图**面积另算（保持原口径）
+                z = stats(img, 0.0, min_block)
+                bb = z["bbox"]
+                zc, zw, zh = z["changed_px"], bb[2], bb[3]
+                return {"changed_px": zc,
+                        "bbox": ([bb[0] + ox, bb[1] + oy, zw, zh] if (zw or zh) else [0, 0, 0, 0]),
+                        "significant": bool(zc and (zc / _full_area >= min_ratio or
+                                                    (zw >= min_block and zh >= min_block
+                                                     and zc >= MIN_PX)))}
+
+            try:
+                nl, nt, nr, nb = [int(v) for v in near]
+                nl, nt = max(0, nl), max(0, nt)
+                nr, nb = min(g.size[0], nr), min(g.size[1], nb)
+                if nr > nl and nb > nt:
+                    out["near"] = _zone(g.crop((nl, nt, nr, nb)), nl, nt)
+                    _far_img = g.copy()
+                    _far_img.paste(0, (nl, nt, nr, nb))
+                    out["far"] = _zone(_far_img)
+                    out["near_box"] = [nl, nt, nr - nl, nb - nt]
+            except Exception as e2:
+                out["zone_error"] = str(e2)[:60]
+    except Exception as e:
+        out["error"] = str(e)[:80]
+    return out
