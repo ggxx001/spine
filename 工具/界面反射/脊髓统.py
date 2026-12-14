@@ -12248,7 +12248,11 @@ def _main_impl(argv=None):
         # 还报 ok。现在替换后的值走 宏.py 同一道 gate ②（_ph_fill 之后、发动作之前，宏.py:1213），
         # 危险值在闸上被 rc=2 拦，和直接调 宏.py 完全一样。
         # 2026-12-13：这段 `enumerate(sys.argv)` 手扫并进唯一解析入口（重复旗标→多次()）。
-        for _v in _VP.解析().多次("set"):
+        # 2026-12-14：`解析().多次("set")` 那次改造把 `_set_vals` 这个变量删漏了——
+        # 下面 :12333 还在用它核对「--set 有没有进子回执的 params」，于是 macro 走到那里
+        # 必 NameError（全文件 3 处使用、0 处定义）。这里把结果留一份给校验段。
+        _set_vals = list(_VP.解析().多次("set"))
+        for _v in _set_vals:
             _ma += ["--set", _v]
         if has("--force"):
             _ma.append("--force")
