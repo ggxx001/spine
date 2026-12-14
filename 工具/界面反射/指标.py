@@ -790,6 +790,12 @@ def render(core, version="", pid=0, vision=None, spine=None, lease=None, jsonlin
         req_win = _req_win.snapshot()
         exec_win = _exec_win.snapshot()
         http_win = _http_win.snapshot()
+    # 2026-12-14（observability-handrolled-prometheus 十二层）：这九个裸命名分位**刻意保留**，
+    # 不是忘删——`_测试_指标_20261205.py:502-503` 的压测对账要读
+    # `spine_http_request_duration_seconds_p50/_p95` 跟 CLI 侧自算的 p95 比（cli_p95 vs srv_p95）。
+    # 删了它，那条「服务端 p95 是否超 LATENCY_P95_LIMIT_S」的对账就没有服务端读数了。
+    # 与 histogram 的 `_bucket{le=…}` 并存：前者是「最近 256 次」的固定样本窗，后者是累计桶计数，
+    # 两者口径不同（`check_prom_shape` 抓不住这类差异），读的人自己选。
     req_p50 = _rank(req_win, 0.50) or 0.0
     req_p95 = _rank(req_win, 0.95) or 0.0
     exec_p50 = _rank(exec_win, 0.50) or 0.0
