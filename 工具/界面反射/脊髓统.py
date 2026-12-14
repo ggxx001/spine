@@ -10828,6 +10828,53 @@ def os_cmd():
     return (0 if doc["ok"] else 1), json.dumps(doc, ensure_ascii=False)
 
 
+def _xglobals_audit(src=None, path=None):
+    """跨动词全局的**读点账**：每个登记过的名字被读几次、写几次、在哪几行。
+
+    2026-12-14（core-globals-cross-verb-state 第三层）：`_XGLOBALS` 登记表管的是**写**——
+    `_setg()` 是唯一写入口，未登记的名字写不进去。但**读**侧一直是裸名，谁在读、读几处，
+    没有任何地方能查。这里只报账：`{名字: {"load": [(行, 函数), ...], "store": [...], "why": ...}}`。
+
+    `store` 里除了 `_setg("X", ...)` 那个写点，还会把 `global X` 声明行一并列出（那是
+    「这个函数打算写它」的证据）。`src` 不给就读 `path`（默认本文件）。
+    """
+    import ast as _ast
+    import io as _io
+    import os as _os
+    p = path or _os.path.abspath(__file__)
+    text = src if src is not None else _io.open(p, encoding="utf-8").read()
+    tree = _ast.parse(text)
+    names = set(_XGLOBALS) if isinstance(_XGLOBALS, dict) else set()
+    out = {n: {"load": [], "store": [], "why": (_XGLOBALS.get(n) or {}).get("why", "")} for n in names}
+    for fn_node in [f for f in tree.body if isinstance(f, (_ast.FunctionDef, _ast.AsyncFunctionDef))]:
+        for sub in _ast.walk(fn_node):
+            if isinstance(sub, _ast.Name) and sub.id in names:
+                key = "load" if isinstance(sub.ctx, _ast.Load) else "store"
+                out[sub.id][key].append((getattr(sub, "lineno", 0), fn_node.name))
+            elif isinstance(sub, _ast.Global):
+                for g in sub.names:
+                    if g in names:
+                        out[g]["store"].append((getattr(sub, "lineno", 0), fn_node.name + "（global 声明）"))
+            # 2026-12-14：读侧大量走「字符串访问」——`globals()["X"]` 与 `globals().get("X")`，
+            # 纯 Name 扫描看不见它们（探针一开始就因此报「全表读点 4」，把 10 个全局读成几乎没人读）。
+            elif isinstance(sub, _ast.Subscript):
+                _sl = sub.slice
+                if isinstance(_sl, _ast.Constant) and _sl.value in names:
+                    out[_sl.value]["load"].append((getattr(sub, "lineno", 0), fn_node.name + "（globals[]）"))
+            elif isinstance(sub, _ast.Call) and sub.args:
+                _f = sub.func
+                if isinstance(_f, _ast.Attribute) and _f.attr in ("get", "setdefault"):
+                    _a0 = sub.args[0]
+                    if isinstance(_a0, _ast.Constant) and _a0.value in names:
+                        out[_a0.value]["load"].append((getattr(sub, "lineno", 0), fn_node.name + "（globals.get）"))
+    # 2026-12-14：读 0 写 0 = 登记了但全仓没人用（`_RES_SAME`/`_REL_SRC`/`_REL_FRAC` 就是这三个）。
+    # 不自动删——「登记表里为什么有它」可能是历史原因，删前要人确认；这里只标 dead 让人看得见。
+    for _n in list(out):
+        if not out[_n]["load"] and not out[_n]["store"]:
+            out[_n]["dead"] = True
+    return out
+
+
 def _scope_stats(src=None, path=None, top_n=8):
     """本文件的体量账：总行数 / 顶层函数数 / 最大 top_n 个函数 / 「只被调用 ≤1 次」的薄壳。
 
