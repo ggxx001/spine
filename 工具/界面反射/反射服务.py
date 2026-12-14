@@ -3922,11 +3922,27 @@ class H(BaseHTTPRequestHandler):
                 self._send({"ok": False, "error": "指标模块未加载：" + _METRICS_ERR}, 500)
                 return
             try:
-                body = _METRICS.render(_core_snap(), version=VERSION, pid=os.getpid(),
+                _txt = _METRICS.render(_core_snap(), version=VERSION, pid=os.getpid(),
                                        vision=_vision_metrics_state(),
                                        spine=_spine_metrics_state(),
                                        lease=_lease_metrics_state(),
-                                       jsonline=_jl_stats()).encode("utf-8")
+                                       jsonline=_jl_stats())
+                # 2026-12-14（observability-handrolled-prometheus 三层）：形状自检接到出口上——
+                # 只在**坏**的时候往文本最前面塞一行注释（Prometheus 允许 # 注释），不改任何样本行。
+                # 这样「/metrics 的形状坏了」在端点上自己会说话，不用人工跑测试才发现。
+                _bad = ""
+                try:
+                    _sh = _METRICS.check_prom_shape(
+                        _txt if isinstance(_txt, str) else "\n".join(_txt))
+                    if not _sh.get("ok"):
+                        _bad = ("# spine_metrics_shape_bad "
+                                "samples=%s help=%s type=%s no_help=%d orphan=%d le=%s\n"
+                                % (_sh.get("samples"), _sh.get("help"), _sh.get("type"),
+                                   len(_sh.get("no_help") or []), len(_sh.get("orphan") or []),
+                                   (",".join((_sh.get("bad_le") or [])[:2]) or "-")))
+                except Exception as _e_sh:
+                    _bad = "# spine_metrics_shape_check_error %s\n" % str(_e_sh)[:120]
+                body = ((_bad + _txt) if isinstance(_txt, str) else "\n".join([_bad.rstrip("\n")] + list(_txt))).encode("utf-8")
             except Exception as e:
                 self._send({"ok": False, "error": "指标渲染失败：" + repr(e)[:300]}, 500)
                 return
