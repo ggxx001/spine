@@ -76,13 +76,49 @@ def main():
     print("带 why/reason 的 _json 出口 %d 个；不带 %d 个"
           % (len(json_exits) - len(anon), len(anon)))
 
+    # ── 构造器出口：`resolve` 里有 2 处 return _l0_receipt(...)、1 处 return _resolve_tpl(...)。
+    # 它们不是 dict 字面量，光扫调用点看不出有没有 ok，得进到构造器自己体内看。
+    ctor_fails = []
+    for cname in ("_l0_receipt", "_resolve_tpl"):
+        cf = next((n for n in ast.walk(tree)
+                   if isinstance(n, ast.FunctionDef) and n.name == cname), None)
+        if cf is None:
+            ctor_fails.append("%s 不存在（出口名写了但函数没了？）" % cname)
+            continue
+        inner = [n for n in ast.walk(cf) if isinstance(n, ast.Call)
+                 and (getattr(n.func, "id", None) == "_json")]
+        if not inner:
+            ctor_fails.append("%s 里没有 _json 调用，出口形状变了" % cname)
+            continue
+        has_ok = False
+        for c in inner:
+            kws = [k.arg for k in c.keywords if k.arg]
+            if "ok" in kws:
+                has_ok = True
+            if c.args:
+                a0 = c.args[0]
+                if isinstance(a0, ast.Dict):
+                    if any(isinstance(k, ast.Constant) and k.value == "ok" for k in a0.keys):
+                        has_ok = True
+                # `_json(dict(base, ok=True, ...))` 这种：ok 藏在内层 dict() 调用的 keyword 里
+                elif isinstance(a0, ast.Call) and getattr(a0.func, "id", None) == "dict":
+                    if any(k.arg == "ok" for k in a0.keywords):
+                        has_ok = True
+        if not has_ok:
+            ctor_fails.append("%s 的回执里没有 ok" % cname)
+    if ctor_fails:
+        for f in ctor_fails:
+            fails.append(f)
+    else:
+        print("构造器出口 _l0_receipt / _resolve_tpl 都带 ok")
+
     total = 2 + (len(missing_ok) or 1)
     if fails:
         for f in fails:
             print("[FAIL]", f)
         print("结论：%d 项不符" % len(fails))
         return 1
-    print("PASS 2/2（出口数 %d、每出口都有 ok）" % len(rets))
+    print("PASS 3/3（出口数 %d、每 _json 出口有 ok、两个构造器出口有 ok）" % len(rets))
     return 0
 
 
