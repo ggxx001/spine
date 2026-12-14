@@ -11200,6 +11200,55 @@ def os_cmd():
     return (0 if doc["ok"] else 1), json.dumps(doc, ensure_ascii=False)
 
 
+def _dispatch_table(fn_name="_main_impl", src=None):
+    """`{动词: 该分支的行数}` —— 主分派 if/elif 链的静态账（**只在读源码时算，不参与运行**）。
+
+    2026-12-14（core-main-impl-god-if）：`_main_impl` 是一条两千多行的 `if cmd == "…"` 链，
+    没有表、没有登记、加一个动词要在两千行里找位置。这里先把「有哪些分支、各占多少行」变成可查的数，
+    让「哪个分支该抽出去」有依据；**分派顺序仍是源码的书写顺序**，本函数不接管任何判定。
+
+    未识别的 test 形状（如 `if cmd in (...)`）不计入；要统计它们得先统一写法。
+    """
+    import ast as _ast
+    import io as _io
+    path = src or __file__
+    try:
+        tree = _ast.parse(_io.open(path, encoding="utf-8").read())
+    except Exception:
+        return {}
+    out = {}
+    for node in _ast.walk(tree):
+        if not isinstance(node, _ast.FunctionDef) or node.name != fn_name:
+            continue
+        for sub in _ast.walk(node):
+            if not isinstance(sub, _ast.If):
+                continue
+            t = sub.test
+            if isinstance(t, _ast.Compare) and isinstance(t.left, _ast.Name) \
+                    and t.left.id == "cmd" and len(t.comparators) == 1 \
+                    and isinstance(t.comparators[0], _ast.Constant) \
+                    and isinstance(t.comparators[0].value, str):
+                name = t.comparators[0].value
+                out[name] = max(out.get(name, 0), sub.end_lineno - sub.lineno + 1)
+    return out
+
+
+def _dispatch_mismatch(verbs=None):
+    """分派链里的动词 vs 能力表登记的动词，差集 `{only_in_source, only_in_table}`。
+
+    `verbs` 不给就用 能力表.verbs()（失败则空表，只报源码侧）。
+    """
+    got = set(_dispatch_table())
+    if verbs is None:
+        try:
+            import 能力表 as _CT
+            verbs = [r.get("verb") if isinstance(r, dict) else r for r in getattr(_CT, "_ROWS", [])]
+        except Exception:
+            verbs = []
+    want = {str(v) for v in (verbs or ()) if v}
+    return {"only_in_source": sorted(got - want), "only_in_table": sorted(want - got)}
+
+
 def _main_impl():
     global MODE, _DRY_OB
     # 2026-11-22（独立验收 #222403 实测发现）：这里以前**没**设 DPI awareness。
