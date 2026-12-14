@@ -138,7 +138,7 @@ def verdict(im0, im1, rect, hwnd, cap=None, thr=None, knobs=None):
             return out
     if _size_note:
         out["size_note"] = _size_note
-    pts, samp = _changed_points(im0, im1, cap=cap, thr=thr)
+    pts, samp = changed_points(im0, im1, cap=cap, thr=thr)
     out["sampling"] = samp
     if not pts:
         _mode = samp.get("mode")
