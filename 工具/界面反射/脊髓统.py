@@ -11200,6 +11200,33 @@ def os_cmd():
     return (0 if doc["ok"] else 1), json.dumps(doc, ensure_ascii=False)
 
 
+def _scope_stats(src=None, path=None, top_n=8):
+    """本文件的体量账：总行数 / 顶层函数数 / 最大 top_n 个函数 / 「只被调用 ≤1 次」的薄壳。
+
+    2026-12-14（core-monolith-scope-creep 一层）：这个文件有多大、哪几个函数在吃行数、
+    哪些函数只被叫一次（薄壳，可内联或外移），原来只能靠人肉数。这里只**报账**，不动任何代码。
+
+    返回 {lines, funcs, biggest:[(name, 行数, 调用次数, 起始行)], singles:[同结构]}。
+    `src` 不给就读 `path`（默认本文件）；调用次数用「名字紧跟左括号」在本文件里数，含定义行之外的引用。
+    """
+    import ast as _ast
+    import io as _io
+    import os as _os
+    import re as _re
+    p = path or _os.path.abspath(__file__)
+    text = src if src is not None else _io.open(p, encoding="utf-8").read()
+    tree = _ast.parse(text)
+    tops = [n for n in tree.body if isinstance(n, _ast.FunctionDef)]
+    rows = []
+    for n in tops:
+        cnt = len(_re.findall(r"(?<![\w.])%s\(" % _re.escape(n.name), text))
+        rows.append((n.name, n.end_lineno - n.lineno + 1, cnt, n.lineno))
+    biggest = sorted(rows, key=lambda r: -r[1])[:max(1, int(top_n))]
+    singles = sorted([r for r in rows if r[2] <= 1], key=lambda r: -r[1])
+    return {"lines": len(text.split("\n")), "funcs": len(tops),
+            "biggest": biggest, "singles": singles}
+
+
 def _dispatch_table(fn_name="_main_impl", src=None):
     """`{动词: 该分支的行数}` —— 主分派 if/elif 链的静态账（**只在读源码时算，不参与运行**）。
 
