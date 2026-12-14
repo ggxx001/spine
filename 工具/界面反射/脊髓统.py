@@ -5662,21 +5662,9 @@ def _hash_region(box):
         return None, None
 
 
-def _win_rect(hwnd):
-    """窗口整幅矩形（物理像素）；拿不到返回 None。
-
-    2026-12-06：改成走 坐标.window_rect——**不再把 left/top 夹到 0**。副屏挂在主屏左侧/上方时
-    窗口坐标本来就是负的，夹 0 会把「相对窗口」的偏移和落点一起算错（而且错得很像成功）。
-    """
-    try:
-        box = _XY.window_rect(hwnd) if _XY is not None else None
-        if not box:
-            return None
-        if box[2] - box[0] < 40 or box[3] - box[1] < 30:
-            return None
-        return box
-    except Exception:
-        return None
+def _win_rect(*a, **kw):
+    """2026-12-14（core-monolith-scope-creep 九层）：实现搬进 像素判据.win_rect，这里转发。"""
+    return 像素判据.win_rect(*a, **kw)
 
 
 def _wtitle(hwnd):
@@ -5755,134 +5743,19 @@ def _pix_knobs():
     return max(8, min(2048, _c)), max(1, min(120, _t))
 
 
-def _win_root(hwnd):
-    import ctypes
-    try:
-        return int(ctypes.windll.user32.GetAncestor(ctypes.c_void_p(int(hwnd)), 2) or 0)
-    except Exception:
-        return 0
+def _win_root(*a, **kw):
+    """2026-12-14（core-monolith-scope-creep 九层）：实现搬进 像素判据.win_root，这里转发。"""
+    return 像素判据.win_root(*a, **kw)
 
 
-def _win_probe(hwnd):
-    """一个窗口的可判属性，子窗也用同一套（可见/矩形/类名/pid/层级位/父窗/根窗）。"""
-    import ctypes
-    from ctypes import wintypes
-    u = ctypes.windll.user32
-    h = int(hwnd)
-    if not h:
-        return None
-    try:
-        if not u.IsWindowVisible(ctypes.c_void_p(h)):
-            return None
-        r = wintypes.RECT()
-        if not u.GetWindowRect(ctypes.c_void_p(h), ctypes.byref(r)):
-            return None
-        if r.right - r.left < 1 or r.bottom - r.top < 1:
-            return None
-        cb = ctypes.create_unicode_buffer(128)
-        u.GetClassNameW(ctypes.c_void_p(h), cb, 128)
-        tb = ctypes.create_unicode_buffer(120)
-        u.GetWindowTextW(ctypes.c_void_p(h), tb, 120)
-        _pid = wintypes.DWORD()
-        u.GetWindowThreadProcessId(ctypes.c_void_p(h), ctypes.byref(_pid))
-        ex = int(u.GetWindowLongW(ctypes.c_void_p(h), -20)) & 0xFFFFFFFF
-        par = int(u.GetAncestor(ctypes.c_void_p(h), 1) or 0)      # GA_PARENT
-        # 穿透/分层样式常常挂在祖先上（tk 画布窗自己不带 WS_EX_TRANSPARENT，带的是它的包裹窗），
-        # 只读自己那一层会把「点击穿得过去的窗」误读成普通窗——t19 实测。
-        _up_t = bool(ex & 0x00000020)
-        _up_l = bool(ex & 0x00080000)
-        _hp = par
-        for _i in range(8):
-            if not _hp:
-                break
-            _ex2 = int(u.GetWindowLongW(ctypes.c_void_p(_hp), -20)) & 0xFFFFFFFF
-            _up_t = _up_t or bool(_ex2 & 0x00000020)
-            _up_l = _up_l or bool(_ex2 & 0x00080000)
-            _hp = int(u.GetAncestor(ctypes.c_void_p(_hp), 1) or 0)
-        return {"hwnd": h, "cls": cb.value, "title": tb.value[:60], "pid": int(_pid.value),
-                "l": r.left, "t": r.top, "r": r.right, "b": r.bottom,
-                "layered": bool(ex & 0x00080000), "transparent": bool(ex & 0x00000020),
-                "layered_up": _up_l, "transparent_up": _up_t,
-                "parent": par, "root": _win_root(h)}
-    except Exception:
-        return None
+def _win_probe(*a, **kw):
+    """2026-12-14（core-monolith-scope-creep 九层）：实现搬进 像素判据.win_probe，这里转发。"""
+    return 像素判据.win_probe(*a, **kw)
 
 
-def _deepest_at(top, px, py, cache, depth=0, max_depth=6, max_siblings=400):
-    """从 top 起沿子窗链往下，返回 (这一点上最深的可见窗口, 截断说明)。
-
-    子窗 Z 序：GetWindow(GW_CHILD=5) 给最上面的子窗，GW_HWNDNEXT=2 依次往下。
-
-    2026-12-02（t19 / t18 假阴性）：原来撞上限时**静默 return None**，调用方拿上层窗顶替，
-    于是「深不下去」被报成了「走到底了、全是目标的」。现在把截断往上抛：
-    只要这一层下面还有盖住该点的子窗、而我已经不能再下（层数/兄弟数到顶），
-    就返回 truncated 说明——调用方据此把结论降成 unknown，而不是拿上一个好消息冒充。
-    """
-    import ctypes
-    u = ctypes.windll.user32
-    if depth >= max_depth:
-        _has = False
-        _n = 0
-        _hid = 0
-        h = int(u.GetWindow(ctypes.c_void_p(int(top)), 5) or 0)
-        while h and _n < max_siblings:
-            _n += 1
-            info = cache.get(h, -1)
-            if info == -1:
-                info = _win_probe(h)
-                cache[h] = info
-            if info and info["l"] <= px < info["r"] and info["t"] <= py < info["b"]:
-                _has = True
-                break
-            if not info:
-                try:
-                    _ir2 = _win_rect(h)
-                except Exception:
-                    _ir2 = None
-                if _ir2 and _ir2[0] <= px < _ir2[2] and _ir2[1] <= py < _ir2[3]:
-                    _has = True
-                    _hid = int(h)
-                    break
-
-            h = int(u.GetWindow(ctypes.c_void_p(h), 2) or 0)
-        if _has:
-            return None, {"truncated": True, "max_depth": int(max_depth),
-                          "hit_depth": int(depth), "at_hwnd": int(top),
-                          "siblings": int(_n),
-                          "reason": ("hidden_parent" if _hid else "depth_cap")}
-        return None, None
-    h = int(u.GetWindow(ctypes.c_void_p(int(top)), 5) or 0)
-    n = 0
-    while h:
-        n += 1
-        if n > max_siblings:
-            return None, {"truncated": True, "max_depth": int(max_depth),
-                          "hit_depth": int(depth), "at_hwnd": int(top),
-                          "siblings": int(n), "reason": "sibling_cap"}
-        info = cache.get(h, -1)
-        if info == -1:
-            info = _win_probe(h)
-            cache[h] = info
-        if not info:
-            # 2026-12-02（t21 ③）：不可见窗（_win_probe 直接 return None）以前被静默跳过，
-            # 于是「父窗藏着、子窗盖着这一点」整条链看不见、什么都不留。现在至少留一句：
-            # 这一层不可见，我没往下看。Windows 也不画它，所以按「看不见」记，不按「看错」。
-            _ir = None
-            try:
-                _ir = _win_rect(h)
-            except Exception:
-                _ir = None
-            if _ir and _ir[0] <= px < _ir[2] and _ir[1] <= py < _ir[3]:
-                return None, {"truncated": True, "max_depth": int(max_depth),
-                              "hit_depth": int(depth), "at_hwnd": int(h),
-                              "siblings": int(n), "reason": "hidden_parent"}
-        if info and info["l"] <= px < info["r"] and info["t"] <= py < info["b"]:
-            deep, trunc = _deepest_at(h, px, py, cache, depth + 1, max_depth, max_siblings)
-            if trunc:
-                return None, trunc
-            return (deep or info), None
-        h = int(u.GetWindow(ctypes.c_void_p(h), 2) or 0)
-    return None, None
+def _deepest_at(*a, **kw):
+    """2026-12-14（core-monolith-scope-creep 九层）：实现搬进 像素判据.deepest_at，这里转发。"""
+    return 像素判据.deepest_at(*a, **kw)
 
 
 def _changed_points(im0, im1, cap=64, thr=画面差.THR_PIXEL):
