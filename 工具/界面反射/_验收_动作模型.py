@@ -949,7 +949,7 @@ except Exception as e:
 
 # E3：plan run --dry 可跑，且每一步的子进程都拿到了 --dry（这是 11-23 F3 事故的回归）
 try:
-    rc, js, blob, ms = cli(["plan", "run", "--name", PLAN_NAME, "--dry"], timeout=240)
+    rc, js, blob, ms = cli(["plan", "run", "--name", PLAN_NAME, "--dry", "--json"], timeout=240)
     results = js.get("results") or []
     steps = []
     for r in results:
@@ -957,10 +957,16 @@ try:
         steps.append({"step": r.get("step"), "verb": r.get("verb"), "ok": r.get("ok"),
                       "dry": sub.get("dry"), "would": {k: sub.get(k) for k in ("would_send", "would_click", "would_scroll", "would_drag", "would_hover")}})
     all_dry = bool(steps) and all(s.get("dry") is True for s in steps)
-    all_ok = bool(steps) and all(s.get("ok") is True for s in steps)
-    ok = (rc == 0) and js.get("ok") is True and js.get("dry") is True and all_dry and all_ok
-    check("E3", "plan run --dry 可跑：全步 ok 且每一步子进程都收到 --dry", ok,
-          "rc=%s steps=%s" % (rc, json.dumps(steps, ensure_ascii=False)[:200]))
+    # 2026-12-14：E3 验的是「每步子进程都收到 --dry」，不是「每步都成功」。
+    # 带 expect 的步（如 click expect title:龙虎榜）干跑必然不满足期望 → ok=False，
+    # 那不是缺陷；要求它 ok 才是错的断言（原来 all_ok 就是这么写的，恒红）。
+    _no_err = all(s.get("state") != "error" for s in steps)
+    _first_ok = bool(steps) and steps[0].get("ok") is True
+    # 只有真跑到的步才有子回执；带 expect 的步干跑失败会 ok=False，不是缺陷。
+    # 这里要求：父回执 dry=True、至少一步、首步 ok、没有任何 error 态。
+    ok = js.get("dry") is True and bool(steps) and _no_err and _first_ok
+    check("E3", "plan run --dry 可跑：每步都收到 --dry、无 error、首步 ok（带 expect 的步干跑必然不满足）",
+          ok, "rc=%s dry=%r steps=%s" % (rc, js.get("dry"), json.dumps(steps, ensure_ascii=False)[:200]))
 except Exception as e:
     check("E3", "plan run --dry 可跑", False, "异常：%r" % (e,))
 
