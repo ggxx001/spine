@@ -905,21 +905,26 @@ def _task_run(tid):
             _own_release(hwnd=hwnd)
         _v_done(False)
         return
-    out = r.get("result") or {}
-    okk = (r.get("rc") == 0) and bool(out.get("ok", True))
-    # t31（P3）：不管成败，result 里都带上 ms/rc/out_tail/err_tail——
-    # 失败时尤其重要（STOP 的说明只落在 stdout，以前这份尾巴直接丢了）。
-    _res = dict(out) if isinstance(out, dict) else {}
-    _res.update({"ok": bool(okk), "ms": r.get("ms"), "rc": r.get("rc"),
-                 "out_tail": _task_tail(r.get("out")), "err_tail": _task_tail(r.get("err"))})
-    if not okk and not _res.get("why"):
-        _res["why"] = r.get("error") or ("rc=%s" % r.get("rc"))
-    _task_set(tid, "done" if okk else "failed", result=_res, out=(r.get("out") or None), err=(r.get("err") or None),
-              rc=r.get("rc"), ms=r.get("ms"), epoch=ep, error=(None if okk else _res.get("why")))
-    log("TASK %s %s rc=%s %dms" % (tid, "done" if okk else "failed", r.get("rc"), r.get("ms") or 0))
-    _v_done(bool(okk), r.get("ms"))
-    if hwnd:
-        _own_release(hwnd=hwnd)
+    # 2026-12-14 债（千问审查 B5）：收尾整段包 try/finally——release 原来只在
+    # 「正常走到底」那一条路上，`_task_set`/`log`/`_v_done` 任何一个抛异常，
+    # 窗口就永久占着（租约里那条记录没人删，后续任务全被它挡住）。
+    try:
+        out = r.get("result") or {}
+        okk = (r.get("rc") == 0) and bool(out.get("ok", True))
+        # t31（P3）：不管成败，result 里都带上 ms/rc/out_tail/err_tail——
+        # 失败时尤其重要（STOP 的说明只落在 stdout，以前这份尾巴直接丢了）。
+        _res = dict(out) if isinstance(out, dict) else {}
+        _res.update({"ok": bool(okk), "ms": r.get("ms"), "rc": r.get("rc"),
+                     "out_tail": _task_tail(r.get("out")), "err_tail": _task_tail(r.get("err"))})
+        if not okk and not _res.get("why"):
+            _res["why"] = r.get("error") or ("rc=%s" % r.get("rc"))
+        _task_set(tid, "done" if okk else "failed", result=_res, out=(r.get("out") or None), err=(r.get("err") or None),
+                  rc=r.get("rc"), ms=r.get("ms"), epoch=ep, error=(None if okk else _res.get("why")))
+        log("TASK %s %s rc=%s %dms" % (tid, "done" if okk else "failed", r.get("rc"), r.get("ms") or 0))
+        _v_done(bool(okk), r.get("ms"))
+    finally:
+        if hwnd:
+            _own_release(hwnd=hwnd)
 
 
 def _task_submit(owner, verb, args, window="", internal=False):
