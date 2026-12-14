@@ -632,7 +632,7 @@ def unpatch_all():
 
 def guard_offline(fg="记事本 - 验收.txt", landed="计算器", idle=999.0, cover=None,
                   argv_extra=(), x=P[0], y=P[1], want="记事本", allow_covering=False,
-                  rel=False, hwnd=0, focus_rec=None, ancestors=(), hw_pid=None):
+                  rel=False, hwnd=0, focus_rec=None, ancestors=(), hw_pid=None, cover_rec=None):
     """离线跑一次 guard_common。
 
     2026-12-14：`ancestors` / `hw_pid` 是给「目标窗口有祖先链、且有 pid」这条路径准备的——
@@ -649,7 +649,7 @@ def guard_offline(fg="记事本 - 验收.txt", landed="计算器", idle=999.0, c
             patch("focus_window", lambda t: (True, "ok"))
         patch("_idle_sec", lambda: idle)
         patch("window_at", lambda a, b, **k: (1234, "Notepad", landed))
-        patch("_covering_popup", lambda a, b, **k: cover)
+        patch("_covering_popup", lambda a, b, **k: (cover_rec.append(dict(k)) if cover_rec is not None else None) or cover)
         patch("control_at", lambda a, b, **k: "EditControl:文本编辑器")
         patch("_hwnd_for_title", lambda t, **k: hwnd)
         patch("_ancestors", lambda h, **k: tuple(ancestors))
@@ -768,12 +768,20 @@ else:
     # C15（2026-12-14）：目标窗口有祖先链、有 pid 时，排除集必须真的带上它们。
     # C6 只验了「桩把 _hwnd_for_title 打成 0 → 排除集全空」那条路；这一条走非 0 路径。
     try:
+        _crec = []
         rc, d = guard_offline(landed="记事本 - 验收.txt", hwnd=777,
-                              ancestors=(111, 222), hw_pid=4242)
+                              ancestors=(111, 222), hw_pid=4242, cover_rec=_crec)
         _sk = d.get("guard_skip") or {}
+        # 光看回执字段不够——那是「透出来」；这里还要看「真传进去了」：
+        # 记录桩收到的 kwargs，断言 _covering_popup 确实拿到这三个排除输入。
+        _kv = (_crec[0] if _crec else {})
         check("C15", "遮挡排除集带上目标窗口的祖先链与 pid（guard_skip 非空路径）",
               _sk.get("hwnd") == 777 and _sk.get("ancestors_n") == 2 and _sk.get("same_pid") == 4242,
               "skip=%r rc=%s step=%r" % (_sk, rc, d.get("guard_step")))
+        check("C15b", "_covering_popup 真收到 skip_hwnd/skip_set/same_pid（不只是透出到回执）",
+              _kv.get("skip_hwnd") == 777 and tuple(_kv.get("skip_set") or ()) == (111, 222)
+              and _kv.get("same_pid") == 4242,
+              "kwargs=%r 调用次数=%d" % (_kv, len(_crec)))
     except Exception as e:
         check("C15", "遮挡排除集非空路径", False, "异常：%r" % (e,))
 
