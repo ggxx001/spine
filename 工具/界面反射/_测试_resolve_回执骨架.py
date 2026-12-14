@@ -112,13 +112,31 @@ def main():
     else:
         print("构造器出口 _l0_receipt / _resolve_tpl 都带 ok")
 
+    # ── base 覆盖检查：`_l0_receipt(hit0, base, ...)` 里构造器自己写 ok=True，
+    # 但 `_json(dict(base, ok=True, ...))` 是「先铺 base、再拿 ok=True 盖上去」——
+    # 若 base 里本来就有 ok，那是构造器的值赢；可如果哪天有人把 base["ok"] 写成 False
+    # 又调整了 dict 的参数顺序，覆盖方向就反了。这里直接断言 base 从不被写 ok。
+    base_ok_writes = []
+    for n in ast.walk(fn):
+        if isinstance(n, ast.Assign):
+            for tg in n.targets:
+                if (isinstance(tg, ast.Subscript)
+                        and isinstance(tg.value, ast.Name) and tg.value.id == "base"
+                        and isinstance(tg.slice, ast.Constant) and tg.slice.value == "ok"):
+                    base_ok_writes.append(n.lineno)
+    if base_ok_writes:
+        fails.append("resolve 里有人写 base['ok']（行 %r）：构造器里的 ok=True 可能被盖掉"
+                     % base_ok_writes)
+    else:
+        print("base 从未被写 ok（构造器 ok=True 不会被覆盖）")
+
     total = 2 + (len(missing_ok) or 1)
     if fails:
         for f in fails:
             print("[FAIL]", f)
         print("结论：%d 项不符" % len(fails))
         return 1
-    print("PASS 3/3（出口数 %d、每 _json 出口有 ok、两个构造器出口有 ok）" % len(rets))
+    print("PASS 4/4（出口数 %d、每 _json 出口有 ok、两个构造器出口有 ok、base 不带 ok）" % len(rets))
     return 0
 
 
