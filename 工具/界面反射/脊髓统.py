@@ -2962,8 +2962,11 @@ def _set_gate_override(reason, why):
 
 
 def _focus_refused(why):
-    """focus_window 的拒绝文案（两条路共用一份，别让措辞漂开）。"""
-    return False, "让位闸拒绝：%s（她在用键鼠，不抢前台、不发 Alt）" % why
+    """focus_window 的拒绝文案（两条路共用一份，别让措辞漂开）。
+
+    2026-12-14（core-monolith-scope-creep 十八层）实现搬进 窗口表.focus_refused，这里留转发。
+    """
+    return 窗口表.focus_refused(why)
 
 
 def focus_window(title, gate=None):

@@ -504,3 +504,8 @@ def point_hits_window(hwnd, title):
         return False, "中心点落在 %r 上" % (_wtitle(hit)[:30] or "无标题窗口")
     except Exception as e:
         return False, "判定异常：%s" % str(e)[:60]
+
+
+def focus_refused(why):
+    """focus_window 的拒绝文案（两条路共用一份，别让措辞漂开）。"""
+    return False, "让位闸拒绝：%s（她在用键鼠，不抢前台、不发 Alt）" % why
