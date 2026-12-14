@@ -355,6 +355,46 @@ def classify_step(r, ok, verified=None, st=None):
     return classify(r) if isinstance(r, dict) else ""
 
 
+def resume_verdict(*, resume=False, danger=False, is_write=False,
+                   prev_failed=False, prev_running=False,
+                   hint=None, redoable=True):
+    """续跑时「这一步该不该交人」的唯一判据（2026-12-14 flow-two-recovery-drivers 二层）。
+
+    原来这五条散在 `序列.run_task` 的续跑分支里，每条自己拼一句长文案 + 一句短 note，
+    判据和措辞混在一起，改一条要看五处。这里只留**判据**，文案仍由调用方给——
+    因为长短文案里带着 verb、hint 这类运行期数据。
+
+    `hint` 语义（来自 `序列._exec_hint`）：
+      True  = 真源（task.json）明写这步动过手
+      False = 明写没动手
+      None  = 没有证据（未知）
+
+    返回 `(refuse, code)`：
+      refuse=True  → 调用方走交人（PAUSED）
+      code         → 哪一条判据挡的，调用方按它选文案：
+                     "prev_failed"  上轮 failed 的写步
+                     "danger"       危险步
+                     "acted"        已动手、只是状态写不进账
+                     "unknown"      状态不明
+                     "not_redoable" 被杀在步中间且不可重做
+    """
+    if prev_failed:
+        # 上轮 failed 但真源明写没动手（一个字符都没进去）不算状态不明，放行重试
+        if hint is False or hint is None:
+            return False, ""
+        return True, "prev_failed"
+    if resume and danger:
+        return True, "danger"
+    if prev_running:
+        if is_write and hint is True:
+            return True, "acted"
+        if is_write and hint is None:
+            return True, "unknown"
+        if not redoable:
+            return True, "not_redoable"
+    return False, ""
+
+
 def drive(run_once, steps, max_rounds=8):
     """跨步恢复驱动（2026-11-28）：把「失败一次就整串停」变成「按策略重试、该停才停」。
 
