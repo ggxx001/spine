@@ -1,6 +1,6 @@
 {
-  "version": "2026-12-08.2",
-  "updated": "2026-11-23",
+  "version": "2026-12-14.1",
+  "updated": "2026-12-14",
   "purpose": "脊髓的鼠标键盘动作 = 操作模型(pre/post/失败对策) + 运动模型(motor)。**本文件是文档/口径参考，不参与执行**：真正的判决在 脊髓统.py 的 guard_common 与各 cmd_* 函数里；两边不一致时以代码为准，并在同一轮把这里改到一致（2026-11-23 t5 审查 F3）。",
   "invariants": [
     "所有拒绝路径不得移动鼠标/滚轮：pre 全部过完才下发动作（scroll 例外：它要先走到校验点才滚，见 F1）。",
@@ -55,7 +55,8 @@
     },
     "topmost_only": true,
     "topmost_rule": "只认落点最上层的窗口（WindowFromPoint + GetAncestor(GA_ROOT)）：不是这个弹窗就不算挡路，被别的窗口压着的后台弹窗不拦截（t5 F4）",
-    "dry_dismiss_receipt": "rc=0 + would_dismiss=['esc','wm_close']，干跑不按 ESC、不 PostMessage（t5 F7）"
+    "dry_dismiss_receipt": "rc=0 + would_dismiss=['esc','wm_close']，干跑不按 ESC、不 PostMessage（t5 F7）",
+    "dismiss_order_note": "第三档 stop 不是动作：esc 与 wm_close 都无效时 _dismiss_popup 回 False，由调用方按 on_still_covered=refuse 拒绝（2026-12-14 对账补注）"
   },
   "verbs": [
     {
@@ -78,7 +79,8 @@
         "no_covering_popup",
         "point_on_window",
         "control_type",
-        "not_desktop"
+        "not_desktop",
+        "not_elevated"
       ],
       "motor": {
         "moveMs": 120,
@@ -135,7 +137,8 @@
         "no_covering_popup",
         "point_on_window",
         "control_type",
-        "not_desktop"
+        "not_desktop",
+        "not_elevated"
       ],
       "motor": {
         "moveMs": 120,
@@ -187,7 +190,8 @@
         "no_covering_popup",
         "point_on_window",
         "control_type",
-        "not_desktop"
+        "not_desktop",
+        "not_elevated"
       ],
       "motor": {
         "moveMs": 120,
@@ -245,7 +249,8 @@
         "no_covering_popup",
         "point_on_window",
         "control_type",
-        "not_desktop"
+        "not_desktop",
+        "not_elevated"
       ],
       "motor": {
         "startHold": 120,
@@ -291,7 +296,8 @@
         "no_covering_popup",
         "point_on_window",
         "control_type",
-        "not_desktop"
+        "not_desktop",
+        "not_elevated"
       ],
       "pre_endpoint_note": "终点用起点换算出的偏移再过一遍同一套前置（phase='end'）。"
     },
@@ -309,14 +315,14 @@
         "--allow-covering"
       ],
       "pre": [
-        "dir_explicit",
         "window_foreground",
         "idle_ge_4s",
         "rel_to_window",
         "no_covering_popup",
         "point_on_window",
         "control_type",
-        "not_desktop"
+        "not_desktop",
+        "not_elevated"
       ],
       "motor": {
         "notches": 3,
@@ -365,7 +371,8 @@
         "no_covering_popup",
         "point_on_window",
         "control_type",
-        "not_desktop"
+        "not_desktop",
+        "not_elevated"
       ],
       "motor": {
         "moveMs": 260,
@@ -402,7 +409,14 @@
         "--dry"
       ],
       "pre": [
-        "focus_editable"
+        "window_foreground",
+        "idle_ge_4s",
+        "rel_to_window",
+        "no_covering_popup",
+        "point_on_window",
+        "control_type",
+        "not_desktop",
+        "not_elevated"
       ],
       "motor": {
         "via": "clipboard",
@@ -437,7 +451,13 @@
       ],
       "pre": [
         "window_foreground",
-        "idle_ge_4s"
+        "idle_ge_4s",
+        "rel_to_window",
+        "no_covering_popup",
+        "point_on_window",
+        "control_type",
+        "not_desktop",
+        "not_elevated"
       ],
       "motor": {
         "via": "sendkeys",
@@ -472,6 +492,7 @@
     "no_covering_popup",
     "point_on_window",
     "control_type",
-    "not_desktop"
+    "not_desktop",
+    "not_elevated"
   ]
 }
