@@ -6032,6 +6032,18 @@ def click_verdict(pixel_changed, ident_changed, focus_only, into_typed, focus_is
                 or ((pixel_changed or ident_changed) and not focus_only))
 
 
+def px_changed(raw, box_trust):
+    """落点像素「真的变了」的判定（2026-12-14 从 :12274 抽出来，为可直测）。
+
+    `raw` 是屏幕像素差的自报值；`box_trust` 是「落点矩形可信」的三态（True/False/None）。
+
+    关键在 `is True` 而不是真值判断：`box_trust` 为 None（没查到底）时像素差**不能**当证据，
+    但 None 是真值假的——用 `and box_trust` 会得到同样的 False，分不出「不可信」与「没测」；
+    而写成 `box_trust` 的真值判断又会把 `1` 当可信。所以这里只能是 `is True`。
+    """
+    return bool(raw and box_trust is True)
+
+
 def _点击ok(d, rc, pixel_changed=False, ident_changed=False, focus_only=False,
             into_typed=False, focus_is_at_point=False, extra_ok=False):
     """click 的动作层判决（2026-12-05 fix-4，指挥者裁定 1/2）。三态归位，别把正常动作打成红：
@@ -12271,7 +12283,7 @@ def _main_impl(argv=None):
             d6["pixel_changed_note"] = ("没有目标窗口，落点屏幕像素没测"
                                         "（raw 只是屏幕差值，不能证明是目标窗口的变化）")
         else:
-            pixel_changed = bool(pixel_changed_raw and _box_trust is True)
+            pixel_changed = px_changed(pixel_changed_raw, _box_trust)
             _box_trunc = bool(_box_own.get("truncated"))
             d6["pixel_changed_source"] = ("screen" if _box_trust is True
                                           else ("screen_unknown" if _box_trunc else "screen_untrusted"))

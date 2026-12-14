@@ -74,7 +74,17 @@ def main():
     ]:
         ck("from 重算 pixel_changed/" + name, _recompose(fr), want)
 
-    total = 14
+    # px_changed：三分量里最容易写错的那个（2026-12-14 抽成纯函数后可直测）
+    pxc = S.px_changed
+    ck("px: raw 真 + 可信", pxc(True, True), True)
+    ck("px: raw 真 + 没查到底(None)", pxc(True, None), False)
+    ck("px: raw 真 + 明确不可信(False)", pxc(True, False), False)
+    ck("px: raw 真 + box_trust=1（真值但不是 True）", pxc(True, 1), False)
+    ck("px: raw 假 + 可信", pxc(False, True), False)
+    ck("px: raw 假 + 不可信", pxc(False, False), False)
+    ck("px: raw=0 + 可信", pxc(0, True), False)
+
+    total = 21
     if fails:
         for f in fails:
             print("[FAIL]", f)
