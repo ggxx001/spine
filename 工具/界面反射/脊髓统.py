@@ -7780,25 +7780,22 @@ def ops_cmd(spec=None):
             rc, blob, timed_out = _run_op_isolated(verb, argv, timeout_ms)
             buf = None
         else:
-            old_argv, old_out = sys.argv[:], sys.stdout
+            # 2026-12-14（core-argv-rewrite-reentry 十层）：原来手写 old_argv/old_out + 四层 try/finally，
+            # 现在 argv 走 _argv_ctx（与 act 三处同一实现）、stdout 走 contextlib.redirect_stdout。
+            # 两者都是「进块换掉、出块无条件换回」，异常路径不会漏恢复。
             buf = io.StringIO()
             _T = None
             try:
                 trace_begin(verb)
             except Exception:
                 pass
-            try:
-                sys.argv = argv
-                sys.stdout = buf
+            with _argv_ctx(argv), contextlib.redirect_stdout(buf):
                 try:
                     rc, blob = main()
                 except SystemExit as e:
                     rc, blob = (int(e.code) if isinstance(e.code, int) else 1), ""
                 except Exception as e:
                     rc, blob = 1, json.dumps({"ok": False, "why": "未捕获异常：%s" % str(e)[:300]}, ensure_ascii=False)
-            finally:
-                sys.stdout = old_out
-                sys.argv = old_argv
             try:
                 trace_end(rc, blob)
             except Exception:
