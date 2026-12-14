@@ -4671,31 +4671,9 @@ def _attach_handle(d):
 
 
 # ==== 2026-11-27（keeper）：句柄扩展到全部动词 + 失效重定位（--refind） ====
-def _near_names(want, k=5):
-    """2026-11-29（她问「能不能简便一些」）：名字没找到时给几个相近的名字。
-    只读元素库，不猜坐标；名字带 '?' 的占位条目跳过。"""
-    import difflib as _df
-    _p = os.environ.get("SPINE_LIB") or os.path.join(HERE, "学习到的元素.json")
-    try:
-        _items = json.load(open(_p, encoding="utf-8")).get("items", [])
-    except Exception:
-        return []
-    _names = sorted({str(_i.get("name")) for _i in _items
-                     if _i.get("name") and str(_i.get("name")) != "?"})
-    _sub = [_n for _n in _names if want and (want in _n or _n in want)]
-    _rest = _df.get_close_matches(str(want or ""), _names, n=k, cutoff=0.2)
-    out = []
-    for _n in _sub + _rest:
-        if _n not in out:
-            out.append(_n)
-    if not out:
-        # 2026-11-29：一个都算不出来时，给库里最近的几条名字当线索，别让调用方对着空表猜。
-        for _n in reversed(_names[-20:]):
-            if _n not in out:
-                out.append(_n)
-            if len(out) >= k:
-                break
-    return out[:k]
+def _near_names(*a, **kw):
+    """2026-12-14（core-monolith-scope-creep 十八层）：实现搬进 文字相似.near_names，这里留同名转发。"""
+    return 文字相似.near_names(*a, **kw)
 
 
 # 每个动词句柄能补什么：window=补 --window；point=补 --x/--y；hwnd=补 --hwnd。
@@ -5525,59 +5503,9 @@ def _pixel_area_verdict(im0, im1, rect, hwnd, cap=None, thr=None):
 
 
 
-def _screen_rect_uncovered(hwnd, rect=None):
-    """2026-12-02（t6 审 B1）：这块屏幕像素**凭什么是目标窗口的**？
-
-    判据（不猜、逐点问系统）：rect（缺省=窗口矩形）的四角内收 2px + 中心共 5 点，
-    逐点 WindowFromPoint → GetAncestor(GA_ROOT)；5 点全落在目标 hwnd 上才算「没被别人压住」。
-    任一点落在别的窗口上 → 这段屏幕像素拍的是别人的东西，不能当变更证据。
-
-    背景：`_thumb_screen` 截的是屏幕上目标矩形那块，窗口被 HUD/浮层/--allow-covering 的
-    整窗覆盖压住时拍到的是别人的像素，别人动一下就报 changed——2026-11-28 换 PrintWindow
-    正是为这件事，2026-12-01 又把屏幕路接回判据，这里把门补上。
-    返回 (ok, detail)。"""
-    try:
-        import ctypes
-        from ctypes import wintypes
-        u = ctypes.windll.user32     # 模块级没有 u 这个别名（脊髓统.py:252 的 u 是函数内局部）
-        if not hwnd or not u.IsWindow(ctypes.c_void_p(int(hwnd))):
-            return False, "no_hwnd"
-        if rect:
-            x1, y1, x2, y2 = [int(v) for v in rect]
-        else:
-            r = wintypes.RECT()
-            if not u.GetWindowRect(ctypes.c_void_p(int(hwnd)), ctypes.byref(r)):
-                return False, "no_rect"
-            x1, y1, x2, y2 = r.left, r.top, r.right, r.bottom
-        if x2 - x1 < 8 or y2 - y1 < 8:
-            return False, "rect_too_small"
-        u.WindowFromPoint.argtypes = [wintypes.POINT]
-        u.WindowFromPoint.restype = ctypes.c_void_p
-        u.GetAncestor.argtypes = [ctypes.c_void_p, wintypes.UINT]
-        u.GetAncestor.restype = ctypes.c_void_p
-        _want = int(hwnd)
-        # 5 点太稀：200x110 的浮层压在窗口一角、盖住约 10% 面积时，四角+中心全落在空处，
-        # 5 点判据会说「没被压住」（实测 2026-12-02）。改成 5 列 x 4 行的网格（内收 2px），
-        # WindowFromPoint 是一次系统调用级别的开销，20 点仍然极便宜。
-        _xs = [x1 + 2 + (x2 - x1 - 4) * i // 4 for i in range(5)]
-        _ys = [y1 + 2 + (y2 - y1 - 4) * j // 3 for j in range(4)]
-        _pts = [(_px, _py) for _py in _ys for _px in _xs]
-        _bad = []
-        for _px, _py in _pts:
-            _hit = u.WindowFromPoint(wintypes.POINT(int(_px), int(_py)))
-            if not _hit:
-                _bad.append({"p": [_px, _py], "on": None})
-                continue
-            _root = u.GetAncestor(ctypes.c_void_p(int(_hit)), 2) or _hit   # GA_ROOT
-            if int(_root) != _want:
-                _b = ctypes.create_unicode_buffer(128)
-                u.GetClassNameW(ctypes.c_void_p(int(_root)), _b, 128)
-                _bad.append({"p": [_px, _py], "on": _b.value, "hwnd": int(_root)})
-        if _bad:
-            return False, {"covered_by": _bad[:3], "covered_pts": len(_bad), "of": len(_pts)}
-        return True, {"ok_pts": len(_pts)}
-    except Exception as _e:
-        return False, "exception: %s" % str(_e)[:80]
+def _screen_rect_uncovered(*a, **kw):
+    """2026-12-14（core-monolith-scope-creep 十八层）：实现搬进 窗口表.screen_rect_uncovered，这里留同名转发。"""
+    return 窗口表.screen_rect_uncovered(*a, **kw)
 
 
 def _thumb_screen(box, width=480):
@@ -9245,50 +9173,9 @@ def _svc_call(path, body=None, timeout=60):
         return 0, {"ok": False, "error": "连不上 8811：%s" % e}
 
 
-def _brief(r, code=0, tid=""):
-    """task 动词的精简回执：只留状态/断点/行数/最后一步。
-    统一出口的超 1500B 折叠会把整份 job 视图塞进 temp\\回执折叠，读回执的人就看不到断点了。"""
-    if not isinstance(r, dict):
-        return {"ok": False, "http": code, "raw": str(r)[:200]}
-    out = {"ok": bool(r.get("ok")), "http": code}
-    if r.get("error"):
-        out["error"] = str(r.get("error"))[:200]
-    if r.get("why"):
-        out["why"] = str(r.get("why"))[:160]
-    if r.get("contract"):
-        out["contract"] = r.get("contract")
-    # /jobs 列表
-    if isinstance(r.get("jobs"), list):
-        out["count"] = r.get("count")
-        out["jobs"] = [{k: j.get(k) for k in ("task_id", "status", "done_n", "total",
-                                              "next_step", "live") if k in j}
-                       for j in r.get("jobs")[:10]]
-        return out
-    # 续跑回执
-    if "resumed" in r or "no_pending" in r:
-        for k in ("task_id", "resumed", "no_pending", "from_step", "skipped", "pending",
-                  "danger_pending", "state", "status"):
-            if k in r:
-                out[k] = r[k]
-        return out
-    # submit 回执
-    if r.get("job_id") or (r.get("poll") and "done_n" not in r):
-        for k in ("job_id", "task_id", "created", "status", "poll"):
-            if k in r:
-                out[k] = r[k]
-        return out
-    # 单个任务视图
-    if tid and not r.get("task_id"):
-        out["task_id"] = tid
-    for k in ("task_id", "state", "status", "total", "steps_n", "done_n", "next_step", "live",
-              "human_required", "danger_pending", "dir", "progress_lines", "running_s",
-              "created_at", "updated_at", "version", "last_why"):
-        if k in r:
-            out[k] = r[k]
-    last = r.get("last")
-    if isinstance(last, dict):
-        out["last"] = {k: last.get(k) for k in ("i", "verb", "status", "cls", "ms") if k in last}
-    return out
+def _brief(*a, **kw):
+    """2026-12-14（core-monolith-scope-creep 十八层）：实现搬进 文字相似.brief，这里留同名转发。"""
+    return 文字相似.brief(*a, **kw)
 
 
 def task_cmd():

@@ -54,3 +54,76 @@ def hit(a, b, min_sim=0.5):
     if not norm(b):
         return False
     return score(a, b) >= min_sim
+
+
+def brief(r, code=0, tid=""):
+    """task 动词的精简回执：只留状态/断点/行数/最后一步。
+    统一出口的超 1500B 折叠会把整份 job 视图塞进 temp\\回执折叠，读回执的人就看不到断点了。"""
+    if not isinstance(r, dict):
+        return {"ok": False, "http": code, "raw": str(r)[:200]}
+    out = {"ok": bool(r.get("ok")), "http": code}
+    if r.get("error"):
+        out["error"] = str(r.get("error"))[:200]
+    if r.get("why"):
+        out["why"] = str(r.get("why"))[:160]
+    if r.get("contract"):
+        out["contract"] = r.get("contract")
+    # /jobs 列表
+    if isinstance(r.get("jobs"), list):
+        out["count"] = r.get("count")
+        out["jobs"] = [{k: j.get(k) for k in ("task_id", "status", "done_n", "total",
+                                              "next_step", "live") if k in j}
+                       for j in r.get("jobs")[:10]]
+        return out
+    # 续跑回执
+    if "resumed" in r or "no_pending" in r:
+        for k in ("task_id", "resumed", "no_pending", "from_step", "skipped", "pending",
+                  "danger_pending", "state", "status"):
+            if k in r:
+                out[k] = r[k]
+        return out
+    # submit 回执
+    if r.get("job_id") or (r.get("poll") and "done_n" not in r):
+        for k in ("job_id", "task_id", "created", "status", "poll"):
+            if k in r:
+                out[k] = r[k]
+        return out
+    # 单个任务视图
+    if tid and not r.get("task_id"):
+        out["task_id"] = tid
+    for k in ("task_id", "state", "status", "total", "steps_n", "done_n", "next_step", "live",
+              "human_required", "danger_pending", "dir", "progress_lines", "running_s",
+              "created_at", "updated_at", "version", "last_why"):
+        if k in r:
+            out[k] = r[k]
+    last = r.get("last")
+    if isinstance(last, dict):
+        out["last"] = {k: last.get(k) for k in ("i", "verb", "status", "cls", "ms") if k in last}
+    return out
+
+
+def near_names(want, k=5):
+    """2026-11-29（她问「能不能简便一些」）：名字没找到时给几个相近的名字。
+    只读元素库，不猜坐标；名字带 '?' 的占位条目跳过。"""
+    import difflib as _df
+    _p = os.environ.get("SPINE_LIB") or os.path.join(HERE, "学习到的元素.json")
+    try:
+        _items = json.load(open(_p, encoding="utf-8")).get("items", [])
+    except Exception:
+        return []
+    _names = sorted({str(_i.get("name")) for _i in _items
+                     if _i.get("name") and str(_i.get("name")) != "?"})
+    _sub = [_n for _n in _names if want and (want in _n or _n in want)]
+    _rest = _df.get_close_matches(str(want or ""), _names, n=k, cutoff=0.2)
+    out = []
+    for _n in _sub + _rest:
+        if _n not in out:
+            out.append(_n)
+    if not out:
+        # 2026-11-29：一个都算不出来时，给库里最近的几条名字当线索，别让调用方对着空表猜。
+        for _n in reversed(_names[-20:]):
+            if _n not in out:
+                out.append(_n)
+            if len(out) >= k:
+                break
+    return out[:k]

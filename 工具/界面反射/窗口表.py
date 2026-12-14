@@ -518,3 +518,58 @@ def client_roi(x, y):
     """
     import 抓屏 as _GR
     return _GR.client_roi(x, y)
+
+
+def screen_rect_uncovered(hwnd, rect=None):
+    """2026-12-02（t6 审 B1）：这块屏幕像素**凭什么是目标窗口的**？
+
+    判据（不猜、逐点问系统）：rect（缺省=窗口矩形）的四角内收 2px + 中心共 5 点，
+    逐点 WindowFromPoint → GetAncestor(GA_ROOT)；5 点全落在目标 hwnd 上才算「没被别人压住」。
+    任一点落在别的窗口上 → 这段屏幕像素拍的是别人的东西，不能当变更证据。
+
+    背景：`_thumb_screen` 截的是屏幕上目标矩形那块，窗口被 HUD/浮层/--allow-covering 的
+    整窗覆盖压住时拍到的是别人的像素，别人动一下就报 changed——2026-11-28 换 PrintWindow
+    正是为这件事，2026-12-01 又把屏幕路接回判据，这里把门补上。
+    返回 (ok, detail)。"""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        u = ctypes.windll.user32     # 模块级没有 u 这个别名（脊髓统.py:252 的 u 是函数内局部）
+        if not hwnd or not u.IsWindow(ctypes.c_void_p(int(hwnd))):
+            return False, "no_hwnd"
+        if rect:
+            x1, y1, x2, y2 = [int(v) for v in rect]
+        else:
+            r = wintypes.RECT()
+            if not u.GetWindowRect(ctypes.c_void_p(int(hwnd)), ctypes.byref(r)):
+                return False, "no_rect"
+            x1, y1, x2, y2 = r.left, r.top, r.right, r.bottom
+        if x2 - x1 < 8 or y2 - y1 < 8:
+            return False, "rect_too_small"
+        u.WindowFromPoint.argtypes = [wintypes.POINT]
+        u.WindowFromPoint.restype = ctypes.c_void_p
+        u.GetAncestor.argtypes = [ctypes.c_void_p, wintypes.UINT]
+        u.GetAncestor.restype = ctypes.c_void_p
+        _want = int(hwnd)
+        # 5 点太稀：200x110 的浮层压在窗口一角、盖住约 10% 面积时，四角+中心全落在空处，
+        # 5 点判据会说「没被压住」（实测 2026-12-02）。改成 5 列 x 4 行的网格（内收 2px），
+        # WindowFromPoint 是一次系统调用级别的开销，20 点仍然极便宜。
+        _xs = [x1 + 2 + (x2 - x1 - 4) * i // 4 for i in range(5)]
+        _ys = [y1 + 2 + (y2 - y1 - 4) * j // 3 for j in range(4)]
+        _pts = [(_px, _py) for _py in _ys for _px in _xs]
+        _bad = []
+        for _px, _py in _pts:
+            _hit = u.WindowFromPoint(wintypes.POINT(int(_px), int(_py)))
+            if not _hit:
+                _bad.append({"p": [_px, _py], "on": None})
+                continue
+            _root = u.GetAncestor(ctypes.c_void_p(int(_hit)), 2) or _hit   # GA_ROOT
+            if int(_root) != _want:
+                _b = ctypes.create_unicode_buffer(128)
+                u.GetClassNameW(ctypes.c_void_p(int(_root)), _b, 128)
+                _bad.append({"p": [_px, _py], "on": _b.value, "hwnd": int(_root)})
+        if _bad:
+            return False, {"covered_by": _bad[:3], "covered_pts": len(_bad), "of": len(_pts)}
+        return True, {"ok_pts": len(_pts)}
+    except Exception as _e:
+        return False, "exception: %s" % str(_e)[:80]
