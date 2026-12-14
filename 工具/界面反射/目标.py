@@ -296,6 +296,13 @@ def _ms(t0):
 
 
 def _json(d, rc=0):
+    """`resolve()` 的 30 个出口全都走这里（2026-12-14 实测：35 个 return 里 30 个是 `_json`）。
+
+    回执骨架只有六个键：`ok`（30/30）、`why`（28）、`next`（28）、`source`（26）、
+    `tier`（26）、`ms`（26）；其余全是某一类出口才有的诊断附加（`anchor_*`/`text_*`/`glyph_*`
+    各成一族，另 20 个零散键各出现 1-2 次）。**完整盘点见 `交接\\脊髓-resolve回执骨架.md`**，
+    tier 的十一种取值见 `交接\\脊髓-回执字段-tier.md`。新增出口键之前先读那张表，别把诊断键当骨架。
+    """
     if isinstance(d, dict) and isinstance(d.get("registry"), dict):
         d.setdefault("over_budget", _over_budget(d))
     _ensure_receipt(d)
