@@ -12474,6 +12474,10 @@ def _main_impl(argv=None):
             "into_typed": bool(_into_typed),
             "focus_is_at_point": bool(_focus_is_at_point),
             "rc_ok": bool(rc6 == 0),
+            # 2026-12-14：pixel_changed 是三个分量的或（:12444），只记合成值锁不住算式——
+            # 算式将来改坏，字段仍会忠实记下错值。三个分量一起记。
+            "from": {"spot": bool(pixel_changed), "win": bool(window_changed),
+                     "state": bool(state_changed)},
         }
         # **唯一判决入口**：click / rclick / dbl 一律走 _点击ok（verb 自带的补充证据经 extra_ok 传进来）。
         d6["ok"] = _点击ok(d6, rc6, pixel_changed=_changed_any, ident_changed=ident_changed,
