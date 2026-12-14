@@ -10634,14 +10634,26 @@ def _scope_stats(src=None, path=None, top_n=8):
     # 2026-12-14（core-monolith-scope-creep 十一层）：再加一条「编排不算可搬」——
     # 函数体内 `import 中文模块名`（本仓业务模块）说明它在跨界编排：搬走只是把 import
     # 换个位置，依赖一个不少。_ocr_resolve 就是例子（import 识屏/目标/轨迹 三个）。
-    _biz = _re.compile(r"^\s*(?:import|from)\s+([^\s.]+)", _re.M)
+    _biz = _re.compile(r"^\s*(?:import|from)\s+([^\s.]+)(?:\s+as\s+(\w+))?", _re.M)
     portable, stuck = [], []
     for n in tops:
         seg = "\n".join(text.split("\n")[n.lineno - 1:n.end_lineno])
         hit = [b for b in bad if b in seg]
         # 本仓业务模块名一律是中文（识屏/目标/轨迹/把握/窗口表/坐标…）；stdlib 全是 ASCII，
         # 所以「import 一个非 ASCII 名字」＝跨界编排，不判可搬。
-        biz = [m for m in _biz.findall(seg) if not m.isascii()]
+        # 2026-12-14（十二层追加）：但如果该模块名**只出现在 `or <名>.` 的默认值位置**
+        # （即「可注入回调、没传才用真实实现」），它就不再是硬依赖——`_ocr_resolve` 改完之后
+        # 正是这种形态，不该再被判 stuck。
+        biz = []
+        for _m, _alias in _biz.findall(seg):
+            if _m.isascii():
+                continue
+            name = _alias or _m          # `import 轨迹 as _trace` 之后代码里用的是 _trace.
+            uses = seg.count(name + ".")
+            soft = seg.count("or " + name + ".")
+            if not uses or uses == soft:
+                continue          # 没用它（只 import 了/走了别名），或全是 `or X.` 默认值：不算编排
+            biz.append(_m)
         if biz:
             hit = hit + ["import " + b for b in biz]
         row = (n.name, n.end_lineno - n.lineno + 1, n.lineno, hit)
