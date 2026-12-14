@@ -10445,6 +10445,61 @@ def _click_fail(msg, reason="", **extra):
     return 2, json.dumps(d, ensure_ascii=False)
 
 
+def _cmd_elements(cmd):
+    """`elements` 动词（2026-12-14 core-main-impl-god-if 十二层从 _main_impl 抽出）。
+
+    闭环：每条路径都 return，不依赖 _main_impl 的任何局部（只吃 cmd，其余全是模块级名字）。
+    抽它的直接好处是「UIA 卡死 → 退 Win32 子窗列表」那段兜底能单独测；之前它埋在
+    2500 行 if 链里，要看这段得先在编辑器里滚两千行。
+    """
+    # 2026-11-19：元素清单——不只给 box，还给 role + 文本（走 UIA；Chromium 需 --force-renderer-accessibility）
+    # 2026-11-27（剪辑师实测：记事本上 30s/120s 都不返回）：UIA 深层枚举可能卡在某个 provider 上，
+    # 这里给死预算：先让 语义.py 自己按 --timeout-ms 收口（有 truncated/degraded），
+    # 外层再加一道进程超时；真超时就退回 Win32 子窗列表（毫秒级、没有语义），绝不无限等。
+    win = arg("--window", "")
+    # 2026-12-13（节点 f8156242）：elements 收 --hwnd，与 find 同一套归一（GA_ROOT → 标题）。
+    # 语义.py 只认标题，所以这里仍然交出标题；取不到就 rc=2，不猜。
+    if not str(win or "").strip() or str(win).strip().lower() in ("@fg", "fg"):
+        _hwe = arg("--hwnd", None)
+        if _hwe is not None and str(_hwe).strip() not in ("", "0"):
+            try:
+                _hi_e = int(str(_hwe).strip().lstrip("+"))
+            except (TypeError, ValueError):
+                _hi_e = 0
+            if _hi_e > 0:
+                _ht_e = _title_of_window(_ev_root(_hi_e))
+                if _ht_e:
+                    win = _ht_e
+                else:
+                    return 2, json.dumps({"ok": False, "reason": "bad_hwnd",
+                                          "why": "--hwnd=%s 归一顶层后取不到标题" % _hwe,
+                                          "next": "换 --window <标题片段>"}, ensure_ascii=False)
+    if not win:
+        # 2026-12-13：改前这里 return 一个**裸字符串**（不是 JSON），下游 _receipt_wrap
+        # 只能把它兜成 reason=no_receipt / kind=no_json —— 同一条"缺必填"在三个动词里
+        # 有三种回执形状。现在走统一缺参形状（rc 仍是 2）。
+        return 2, json.dumps(_VP.缺参(
+            "elements", ["window|hwnd"], "elements 需要 --window <窗口名> 或 --hwnd <句柄>",
+            "elements --window <标题片段>，或 elements --hwnd <句柄>",
+            _VERB_ARGS.get("elements"))[1], ensure_ascii=False)
+    if win.lower() in ("@fg", "fg"):
+        win = fg_title() or win          # review-5 C2：同上，@fg 不能原样透传给 语义.py
+    _budget_ms = int(vdefault("--timeout-ms", 8000) or 8000)
+    try:
+        _rc_el, _b_el = run_py("语义.py", "tree", "--window", win, "--depth", arg("--depth", "10"),
+                               "--timeout-ms", str(_budget_ms),
+                               timeout=max(6.0, _budget_ms / 1000.0 + 6.0))
+    except subprocess.TimeoutExpired:
+        _fb = _win32_tree(win)
+        if _fb.get("ok"):
+            _fb["why"] = ("UIA 枚举超过 %.0f 秒还没返回（该窗口的 UIA provider 卡住，常见于 WinUI/UWP/异形控件），"
+                          "已退回 Win32 子窗列表：只有类名/标题/矩形，没有控件语义" % (max(6.0, _budget_ms / 1000.0 + 6.0)))
+        mark("元素树", bool(_fb.get("ok")), src="win32", suspect=True)
+        return (0 if _fb.get("ok") else 2), json.dumps(_fb, ensure_ascii=False)
+    mark("元素树", _rc_el == 0, src="uia", suspect=True)
+    return _rc_el, _b_el
+
+
 def _main_impl(argv=None):
     global MODE, _DRY_OB
     # 2026-11-22（独立验收 #222403 实测发现）：这里以前**没**设 DPI awareness。
@@ -10666,52 +10721,7 @@ def _main_impl(argv=None):
             "next": None if _hit else "窗口没置前：确认标题片段唯一，或手动点一下它",
         }, ensure_ascii=False)
     if cmd == "elements":
-        # 2026-11-19：元素清单——不只给 box，还给 role + 文本（走 UIA；Chromium 需 --force-renderer-accessibility）
-        # 2026-11-27（剪辑师实测：记事本上 30s/120s 都不返回）：UIA 深层枚举可能卡在某个 provider 上，
-        # 这里给死预算：先让 语义.py 自己按 --timeout-ms 收口（有 truncated/degraded），
-        # 外层再加一道进程超时；真超时就退回 Win32 子窗列表（毫秒级、没有语义），绝不无限等。
-        win = arg("--window", "")
-        # 2026-12-13（节点 f8156242）：elements 收 --hwnd，与 find 同一套归一（GA_ROOT → 标题）。
-        # 语义.py 只认标题，所以这里仍然交出标题；取不到就 rc=2，不猜。
-        if not str(win or "").strip() or str(win).strip().lower() in ("@fg", "fg"):
-            _hwe = arg("--hwnd", None)
-            if _hwe is not None and str(_hwe).strip() not in ("", "0"):
-                try:
-                    _hi_e = int(str(_hwe).strip().lstrip("+"))
-                except (TypeError, ValueError):
-                    _hi_e = 0
-                if _hi_e > 0:
-                    _ht_e = _title_of_window(_ev_root(_hi_e))
-                    if _ht_e:
-                        win = _ht_e
-                    else:
-                        return 2, json.dumps({"ok": False, "reason": "bad_hwnd",
-                                              "why": "--hwnd=%s 归一顶层后取不到标题" % _hwe,
-                                              "next": "换 --window <标题片段>"}, ensure_ascii=False)
-        if not win:
-            # 2026-12-13：改前这里 return 一个**裸字符串**（不是 JSON），下游 _receipt_wrap
-            # 只能把它兜成 reason=no_receipt / kind=no_json —— 同一条"缺必填"在三个动词里
-            # 有三种回执形状。现在走统一缺参形状（rc 仍是 2）。
-            return 2, json.dumps(_VP.缺参(
-                "elements", ["window|hwnd"], "elements 需要 --window <窗口名> 或 --hwnd <句柄>",
-                "elements --window <标题片段>，或 elements --hwnd <句柄>",
-                _VERB_ARGS.get("elements"))[1], ensure_ascii=False)
-        if win.lower() in ("@fg", "fg"):
-            win = fg_title() or win          # review-5 C2：同上，@fg 不能原样透传给 语义.py
-        _budget_ms = int(vdefault("--timeout-ms", 8000) or 8000)
-        try:
-            _rc_el, _b_el = run_py("语义.py", "tree", "--window", win, "--depth", arg("--depth", "10"),
-                                   "--timeout-ms", str(_budget_ms),
-                                   timeout=max(6.0, _budget_ms / 1000.0 + 6.0))
-        except subprocess.TimeoutExpired:
-            _fb = _win32_tree(win)
-            if _fb.get("ok"):
-                _fb["why"] = ("UIA 枚举超过 %.0f 秒还没返回（该窗口的 UIA provider 卡住，常见于 WinUI/UWP/异形控件），"
-                              "已退回 Win32 子窗列表：只有类名/标题/矩形，没有控件语义" % (max(6.0, _budget_ms / 1000.0 + 6.0)))
-            mark("元素树", bool(_fb.get("ok")), src="win32", suspect=True)
-            return (0 if _fb.get("ok") else 2), json.dumps(_fb, ensure_ascii=False)
-        mark("元素树", _rc_el == 0, src="uia", suspect=True)
-        return _rc_el, _b_el
+        return _cmd_elements(cmd)
 
 
     if cmd == "act":
