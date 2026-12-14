@@ -11859,6 +11859,15 @@ def _main_impl(argv=None):
     # 先用 目标.py resolve 解析（默认 --by auto：文本层 → UIA → 视觉），再取控件中心当坐标。
     # 省掉调用方「先 find、再抄 center、再 click」两步；给了坐标时代码路径完全不变。
     if cmd == "click":
+        # ⚠ 结构与别的动词分支不同：本分支**不是闭环**。
+        # 前半段（解析名字 → 判低置信 → 元素指纹）可以 return 失败回执，但**成功路径不 return**：
+        # 它在 `:12140 argv += ["--x", …]` 把解析出的坐标补进 argv，然后 fall through 到本函数
+        # 后面的「执行点击」公共段（那里 arg("--x")/arg("--y") 才拿得到坐标）。
+        #
+        # 2026-12-14 实测代价：把本分支抽成 `_click_impl(cmd)` 时，`argv +=` 改的成了新函数的局部
+        # 列表，后续公共段读不到坐标 → 直接报 `bad_point`（109ms），而 HEAD 版会先 resolve（1985ms）。
+        # **要抽它，必须连公共尾段一起抽，或者把「坐标」改成返回值显式传下去**——只抽前 285 行
+        # 一定会静默改变行为（py_compile 与契约测试都拦不住）。
         _nm_c = str(arg("--name", "") or "").strip()
         _sel_c = str(arg("--selector", "") or "").strip()
         _xy_ok = (str(arg("--x", "") or "").strip().lstrip("-").isdigit()
