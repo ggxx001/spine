@@ -364,35 +364,14 @@ def _ev_pt_of_args():
         return None
 
 
-@contextlib.contextmanager
 def _dpi_thread_pmv2():
-    """临时把**当前线程**抬到 per-monitor v2，退出复位上一档。
+    """临时把当前线程抬到 per-monitor v2，退出复位上一档。
 
-    2026-12-14（债 core-dpi-three-sites）：`_ev_rect_of` 与 `_ev_start_target` 原来各写一遍
-    `SetThreadDpiAwarenessContext(c_void_p(-4))` + 复位，抬档逻辑一模一样——收成这一处。
-    -4 是 DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 的伪句柄；进程级档位归 `坐标.ensure_aware`，
-      这里只动当前线程（跨线程无效），也只在「量/反查坐标」这种局部动作用。
-    `old` 可能是 0 / 无效句柄，**不能**用 `if old` 判；只要调用返回过就复位。
+    2026-12-14（core-monolith-scope-creep 十七层）实现搬进 坐标.thread_pmv2（DPI 属坐标），
+    这里留同名转发；`with _dpi_thread_pmv2():` 的调用形状不变。
     """
-    u32 = None
-    old = None
-    try:
-        import ctypes as _ct
-        u32 = _ct.windll.user32
-        old = u32.SetThreadDpiAwarenessContext(_ct.c_void_p(-4))
-    except Exception:
-        u32 = None
-        old = None
-    try:
-        yield
-    finally:
-        if u32 is not None and old is not None:
-            try:
-                import ctypes as _ct2
-                u32.SetThreadDpiAwarenessContext(_ct2.c_void_p(old))
-            except Exception:
-                pass
-
+    import 坐标 as _XY2      # 本模块文件级不 import 坐标（第五次踩这个坑，见 lesson）
+    return _XY2.thread_pmv2()
 
 def _ev_rect_of(hwnd):
     """hwnd → 屏幕物理像素 [x, y, w, h]；取不到给 None。
