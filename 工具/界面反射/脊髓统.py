@@ -1651,6 +1651,22 @@ def plan_cmd():
             plan_untouched = os.path.getmtime(path) == plan_mtime and os.path.getsize(path) == plan_size
         except Exception:
             plan_untouched = False
+        # 2026-12-14 债（千问审查 B8）：进程内路**没有硬超时**——代码自己的注释写着
+        # 「进程内的步没法在超时点被 kill（kill 会把整条计划一起带走）」，这是有意的，
+        # 但计划里写的 `timeout` 在 inproc 路上是被**静默忽略**的：写的人和读的人都以为
+        # 它生效。这里把「本步超时受不受控、想控该开哪个开关、哪几步的 timeout 白写了」
+        # 写成回执字段，不再沉默。（同一做法见 目标.WEB_NO_GATE：没有的东西要显式写出来）
+        _ignored_to = [i2 for i2 in idxs
+                       if isinstance(steps[i2], dict)
+                       and steps[i2].get("timeout") not in (None, "", 0)]
+        _timeout_policy = ({"mode": "subproc", "hard": True, "per_step_s": 180,
+                            "override": "步里的 timeout 字段", "ignored_timeout_steps": []}
+                           if subproc else
+                           {"mode": "inproc", "hard": False,
+                            "why": "进程内无法在超时点安全 kill 单步（kill 会带走整条计划）；"
+                                   "该步只受各动词自己的内部预算约束",
+                            "hard_timeout_switch": "SPINE_PLAN_SUBPROC=1",
+                            "ignored_timeout_steps": _ignored_to})
         out_receipt = {"ok": allok, "name": name, "steps": len(steps), "ran": ran_n,
                        "passed": passed, "unknown_n": unknown_n, "skipped_n": skipped_n,
                        "dry": dry, "subproc": subproc, "sum_ms": sum_ms,
@@ -1659,6 +1675,7 @@ def plan_cmd():
                        "ms_scope": ("child_self" if subproc else "step_wall"),
                        "wall_ms": wall_ms, "plan_ms": plan_ms, "read_ms": read_ms,
                        "plan_states": plan_states, "plan_untouched": plan_untouched,
+                       "timeout_policy": _timeout_policy,
                        "results": results}
         if failed_at is not None:
             out_receipt.update({"failed_at": failed_at, "failed_state": failed_state,
