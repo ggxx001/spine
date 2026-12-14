@@ -12260,7 +12260,7 @@ def _main_impl(argv=None):
         return 2, json.dumps({"ok": False, "why": "record 的 --action 只认 start/stop/status/clear",
                               "got": _act}, ensure_ascii=False)
     if cmd == "macro":
-        if len(sys.argv) > 2 and sys.argv[2] == "learn":
+        if len(argv) > 2 and argv[2] == "learn":
             # 演示一次→生成宏：把刚才 record 到的动作序列编成 宏/<名字>.chain.json
             return macro_learn(arg("--name", "") or "演示宏", arg("--from", None), arg("--title", None))
         # 2026-11-28：宏库（宏\*.chain.json）以前没有统一入口——只能人进 宏.py 敲。
@@ -12854,6 +12854,9 @@ def _main_impl(argv=None):
             # 把 `--rel` 和真正读到的那些数字摘掉，别把后面的 --dry 一起吞掉
             _drop = ["--rel"] + _raw_tok
             _news = []
+            # 2026-12-14（core-argv-rewrite-reentry 六层）：这里**故意**读 sys.argv 而不是 argv——
+            # 上面 click 分支已经 `sys.argv += ["--x"/"--y"/"--rel"]` 补过坐标，argv 是函数入口那份、
+            # 没跟着变；要换 argv 得先把那几个写点也改成写 argv，并让 arg()/has() 改读 argv。
             for _t in sys.argv:
                 if _drop and _t == _drop[0]:
                     _drop.pop(0)
