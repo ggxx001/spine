@@ -11331,6 +11331,633 @@ def _cmd_find(cmd):
     return _rc_last, json.dumps(_d_last, ensure_ascii=False)
 
 
+def _cmd_click(cmd):
+    """`click` 执行段（2026-12-14 core-main-impl-god-if 十六层从 _main_impl 抽出）。
+
+    619 行、外部依赖只有 cmd。注意 `_main_impl` 里它前面还有一段 `if cmd == "click"`
+    （:11987-12280，294 行）是**半开结构**：解析出坐标后 `argv += [...]` 让后面的公共尾段
+    去执行，自己不 return。本函数是那个公共尾段的 click 版——两段合起来才是一次 click。
+    """
+    # 2026-11-21 修（D7）：原来「画面变 或 焦点变」都算成功，点窗口空白处也 ok:true。
+    # 新判据：像素变 或 该坐标上的控件身份变了 才算成功；只有焦点变不算。
+    _cx, _cy = int(arg("--x")), int(arg("--y"))
+    _want_win = str(arg("--window", "") or "").strip()
+    # 2026-11-23（动作模型落地）：前置统一抽成 guard_common——rclick/dbl/drag/scroll 共用同一份。
+    # 判决集合与顺序对 click 完全保持旧样：置前 → 让位闸 → --rel → 弹窗覆盖 → 落点归属 → 控件类型 → 桌面 → dry。
+    _rc_g, _gc = guard_common(_cx, _cy, _want_win, has("--rel"),
+                              allow_covering=has("--allow-covering"), verb="click")
+    if _rc_g:
+        return _rc_g, json.dumps(_gc, ensure_ascii=False)
+    _cx, _cy = _gc["cx"], _gc["cy"]
+    _wcls, _wtitle = _gc["window_class"], _gc["window_title"] or ""
+    _before0, _ctype0 = _gc["control_before"], _gc["control_type"]
+    _type_ok, _is_leaf = _gc["type_clickable"], _gc["is_leaf"]
+    _dry = has("--dry")
+    if _dry:
+        mark("点击", True, dry=True)
+        _d6 = {
+            "ok": True, "dry": True, "at": [_cx, _cy],
+            "window_class": _wcls, "window_title": _wtitle[:40], "would_click": True,
+            "effect": None,   # 预演没有真实效果；判成功要真点后看 effect 与界面回读
+            "effect_note": "dry：只回执落点，不产生效果",
+            "control_type": _ctype0, "type_clickable": _type_ok, "is_leaf": _is_leaf,
+        }
+        for _k in ("popup_dismissed", "would_dismiss", "would_focus"):
+            if _gc.get(_k):
+                _d6[_k] = _gc[_k]
+        _attach_owner_busy(_d6)
+        # 2026-11-27（lead）：把 guard 的耗时/来源透出来（改前改后能直接对照）
+        for _k in ("control_from", "control_ms", "guard_ms"):
+            if _gc.get(_k) is not None:
+                _d6[_k] = _gc[_k]
+        if _getg("_RES_CLICK"):
+            _d6["resolved"] = _getg("_RES_CLICK")
+        _d6["channel"] = "cdp" if ((_getg("_RES_CLICK") or {}).get("by") == "web") else "win32"
+        _attach_handle(_d6)
+        return 0, json.dumps(_d6, ensure_ascii=False)
+    # 2026-11-26（剪辑师报的存疑）：叠加窗口时可能点到别的窗口。点前记下目标句柄与
+    # 「当时已经在的顶层窗口」，点后看前台还是不是它——新弹出的对话框不算错，
+    # 前台换成点前就存在的另一个窗口才是「点错了」。
+    _tgt_h = _hwnd_for_title(_want_win) if _want_win else 0
+    if not _tgt_h:
+        # 2026-12-02（t12 ② / t6 审 H-3）：不给 --window 时这里原来是 0，下面
+        # _screen_rect_uncovered(0, _box) 恒判「被压住」→ pixel_changed 恒 false，
+        # note 还把原因写成「被别的窗口压住」——效果为真却判 no_effect（t5 P2 同类）。
+        # guard_common 算落点归属时早就知道窗口句柄，拿它顶上。
+        try:
+            _tgt_h = int((_gc or {}).get("window_hwnd") or 0)
+        except Exception:
+            _tgt_h = 0
+    _pre_hw = _top_hwnds()
+    # 2026-12-05（C2 身份）：点前先把这个窗口的身份（pid/hwnd/title/build）记下来。
+    # 没给 --window 时用落点最上层窗口顶上——不然这里 0，判据那边只能判「身份缺失」。
+    try:
+        _id_hw = _tgt_h or _root_window_at(_cx, _cy) or 0
+        _id_pre = _ident_of_hwnd(_id_hw)
+    except Exception:
+        _id_pre = {}
+    # 2026-12-05（节点 4182 C1/C2/C4）：
+    #  C1 身份期望只从独立信源（侧车 instance.json）拿，实际另用 Win32 读——同一次解析不许
+    #     自己给自己当期望（复审：旧代码 identity_expected = identity_actual = _id_pre，恒绿）。
+    #  C2 记下点前窗口活没活、点后还活不活，判据才能把「点完窗口被销毁」与「点错了」分开。
+    #  C4 nonce 由调用方传（--expect-nonce），点前先记被点对象的行，点后再读一次——行必须是
+    #     它自己写出来的，判据不许自造。
+    _exp_inst = str(arg("--expect-instance") or "").strip()
+    _exp_build = str(arg("--expect-build") or "").strip()
+    _expect_nonce = str(arg("--expect-nonce") or "").strip()
+    # 2026-12-05 fix-4（指挥者裁定 1/3）：no_effect 是调用方声明的期望证据，判据只读不算。
+    _expect_no_effect = bool(has("--expect-no-effect"))
+    _sq = {}
+    try:
+        _贴身份期望(_sq, _exp_inst, _exp_build, _id_hw)
+    except Exception as _esq:
+        _sq["sidecar_status"] = "missing"
+        _sq["identity_expected_source"] = "解析出错：%s" % str(_esq)[:100]
+    try:
+        _alive_before = bool(_win_alive(_id_hw))
+    except Exception:
+        _alive_before = False
+    _nonce_hw = 0
+    _rows_before = []
+    # 2026-11-23：动作.ps1 不回 changed，像素变化自己量（否则 pixel_changed 恒 False）
+    # 2026-12-06 fix-2（C3）：不夹 0——见 _intersect_screen；负坐标是真实坐标
+    _box = _intersect_screen((int(_cx) - 80, int(_cy) - 60, int(_cx) + 80, int(_cy) + 60))
+
+    _ph0, _img0 = _hash_region(_box)
+    # 2026-11-28（状态差当证据）：点前拍一帧状态快照（前台/顶层窗口数/目标标题/窗口整幅）
+    _st0 = _snap_state(_tgt_h or _fg_hwnd())
+    _chain_before = control_chain_at(_cx, _cy)
+    _before = _chain_before[-1] if _chain_before else control_at(_cx, _cy)
+    _fi0 = focused_info() or ""
+    # C4（2026-12-05 节点 4182）：nonce 差分看的是「被点对象自己写出来的行」——
+    # 点前先把它的正文按行记一份基线，点后再读；判据只认「行数变多且新行里出现调用方给的 nonce」。
+    if _expect_nonce:
+        try:
+            _ncand = int((_before or {}).get("hwnd") or 0) if isinstance(_before, dict) else 0
+        except Exception:
+            _ncand = 0
+        _nonce_hw, _rows_before = _文本面_重试(_ncand or _id_hw, _id_hw)
+        _nonce_hw = int(_nonce_hw or 0)
+    # 2026-11-28.24：--elem-state 点前读控件自己的状态（选中/展开/开关/值）。
+    # 只读；找不到控件或超预算就不记，不影响点击。
+    _es0, _esm = None, None
+    _nmx = str((_getg("_RES_CLICK") or {}).get("name") or "")
+    if has("--elem-state") and _nmx:
+        try:
+            import 元素状态 as _esm
+            _ec6, _ew6 = _esm.find_control(_tgt_h or _fg_hwnd(), _nmx, budget_ms=800)
+            if _ec6 is not None:
+                _es0 = _esm.state_of(_ec6)
+        except Exception as _ee6:
+            _es0, _esm = None, None
+    _rb6 = _repeat_guard("click", _cx, _cy)
+    if _rb6:
+        _rb6["contract"] = _receipt_api_version()
+        return 1, json.dumps(_rb6, ensure_ascii=False)
+    rc6, b6 = run_motor("-Action", "click", "-X", str(_cx), "-Y", str(_cy))
+    mark("点击", rc6 == 0, at=[_cx, _cy])
+    # 2026-12-01.4：--settle 让调用方自己决定回读延迟（默认为空＝老的 0.2s + 慢响应 0.45s），
+    # --lite 只比落点区域、不抓整窗快照。两者都只是「看得多细」的旋钮，判定逻辑不变。
+    _settle_ms = 0
+    try:
+        _settle_ms = int(str(arg("--settle", "0")) or 0)
+    except Exception:
+        _settle_ms = 0
+    _lite = has("--lite")
+    # 2026-12-01（t4 性能第二刀）：原来是「先死等 200ms，再截一次」，等的是「界面可能还没反应」。
+    # 改成「先看一眼，没变就隔 25ms 再看，直到看见变化或用满预算」——
+    # 判据一个没动（还是同一个 box 的 md5 前后比），只是不再为已经发生的变化多等。
+    # 预算上限仍是原来的值（默认 200ms，--settle N 就用 N），所以最坏情况跟改前一样。
+    _settle_budget = _settle_ms or 200
+    _t_s0 = time.perf_counter()
+    _ph1, _img1 = _hash_region(_box)
+    _polls = 1
+    # 2026-12-02（t6 审 B2）：早退不能「第一帧有差异就算」——那等于把采样时刻从 T+200
+    # 挪到 T+0，动画中间帧、焦点框淡入、1px 抗锯齿都会被算成「变了」，判据真被放宽了。
+    # 现在的规则：看见差异之后，**必须连续两帧 hash 一致**才算稳定（settled），用稳定帧
+    # 当末帧；一直不稳定就把预算走满，末帧照实当末帧，并在回执里标 settle_confirmed=false。
+    _settle_confirmed = False
+    _prev_ph = None
+    while True:
+        _used = (time.perf_counter() - _t_s0) * 1000.0
+        _left = _settle_budget - _used
+        if _ph0 and _ph1 and _ph0 != _ph1:
+            if _prev_ph is not None and _ph1 == _prev_ph:
+                _settle_confirmed = True
+                break
+        if _left <= 0:
+            break
+        time.sleep(min(25.0, max(1.0, _left)) / 1000.0)
+        _prev_ph = _ph1
+        _ph1, _img1 = _hash_region(_box)
+        _polls += 1
+    _settle_used = int(round((time.perf_counter() - _t_s0) * 1000.0))
+    _chain_after = control_chain_at(_cx, _cy)
+    _after = _chain_after[-1] if _chain_after else control_at(_cx, _cy)
+    mark("回读", True, after=_after)
+    d6 = _last_json(b6)
+    if isinstance(d6, dict) and _sq:
+        d6.update(_sq)
+    # C2/C4（2026-12-05 节点 4182）：点完立刻问三件事——
+    #   窗口还活着吗（点完被销毁＝成功终态的一种，不能和「点错了」混）；
+    #   这次点击本身返回 ok 吗（只认动作层回执，不看判据自己推的结论）；
+    #   被点对象有没有新写出一行带 nonce 的正文（自证循环的解法：nonce 由调用方给）。
+    try:
+        _alive_after = bool(_win_alive(_id_hw))
+    except Exception:
+        _alive_after = False
+    if isinstance(d6, dict):
+        d6["window_alive_before"] = bool(_alive_before)
+        d6["window_alive_after"] = _alive_after
+        d6["click_returned_ok"] = bool(rc6 == 0)
+        d6["window_gone"] = bool(_alive_before and rc6 == 0 and not _alive_after)
+        if _expect_nonce:
+            d6["nonce"] = _expect_nonce
+            d6["nonce_hwnd"] = _nonce_hw
+            d6["diff_rows_before"] = _rows_before
+            try:
+                # 2026-12-05（节点 4182 C4）：读被点对象写出来的行要给它一点时间——
+                # 实测点完立刻读会撞上控件「清空→写入」的中间态，读成 0 行。
+                # 这里只重试**读**，不重试动作；最多 6 次、间隔 150ms，并把次数记进回执。
+                _ra, _nhw2, _npolls = [], int(_nonce_hw or 0), 0
+                for _k in range(6):
+                    _nhw2, _ra = _文本面(int(_nonce_hw or 0), _id_hw)
+                    _npolls += 1
+                    if _ra and any(str(_expect_nonce) in str(x) for x in _ra):
+                        break
+                    time.sleep(0.15)
+                d6["nonce_hwnd"] = int(_nhw2 or _nonce_hw or 0)
+                d6["diff_rows_after"] = _ra
+                d6["nonce_polls"] = _npolls
+            except Exception as _ena:
+                d6["diff_rows_after"] = []
+                d6["nonce_error"] = str(_ena)[:120]
+    if isinstance(d6, dict):
+        for _k in ("control_from", "control_ms", "guard_ms"):
+            if _gc.get(_k) is not None:
+                d6[_k] = _gc[_k]
+    # 2026-11-27：回执带一行 channel——cdp＝走页面坐标投递，win32＝真实鼠标/消息
+    if isinstance(d6, dict):
+        _by6 = (_getg("_RES_CLICK") or {}).get("by")
+        d6["channel"] = "cdp" if (_by6 == "web" or d6.get("click_via") == "cdp") else "win32"
+    # 2026-11-26：点完看一眼前台窗口是不是目标（叠加窗口/多标签记事本时最容易点错）
+    try:
+        _fg1 = _fg_hwnd()
+        d6["fg_after"] = _fg1
+        if _tgt_h:
+            d6["window_hwnd"] = _tgt_h
+            d6["fg_is_target"] = bool(_fg1 == _tgt_h)
+            if rc6 == 0 and _fg1 and _fg1 != _tgt_h:
+                if _fg1 in _pre_hw:
+                    d6["clicked_other_window"] = True
+                else:
+                    d6["fg_after_is_new"] = True
+    except Exception as _efg:
+        d6["fg_check_error"] = str(_efg)[:80]
+    if _ph0 and _ph1:
+        d6["changed"] = (_ph0 != _ph1)
+        d6["hash_before"] = _ph0
+        d6["hash_after"] = _ph1
+    # 2026-12-02（t6 审 B1）：落点那 160×120 也是**屏幕**像素。若这块屏幕被别的窗口压住
+    # （HUD/浮层/--allow-covering），比的就不是目标的像素。先问一句「这块凭什么是它的」。
+    # 2026-12-02（t15 / t9 审 H-2）：不再问「这块矩形有没有被压」，改问
+    # 「变化的那几个像素最顶层是谁」。整窗那一路要等 _st1 出来才知道哪儿变了，见下面。
+    _box_own = _pixel_area_verdict(_img0, _img1, _box, _tgt_h)
+    _box_trust = _box_own.get("trusted")
+    _box_detail = _box_own
+    _win_trust, _win_detail = None, None
+    pixel_changed_raw = bool(d6.get("changed"))
+    if not _tgt_h:
+        # 2026-12-02（t12 ②）：没有目标窗口时，屏幕像素差证明不了任何事。写 false
+        # 等于冒充「测过、没变」——写 null + 说清没测，让读回执的人自己判。
+        pixel_changed = None
+        d6["pixel_changed_source"] = "no_window"
+        d6["pixel_area_trusted"] = False
+        d6["pixel_changed_note"] = ("没有目标窗口，落点屏幕像素没测"
+                                    "（raw 只是屏幕差值，不能证明是目标窗口的变化）")
+    else:
+        pixel_changed = px_changed(pixel_changed_raw, _box_trust)
+        _box_trunc = bool(_box_own.get("truncated"))
+        d6["pixel_changed_source"] = px_source(_box_trust, _box_trunc)
+        # 2026-12-02（t19 ①）：没查到底就写 null，不写 False——False 会被读成「查过、不是目标」
+        d6["pixel_area_trusted"] = px_area_trusted(_box_trust, _box_trunc)
+        d6["pixel_owners"] = _box_own
+        d6["pixel_knobs"] = _box_own.get("knobs")
+        if _box_trunc:
+            d6["pixel_truncated"] = True
+            d6["pixel_changed_note"] = ("落点这块像素变了，但归属没查到底"
+                                        "（%s）——这一枪的屏幕像素既不当证据、也不当反证"
+                                        % str(_box_own.get("why") or "")[:200])
+        elif pixel_changed_raw and _box_trust is not True:
+            d6["pixel_changed_note"] = ("落点这块像素变了，但变化的采样点最顶层不全属目标窗口"
+                                        "（%s）——这次屏幕像素不当目标的证据"
+                                        % str(_box_own.get("why") or _box_own.get("verdict"))[:160])
+    d6["pixel_changed"] = pixel_changed
+    d6["pixel_changed_raw"] = pixel_changed_raw
+    _ev_mirror(d6, "pixel")
+    # 2026-11-28（状态差当证据）：落点像素之外，再看「界面结构」和「窗口整幅」变没变。
+    # 起因：静区动作（点画布/点空白但远处面板更新）只比 160×120，被判 no_effect；
+    # 反过来，光标闪烁又会让整幅比较误报——所以整幅要过 _img_diff 的双判据。
+    # 2026-12-01：整窗快照一次约 600ms（实测同一动作：默认 2167ms / --lite 902ms）。
+    # 落点 160×120 已经看见变化时，再抓整窗等于花钱证明一件已经知道的事——跳过。
+    # 只有落点没变，才需要整窗去排「变化是不是发生在别处」。便宜的证先拿，贵的证只为排除疑点付。
+    _spot_changed = bool(_ph0 and _ph1 and _ph0 != _ph1)
+    _st1 = _st0 if (_lite or _spot_changed) else _snap_state(_tgt_h or _st0.get("fg") or _fg_hwnd())
+    if isinstance(d6, dict):
+        d6["settle_ms"] = _settle_ms
+        d6["settle_used_ms"] = _settle_used
+        d6["settle_polls"] = _polls
+        d6["settle_confirmed"] = bool(_settle_confirmed)
+        d6["settle_end_ms"] = _settle_used
+        if not _settle_confirmed:
+            d6["settle_note"] = "预算内没拿到连续两帧一致：末帧仍按实测用，但不算「已稳定」"
+        d6["lite"] = _lite
+    _skip_full = bool(_lite or _spot_changed)
+    if isinstance(d6, dict) and _skip_full:
+        d6["window_diff_skipped"] = ("落点已看见变化，没做整窗比较（省约 600ms）"
+                                     if _spot_changed else "--lite：只比落点区域")
+    # 2026-12-01（t2）：先算出「落点附近」在缩略图里是哪一块，diff 才能分区。
+    _hw_diff = _tgt_h or _st0.get("fg")
+    _near_win = _near_thumb_box(_st0.get("win_px") or _st1.get("win_px"),
+                                _hw_diff, _cx, _cy)
+    _near_scr = _near_thumb_box(_st0.get("scr_px") or _st1.get("scr_px"), _hw_diff, _cx, _cy)
+    _wdiff = _img_diff(_st0.get("win_px"), _st1.get("win_px"), near=_near_win)
+    _sf = _state_diff(_st0, _st1)
+    # 2026-12-01：屏幕那一路单独比一次，两路取或。（原因见 _thumb_screen 注释：
+    # PrintWindow 拍不到 WinUI/XAML 弹层，点开菜单却报 changed_px:0。）
+    _wdiff_scr = _img_diff(_st0.get("scr_px"), _st1.get("scr_px"), near=_near_scr)
+    # 2026-12-02（t15）：整窗屏幕路也换成「变化像素问归属」，跟落点那一路同一把尺。
+    _win_own = _pixel_area_verdict(_st0.get("scr_px"), _st1.get("scr_px"),
+                                   _win_rect(_hw_diff) if _hw_diff else None, _hw_diff)
+    _win_trust = _win_own.get("trusted")
+    _win_detail = _win_own
+    # 2026-12-02（t6 审 B1）：整窗判据只认 PrintWindow。屏幕那一路只在「窗口矩形确实
+    # 没被压住」时才并入分区报告；不进 window_changed，永远不进 ok 判据。
+    window_changed = bool(_wdiff.get("significant"))
+    _scr_changed = bool(_wdiff_scr.get("significant"))
+    state_changed = bool(_sf) or bool(d6.get("elem_state_fields"))
+    d6["window_changed"] = window_changed
+    d6["window_changed_source"] = "printwindow"
+    d6["window_changed_screen"] = _scr_changed
+    d6["window_screen_trusted"] = (_win_trust is True)
+    d6["window_screen_detail"] = _win_detail if _win_trust is not True else None
+    d6["window_screen_owners"] = _win_own
+    _wdiff_use = _wdiff if _wdiff.get("significant") else (
+        _wdiff_scr if (_win_trust is True and _wdiff_scr.get("significant")) else _wdiff)
+    _wbb = _wdiff_use.get("bbox") or None
+    _wcen = _diff_center_screen(_wdiff_use, _hw_diff)
+    d6["window_diff"] = {"ratio": _wdiff.get("ratio"), "changed_px": _wdiff.get("changed_px"),
+                         "bbox": _wbb, "center": _wcen}
+    d6["window_diff_screen"] = {"ratio": _wdiff_scr.get("ratio"),
+                                "changed_px": _wdiff_scr.get("changed_px"),
+                                "significant": bool(_wdiff_scr.get("significant"))}
+    # 2026-12-01（t2）：把「落点附近有变化」和「落点之外有变化」分开报。
+    # 旧版只有一个 diff_far_from_target：菜单在别处展开、标题栏刷新、落点内真变了三种
+    # 情况被打成同一个 true，回执于是照着 far 喊「先怀疑坐标偏了」——点击其实是对的。
+    _drep = _diff_report(_wdiff, _hw_diff, _cx, _cy)
+    if _win_trust is True:
+        # 屏幕路报告只在「变化的像素都属目标」时并入；否则它指的是别人的窗口
+        _drep = _diff_merge(_drep, _diff_report(_wdiff_scr, _hw_diff, _cx, _cy))
+    else:
+        d6["diff_regions_note"] = "整窗屏幕路被遮挡，part 报告只用 PrintWindow 一路"
+    d6["diff_regions"] = _drep
+    d6["diff_near_target"] = bool(_drep.get("near") and _drep["near"].get("significant"))
+    d6["diff_far_from_target"] = bool(_drep.get("far") and _drep["far"].get("significant"))
+    if _drep.get("far") and _drep["far"].get("center"):
+        d6["diff_center"] = _drep["far"]["center"]
+        d6["diff_distance"] = _drep["far"]["distance"]
+    if _drep.get("near") and _drep["near"].get("center"):
+        d6["diff_near_center"] = _drep["near"]["center"]
+        d6["diff_near_distance"] = _drep["near"]["distance"]
+    if _spot_changed and not d6["diff_near_target"]:
+        # 整窗比较被跳过时（落点已经看见变化），落点附近的变化用便宜证据补上——
+        # 不能因为「没抓整窗」就说落点附近没动。
+        d6["diff_near_target"] = True
+        d6["diff_near_source"] = "spot"
+    d6["state_fields"] = _sf
+    d6["state_before"] = {"fg": _st0.get("fg"), "wins": _st0.get("wins"),
+                          "title": (_st0.get("title") or "")[:40]}
+    d6["state_after"] = {"fg": _st1.get("fg"), "wins": _st1.get("wins"),
+                         "title": (_st1.get("title") or "")[:40]}
+    # 2026-11-28.24：点后同一控件再读一次，只报真变了的字段（比像素硬）。
+    if _es0 is not None and _esm is not None:
+        try:
+            _ec7, _ew7 = _esm.find_control(_tgt_h or _st1.get("fg") or _fg_hwnd(), _nmx, budget_ms=800)
+            if _ec7 is None:
+                # 点完找不回同一个控件（导航展开把它重建了这类）：不拿空状态去比，
+                # 否则会报成「enabled/focusable 从 True 变 null」，看着像控件坏了。
+                d6["elem_state_after"] = None
+                d6["elem_state_why"] = "点后找不回这个控件：%s" % (str(_ew7)[:60],)
+            else:
+                _es1 = _esm.state_of(_ec7)
+                _edf = _esm.diff(_es0, _es1)
+                d6["elem_state_fields"] = list(_edf.keys())
+                if _edf:
+                    d6["elem_state"] = _edf
+        except Exception as _ee7:
+            d6["elem_state_error"] = str(_ee7)[:80]
+    _chain_moved = bool(_chain_before) and bool(_chain_after) and (_chain_before != _chain_after)
+    ident_changed = bool(_before) and bool(_after) and (_before != _after) or _chain_moved
+    focus_only = bool(d6.get("focus_changed")) and not pixel_changed and not ident_changed
+    # 2026-11-21 修（D7 二次，她实测发现）：点「本来就聚焦的输入框」不该判失败——
+    # 输入框里早等着光标，点它只是把插入点挪进去，画面天然不变、控件身份也不变。
+    # 上一版把这类点法一律判 ok:false，等于把「点中了但没变化」误判成没点中。
+    # 判据：坐标上本来就是可输入控件（Edit/Document）且点完焦点确实落在输入控件里 → 算点中。
+    # 2026-11-22（#48d0ac 四，实测「点中输入框却报 ok:false」）：
+    # 原来要求 control_at 本身就是 Edit——但 Electron/Chromium 的网页画布在 UIA 里是
+    # GroupControl，输入框只出现在焦点控件里。判据改成：点后焦点落在可输入控件，
+    # 且（落点在该控件矩形内 或 点前落点上就是可输入控件）。
+    _rect_f, _fi = focused_rect()
+    _fi = _fi or ""
+    _typed_before = ("Edit" in (_before or "")) or ("Document" in (_before or ""))
+    _focus_is_typed = ("Edit" in _fi) or ("Document" in _fi)
+    _point_in_focus = point_in_rect(_rect_f, _cx, _cy)
+    # 2026-12-02（t14）：原来只要「焦点在 Edit 里」就算点中了输入框——记事本里焦点
+    # 一直停在正文 Edit，点「最大化」按钮时也是它，于是 why 写成「点中了输入框」，
+    # 而 control_before 明明是 ButtonControl:最大化。判据补上「落点本身落在该控件矩形内」。
+    # 2026-12-02（t14，第二次收）：上面那版用「点后」的 Edit 矩形判落点——点「最大化」
+    # 之后 Edit 撑满整屏，落点就「在输入框里」了，why 照样写「点中了输入框」。
+    # 判据只能看「点之前落点上是什么」：点前就是 Edit/Document 才算点中输入框。
+    _into_typed = bool(rc6 == 0 and _focus_is_typed and _typed_before)
+    # 2026-11-22（#cddedc 剪辑线报的边界）：点列表项时焦点从搜索框移到该项、画面与控件身份都不变。
+    # 放宽，但只认「焦点落到的正是落点上的那个控件」——类型相同、名字互为前缀。
+    # 不认「只要焦点变了」（那会把点空白也算成功）。
+    # 2026-12-14（债 core-same-control-duplicate）：这里原来内嵌一份同职责的局部函数，
+    # 与模块级 _same_ctrl（:4691，dbl 的焦点判据用）逐字相同。同一套「焦点是否落在落点
+    # 控件上」判两次、两份实现，改一处另一处就悄悄不一致——现在只调模块级那一个。
+    # 焦点落在「落点控件链」上的任意一层都算命中（按钮里的文字标签/列表项都覆盖）
+    _focus_is_at_point = bool(rc6 == 0 and _fi and any(_same_ctrl(_fi, c) for c in _chain_after))
+    d6["focused_before"] = _fi0
+    d6["focused_after"] = _fi
+    d6["focus_rect"] = list(_rect_f) if _rect_f else None
+    d6["point_in_focus"] = _point_in_focus
+    d6["focus_is_at_point"] = _focus_is_at_point
+    d6["into_input"] = _into_typed
+    d6["at"] = [_cx, _cy]
+    d6["expect_no_effect"] = _expect_no_effect
+    # 判无变化 靠它自己抓这块矩形，不再靠执行器自报的 no_change。
+    d6["target_rect"] = list(_box) if _box else None
+    d6["control_before"] = _before
+    d6["control_after"] = _after
+    d6["control_chain_before"] = _chain_before
+    d6["control_chain_after"] = _chain_after
+    d6["control_type"] = _ctype0
+    d6["type_clickable"] = _type_ok
+    d6["is_leaf"] = _is_leaf
+    # 2026-11-28（状态差）：落点像素没变，但窗口整幅或界面状态变了，也算这次动作有落地证据。
+    _changed_any = bool(pixel_changed or window_changed or state_changed)
+    d6["changed_any"] = _changed_any
+    # 2026-12-14 债 core-verdict-helpers-bypassed：**顺序固定成「先 effect 再一次 ok」**。
+    # 原来这里是「click_verdict 赋一次 ok → 80 行后用 _点击ok 覆盖」，而中间那段 why 文案
+    # 读的是被覆盖前的值——同一份「点成没点成」算两遍，前一次的 why 直接丢了。
+    # effect 只做观察记录（screen>ident>focus>none），不参与 ok 判定（原注释保留在这里）。
+    # 起因：按名字点 DSH 侧栏，坐标对、CDP 也真投递了，但点击被一层 overlay 吃掉——
+    # 只有 changed/focus 这些观察值，读回执的人分不出「点中了但界面本来就这状态」和
+    # 「点空了/被挡住」。
+    if pixel_changed:
+        d6["effect"] = "screen"
+    elif window_changed:
+        d6["effect"] = "screen_elsewhere"
+    elif state_changed:
+        d6["effect"] = "state"
+    elif ident_changed:
+        d6["effect"] = "ident"
+    elif _focus_is_at_point or _into_typed:
+        d6["effect"] = "focus"
+    else:
+        d6["effect"] = "none"
+    d6["ident_changed"] = bool(ident_changed)
+    # 2026-12-14：把喂给判决的实参原样记进回执。
+    # 为什么：G8 想验「main() 有没有把实参喂对」，但它走抓屏、要构造十余份假状态才能
+    # 让 ok 走到目标分支；有了这个字段，测试只需断言 verdict_args 与场景语义一致，
+    # 不必再靠像素/焦点去反猜判决吃到了什么。
+    d6["verdict_args"] = {
+        "pixel_changed": bool(_changed_any),
+        "ident_changed": bool(ident_changed),
+        "focus_only": bool(focus_only),
+        "into_typed": bool(_into_typed),
+        "focus_is_at_point": bool(_focus_is_at_point),
+        "rc_ok": bool(rc6 == 0),
+        # 2026-12-14：pixel_changed 是三个分量的或（:12444），只记合成值锁不住算式——
+        # 算式将来改坏，字段仍会忠实记下错值。三个分量一起记。
+        "from": {"spot": bool(pixel_changed), "win": bool(window_changed),
+                 "state": bool(state_changed)},
+    }
+    # **唯一判决入口**：click / rclick / dbl 一律走 _点击ok（verb 自带的补充证据经 extra_ok 传进来）。
+    d6["ok"] = _点击ok(d6, rc6, pixel_changed=_changed_any, ident_changed=ident_changed,
+                       focus_only=focus_only, into_typed=_into_typed,
+                       focus_is_at_point=_focus_is_at_point)
+    # 2026-11-26：前台落到了点前就存在的另一个窗口 → 明确判失败（她截图那次的真因）
+    if d6.get("clicked_other_window") and d6.get("ok"):
+        d6["ok"] = False
+        d6["why"] = ("点完前台变成了另一个已存在的窗口（hwnd %s，目标 %s）：很可能点到了叠在上面的窗口，"
+                      "不是目标窗口吃了这次点击") % (d6.get("fg_after"), d6.get("window_hwnd"))
+    # 2026-12-05 fix-4（指挥者裁定 1/2）：effect=none 的说明必须排在失败文案之前——
+    # _点击ok 在 effect=none 时给 True（画布/背景点击常态），落到下面的「画面没变…」分支就写错了。
+    if rc6 == 0 and d6.get("effect") == "none" and d6.get("ok"):
+        d6["why"] = ("点了，画面/控件身份/焦点都没变（effect=none）。画布/背景点击本来就这样，"
+                     "ok 保持 True；要证明「确实不该变」请传 --expect none，由判据自己抓帧判"
+                     "绿/未验证（不传＝未验证，不是失败）")
+    elif rc6 == 0 and not d6["ok"]:
+        if _focus_is_typed and not _point_in_focus:
+            d6["why"] = "焦点在可输入控件上，但落点不在它的矩形内（点在边框/空白上）：不算点中输入框"
+        else:
+            d6["why"] = ("画面没变、该坐标上的控件也没变" + ("，只有焦点变了（不能算点中了）" if focus_only else "") +
+                         "：这个坐标可能落在空白处，或目标没响应（窗口整幅与界面状态也没变）")
+    elif rc6 == 0 and _into_typed:
+        d6["why"] = ("点中了输入框（输入框不随点击改变画面），焦点已落在可输入控件内"
+                     + ("，落点也在它的矩形里" if _point_in_focus else ""))
+    elif rc6 == 0 and _focus_is_at_point:
+        d6["why"] = "点中了：焦点落到的正是落点上的那个控件（画面与控件身份不变也算，如列表项/按钮）"
+    elif rc6 == 0 and d6.get("ok"):
+        # 2026-12-02（t14）：画面/身份变了就点中了，但为什么没走上面两条要说清，
+        # 免得 why 空着让人以为「反正 ok 了」。
+        d6["why"] = ("点中了：画面有变化（pixel_changed=%s，ident_changed=%s）。落点上点前是 %s，"
+                      "点后焦点在 %s——不是输入框，别按输入框读这条回执"
+                      % (bool(pixel_changed), bool(ident_changed), _before or "-", _fi or "-"))
+    if d6["effect"] == "none" and str(d6.get("control_type") or "").lower() in ("menuitem", "menu", "menubaritem"):
+        # 2026-12-01 实测：旧版 Win32 记事本「编辑」展开后点「查找」，mouse_event 与 SendInput
+        # 都点不动、菜单既不触发也不关；键盘（Alt+E 再按 F）能响应。已展开的菜单由 Windows
+        # 菜单循环接管，合成点击进不去——这不是坐标问题，别让人照着"坐标偏了"去返工。
+        d6["effect_hint"] = ("目标是菜单项，鼠标点上去没反应：菜单展开后由 Windows 菜单循环接管，"
+                             "合成点击（mouse_event / SendInput 都验过）进不去。"
+                             "改用键盘：Alt+<菜单助记键> 展开，再按项助记键（编辑→Alt+E，查找→F）。"
+                             "另：UIA 给的菜单项矩形实测会偏一行（旧版记事本偏约 26px），"
+                             "要拿它点之前先用截图核一遍。")
+        d6["known_limit"] = "menu_click"
+    if d6.get("diff_far_from_target"):
+        # 2026-12-01（t2）：落点之外确实有变化——但「远处有变化」和「坐标偏了」是两件事。
+        # 这里只报观察到的事实 + 三种可分辨的成因，不下「你点错了」的结论；
+        # 落点附近有没有变化由 diff_near_target 单独回答，两者不再挤在一个 far 标志里。
+        _dc = d6.get("diff_center")
+        _dd = d6.get("diff_distance")
+        _fkind, _fcls = _far_kind(_drep, d6)
+        if _fcls:
+            d6["diff_far_class"] = _fcls
+        if d6.get("diff_near_target"):
+            d6["diff_far_kind"] = "beside_effect"
+            d6["effect_hint"] = ("落点附近也变了（算点中）；落点之外另有一处变化，中心 %s、离落点 %spx——"
+                                 "那是弹层/页面别处在动，不能拿它反推坐标偏了。"
+                                 ) % (_dc, _dd)
+        elif _fkind == "menu_popup":
+            d6["diff_far_kind"] = "menu_popup"
+            d6["effect_hint"] = ("落点附近没变化，变化在 %s（离落点 %spx），那一处是弹层/菜单（类名 %s）——"
+                                 "这是菜单类目标该有的结果，不是坐标偏了。"
+                                 ) % (_dc, _dd, _fcls or "?")
+        else:
+            d6["diff_far_kind"] = "elsewhere_only"
+            d6["effect_hint"] = ("变化全在落点之外（中心 %s，离落点 %spx），落点附近没变："
+                                 "可能是这次点击本来就没有局部反馈（弹层/跳转/标题刷新），"
+                                 "也可能是坐标偏了。两种都还没有证据分辨，别直接照着这个点重试。"
+                                 ) % (_dc, _dd)
+    if rc6 == 0 and (not d6["ok"]) and (not _changed_any) and (not ident_changed) and not _settle_ms and not _lite:
+        # 慢响应：这一帧有没有变——上限仍是 0.45s，但改成轮询同一条判据（_ph1 与之后某帧不同）。
+        # 2026-12-12（P18 fix-3 / 复审 C1）：原来是「死等 0.45s 再截一次」，点进编辑区这种
+        # 反应在几十毫秒内就发生的场景白等 400ms；判据一个字没动，只是变化一出现就停。
+        _t_slow0 = time.perf_counter()
+        _ph2, _img2 = _ph1, _img1
+        _slow = False
+        while True:
+            _ph2, _img2 = _hash_region(_box)
+            if _ph1 and _ph2 and _ph1 != _ph2:
+                _slow = True
+                break
+            if (time.perf_counter() - _t_slow0) >= 0.45:
+                break
+            time.sleep(0.04)
+        if not _slow:
+            # 2026-11-28（状态差）：慢响应也看窗口整幅/状态，别只盯落点那 160×120
+            _st2 = _snap_state(_tgt_h or _st0.get("fg") or _fg_hwnd())
+            _w2 = _img_diff(_st0.get("win_px"), _st2.get("win_px"))
+            _sf2 = _state_diff(_st0, _st2)
+            if _w2.get("significant") or _sf2:
+                _slow = True
+                d6["window_diff_slow"] = {"ratio": _w2.get("ratio"), "bbox": _w2.get("bbox")}
+                d6["state_fields_slow"] = _sf2
+        d6["slow_change"] = _slow
+        d6["no_change_kind"] = "slow" if _slow else "nothing"
+        if _slow:
+            d6["why"] = ("点后 0.2s 画面没变、随后 ≤0.65s 才变（慢响应/动画）：可能点中了，只是回读太早"
+                         "（轮询到变化即停，读数落点记在 slow_ms）")
+            d6["slow_ms"] = int(round((time.perf_counter() - _t_slow0) * 1000.0))
+            if _img2 is not None:
+                _img1 = _img2
+        else:
+            d6["why"] = ("0.65s 内画面和控件都没变，也没有慢响应：这个坐标可能落在空白处，或目标确实没响应"
+                         + ("（只有焦点变了）" if focus_only else ""))
+            _sw = soft_window(d6.get("window_title") or arg("--window", ""))
+            if _sw:
+                d6["soft_pass"] = True
+                d6["soft_count"] = _sw
+                d6["why"] += ("｜这个窗口的点击本来就没有视觉反馈（历史上 %d 次同款）——"
+                              "已记为软通过，不算动作失败" % _sw)
+            _h6 = lesson_hint("click", d6.get("window_title") or arg("--window", ""))
+            if _h6:
+                d6["lesson"] = _h6
+                d6["why"] += "｜教训：这个窗口同类没变化发生过 %d 次——%s" % (
+                    int(_h6.get("fails") or 0), _h6.get("advice") or "")
+        mark("无变化细分", True, kind=d6["no_change_kind"])
+    mark("回读判据", d6["ok"], why=(d6.get("why") or "")[:80])
+    # 2026-11-21（剪辑线 b0dc182c 指出「两套实现打架」）：把 点并验.py 的 --expect 能力搬进来，
+    # 这样 spine click 只走这一条实现。原来插件走 点并验.py、CLI 走这里，
+    # 于是昨晚修的 D7 判据（control_before/into_input/像素）在插件路径上是死代码。
+    _exp = str(arg("--expect", "") or "").strip()
+    if _exp:
+        _rc_e, _b_e = run_py("验.py", _exp, timeout=90)
+        try:
+            d6["expect"] = _last_json(_b_e)
+        except Exception:
+            d6["expect"] = {"ok": False, "raw": str(_b_e)[:160]}
+        if not bool((d6.get("expect") or {}).get("ok")):
+            d6["ok"] = False
+            d6["why"] = "目标状态没等到：" + _exp
+        mark("目标状态", bool((d6.get("expect") or {}).get("ok")), expect=_exp)
+    # 2026-12-05（C1）：生产验收关——把这些判据真正接进判决：
+    # 屏幕像素当证据要归属+稳定绿、整窗差分要出自 PrintWindow 且带分区、身份要指得出哪个窗口。
+    # 只做一件事：证据不足时把 ok 判红（不改任何既有判据，也不许把红翻绿）。
+    # 2026-12-05（C2 身份）：判据要 严格_身份 比 pid/hwnd/title/build，
+    # 回执得先把「点前是谁」「点后还是不是它」写出来。点后重读一次不是自证：
+    # 窗口号被复用（点完目标进程退出、号给了别人）时 pid/build 会变，这一条才抓得住。
+    # 2026-12-05（节点 4182 C1，复审 critical ⑤）：**期望不再写 _id_pre**。
+    # 旧写法 d6["identity_expected"] = _id_pre 与 identity_actual 出自同一次解析（同一函数、同一窗口），
+    # 等于自己给自己当期望恒绿——连错环境/旧构建永远抓不到。现在：
+    #   期望 = 侧车（instance.json，由起窗口的一方写下）——见上面 _sq
+    #   实际 = Win32 读出来的前/后状态 ——见 identity_before / identity_actual
+    try:
+        _id_hw2 = _tgt_h or d6.get("window_hwnd") or (_id_pre or {}).get("hwnd") or 0
+        _id_post = _ident_of_hwnd(_id_hw2) if _id_hw2 else dict(_id_pre or {})
+        if _id_pre:
+            d6["identity_before"] = _id_pre
+            d6["identity_actual"] = _id_post
+            if _id_pre.get("hwnd"):
+                d6["window_hwnd"] = d6.get("window_hwnd") or _id_pre.get("hwnd")
+            d6["window_pid"] = _id_pre.get("pid")
+            d6["window_title"] = (d6.get("window_title") or _id_pre.get("title") or "")
+            d6["window_build"] = _id_pre.get("build")
+            if not (_sq or {}).get("identity_expected"):
+                d6["identity_note"] = ("没有独立信源（侧车 instance.json）：这条身份只做点前/点后同源比对，"
+                                       "能抓「号被复用」，抓不到「连错环境」。要核环境请传 "
+                                       "--expect-instance <注入器写的 tag>。")
+        else:
+            d6["identity_note"] = "点前读不到目标窗口身份（hwnd=0 或进程查不到）"
+    except Exception as _eid:
+        d6["identity_error"] = str(_eid)[:80]
+    d6 = _验收关卡("click", d6)
+    mark("验收关", bool(d6.get("ok")), why=(d6.get("验收_拒因") or "")[:120])
+    # 2026-11-23：样本在最终判定之后存（--expect 可能把 ok 翻成 false，别把负样本标成正样本）
+    try:
+        d6["window_title"] = (_wtitle or "")[:80]
+        d6["sample"] = _click_samples(_cx, _cy, d6, _img1 if _img1 is not None else _img0, _box)
+    except Exception as _es:
+        d6["sample"] = {"err": str(_es)[:80]}
+    if _getg("_RES_CLICK"):
+        d6["resolved"] = _getg("_RES_CLICK")
+    _attach_handle(d6)
+    # 2026-12-05 fix-4（复审 minor 4）：click 以前不看 ok 直接把动作层 rc 返回，
+    # type/menu 却在 ok=false 时返回 9——同一份 ok=false 在 CLI 层语义不一致。
+    return (rc6 if rc6 else (0 if d6.get("ok") else 9)), json.dumps(d6, ensure_ascii=False)
+
+
 def _main_impl(argv=None):
     global MODE, _DRY_OB
     # 2026-11-22（独立验收 #222403 实测发现）：这里以前**没**设 DPI awareness。
@@ -12445,624 +13072,7 @@ def _main_impl(argv=None):
                               allow_covering=has("--allow-covering"), dry=has("--dry"))
         return _rc_v, json.dumps(_dv, ensure_ascii=False)
     if cmd == "click":
-        # 2026-11-21 修（D7）：原来「画面变 或 焦点变」都算成功，点窗口空白处也 ok:true。
-        # 新判据：像素变 或 该坐标上的控件身份变了 才算成功；只有焦点变不算。
-        _cx, _cy = int(arg("--x")), int(arg("--y"))
-        _want_win = str(arg("--window", "") or "").strip()
-        # 2026-11-23（动作模型落地）：前置统一抽成 guard_common——rclick/dbl/drag/scroll 共用同一份。
-        # 判决集合与顺序对 click 完全保持旧样：置前 → 让位闸 → --rel → 弹窗覆盖 → 落点归属 → 控件类型 → 桌面 → dry。
-        _rc_g, _gc = guard_common(_cx, _cy, _want_win, has("--rel"),
-                                  allow_covering=has("--allow-covering"), verb="click")
-        if _rc_g:
-            return _rc_g, json.dumps(_gc, ensure_ascii=False)
-        _cx, _cy = _gc["cx"], _gc["cy"]
-        _wcls, _wtitle = _gc["window_class"], _gc["window_title"] or ""
-        _before0, _ctype0 = _gc["control_before"], _gc["control_type"]
-        _type_ok, _is_leaf = _gc["type_clickable"], _gc["is_leaf"]
-        _dry = has("--dry")
-        if _dry:
-            mark("点击", True, dry=True)
-            _d6 = {
-                "ok": True, "dry": True, "at": [_cx, _cy],
-                "window_class": _wcls, "window_title": _wtitle[:40], "would_click": True,
-                "effect": None,   # 预演没有真实效果；判成功要真点后看 effect 与界面回读
-                "effect_note": "dry：只回执落点，不产生效果",
-                "control_type": _ctype0, "type_clickable": _type_ok, "is_leaf": _is_leaf,
-            }
-            for _k in ("popup_dismissed", "would_dismiss", "would_focus"):
-                if _gc.get(_k):
-                    _d6[_k] = _gc[_k]
-            _attach_owner_busy(_d6)
-            # 2026-11-27（lead）：把 guard 的耗时/来源透出来（改前改后能直接对照）
-            for _k in ("control_from", "control_ms", "guard_ms"):
-                if _gc.get(_k) is not None:
-                    _d6[_k] = _gc[_k]
-            if _getg("_RES_CLICK"):
-                _d6["resolved"] = _getg("_RES_CLICK")
-            _d6["channel"] = "cdp" if ((_getg("_RES_CLICK") or {}).get("by") == "web") else "win32"
-            _attach_handle(_d6)
-            return 0, json.dumps(_d6, ensure_ascii=False)
-        # 2026-11-26（剪辑师报的存疑）：叠加窗口时可能点到别的窗口。点前记下目标句柄与
-        # 「当时已经在的顶层窗口」，点后看前台还是不是它——新弹出的对话框不算错，
-        # 前台换成点前就存在的另一个窗口才是「点错了」。
-        _tgt_h = _hwnd_for_title(_want_win) if _want_win else 0
-        if not _tgt_h:
-            # 2026-12-02（t12 ② / t6 审 H-3）：不给 --window 时这里原来是 0，下面
-            # _screen_rect_uncovered(0, _box) 恒判「被压住」→ pixel_changed 恒 false，
-            # note 还把原因写成「被别的窗口压住」——效果为真却判 no_effect（t5 P2 同类）。
-            # guard_common 算落点归属时早就知道窗口句柄，拿它顶上。
-            try:
-                _tgt_h = int((_gc or {}).get("window_hwnd") or 0)
-            except Exception:
-                _tgt_h = 0
-        _pre_hw = _top_hwnds()
-        # 2026-12-05（C2 身份）：点前先把这个窗口的身份（pid/hwnd/title/build）记下来。
-        # 没给 --window 时用落点最上层窗口顶上——不然这里 0，判据那边只能判「身份缺失」。
-        try:
-            _id_hw = _tgt_h or _root_window_at(_cx, _cy) or 0
-            _id_pre = _ident_of_hwnd(_id_hw)
-        except Exception:
-            _id_pre = {}
-        # 2026-12-05（节点 4182 C1/C2/C4）：
-        #  C1 身份期望只从独立信源（侧车 instance.json）拿，实际另用 Win32 读——同一次解析不许
-        #     自己给自己当期望（复审：旧代码 identity_expected = identity_actual = _id_pre，恒绿）。
-        #  C2 记下点前窗口活没活、点后还活不活，判据才能把「点完窗口被销毁」与「点错了」分开。
-        #  C4 nonce 由调用方传（--expect-nonce），点前先记被点对象的行，点后再读一次——行必须是
-        #     它自己写出来的，判据不许自造。
-        _exp_inst = str(arg("--expect-instance") or "").strip()
-        _exp_build = str(arg("--expect-build") or "").strip()
-        _expect_nonce = str(arg("--expect-nonce") or "").strip()
-        # 2026-12-05 fix-4（指挥者裁定 1/3）：no_effect 是调用方声明的期望证据，判据只读不算。
-        _expect_no_effect = bool(has("--expect-no-effect"))
-        _sq = {}
-        try:
-            _贴身份期望(_sq, _exp_inst, _exp_build, _id_hw)
-        except Exception as _esq:
-            _sq["sidecar_status"] = "missing"
-            _sq["identity_expected_source"] = "解析出错：%s" % str(_esq)[:100]
-        try:
-            _alive_before = bool(_win_alive(_id_hw))
-        except Exception:
-            _alive_before = False
-        _nonce_hw = 0
-        _rows_before = []
-        # 2026-11-23：动作.ps1 不回 changed，像素变化自己量（否则 pixel_changed 恒 False）
-        # 2026-12-06 fix-2（C3）：不夹 0——见 _intersect_screen；负坐标是真实坐标
-        _box = _intersect_screen((int(_cx) - 80, int(_cy) - 60, int(_cx) + 80, int(_cy) + 60))
-
-        _ph0, _img0 = _hash_region(_box)
-        # 2026-11-28（状态差当证据）：点前拍一帧状态快照（前台/顶层窗口数/目标标题/窗口整幅）
-        _st0 = _snap_state(_tgt_h or _fg_hwnd())
-        _chain_before = control_chain_at(_cx, _cy)
-        _before = _chain_before[-1] if _chain_before else control_at(_cx, _cy)
-        _fi0 = focused_info() or ""
-        # C4（2026-12-05 节点 4182）：nonce 差分看的是「被点对象自己写出来的行」——
-        # 点前先把它的正文按行记一份基线，点后再读；判据只认「行数变多且新行里出现调用方给的 nonce」。
-        if _expect_nonce:
-            try:
-                _ncand = int((_before or {}).get("hwnd") or 0) if isinstance(_before, dict) else 0
-            except Exception:
-                _ncand = 0
-            _nonce_hw, _rows_before = _文本面_重试(_ncand or _id_hw, _id_hw)
-            _nonce_hw = int(_nonce_hw or 0)
-        # 2026-11-28.24：--elem-state 点前读控件自己的状态（选中/展开/开关/值）。
-        # 只读；找不到控件或超预算就不记，不影响点击。
-        _es0, _esm = None, None
-        _nmx = str((_getg("_RES_CLICK") or {}).get("name") or "")
-        if has("--elem-state") and _nmx:
-            try:
-                import 元素状态 as _esm
-                _ec6, _ew6 = _esm.find_control(_tgt_h or _fg_hwnd(), _nmx, budget_ms=800)
-                if _ec6 is not None:
-                    _es0 = _esm.state_of(_ec6)
-            except Exception as _ee6:
-                _es0, _esm = None, None
-        _rb6 = _repeat_guard("click", _cx, _cy)
-        if _rb6:
-            _rb6["contract"] = _receipt_api_version()
-            return 1, json.dumps(_rb6, ensure_ascii=False)
-        rc6, b6 = run_motor("-Action", "click", "-X", str(_cx), "-Y", str(_cy))
-        mark("点击", rc6 == 0, at=[_cx, _cy])
-        # 2026-12-01.4：--settle 让调用方自己决定回读延迟（默认为空＝老的 0.2s + 慢响应 0.45s），
-        # --lite 只比落点区域、不抓整窗快照。两者都只是「看得多细」的旋钮，判定逻辑不变。
-        _settle_ms = 0
-        try:
-            _settle_ms = int(str(arg("--settle", "0")) or 0)
-        except Exception:
-            _settle_ms = 0
-        _lite = has("--lite")
-        # 2026-12-01（t4 性能第二刀）：原来是「先死等 200ms，再截一次」，等的是「界面可能还没反应」。
-        # 改成「先看一眼，没变就隔 25ms 再看，直到看见变化或用满预算」——
-        # 判据一个没动（还是同一个 box 的 md5 前后比），只是不再为已经发生的变化多等。
-        # 预算上限仍是原来的值（默认 200ms，--settle N 就用 N），所以最坏情况跟改前一样。
-        _settle_budget = _settle_ms or 200
-        _t_s0 = time.perf_counter()
-        _ph1, _img1 = _hash_region(_box)
-        _polls = 1
-        # 2026-12-02（t6 审 B2）：早退不能「第一帧有差异就算」——那等于把采样时刻从 T+200
-        # 挪到 T+0，动画中间帧、焦点框淡入、1px 抗锯齿都会被算成「变了」，判据真被放宽了。
-        # 现在的规则：看见差异之后，**必须连续两帧 hash 一致**才算稳定（settled），用稳定帧
-        # 当末帧；一直不稳定就把预算走满，末帧照实当末帧，并在回执里标 settle_confirmed=false。
-        _settle_confirmed = False
-        _prev_ph = None
-        while True:
-            _used = (time.perf_counter() - _t_s0) * 1000.0
-            _left = _settle_budget - _used
-            if _ph0 and _ph1 and _ph0 != _ph1:
-                if _prev_ph is not None and _ph1 == _prev_ph:
-                    _settle_confirmed = True
-                    break
-            if _left <= 0:
-                break
-            time.sleep(min(25.0, max(1.0, _left)) / 1000.0)
-            _prev_ph = _ph1
-            _ph1, _img1 = _hash_region(_box)
-            _polls += 1
-        _settle_used = int(round((time.perf_counter() - _t_s0) * 1000.0))
-        _chain_after = control_chain_at(_cx, _cy)
-        _after = _chain_after[-1] if _chain_after else control_at(_cx, _cy)
-        mark("回读", True, after=_after)
-        d6 = _last_json(b6)
-        if isinstance(d6, dict) and _sq:
-            d6.update(_sq)
-        # C2/C4（2026-12-05 节点 4182）：点完立刻问三件事——
-        #   窗口还活着吗（点完被销毁＝成功终态的一种，不能和「点错了」混）；
-        #   这次点击本身返回 ok 吗（只认动作层回执，不看判据自己推的结论）；
-        #   被点对象有没有新写出一行带 nonce 的正文（自证循环的解法：nonce 由调用方给）。
-        try:
-            _alive_after = bool(_win_alive(_id_hw))
-        except Exception:
-            _alive_after = False
-        if isinstance(d6, dict):
-            d6["window_alive_before"] = bool(_alive_before)
-            d6["window_alive_after"] = _alive_after
-            d6["click_returned_ok"] = bool(rc6 == 0)
-            d6["window_gone"] = bool(_alive_before and rc6 == 0 and not _alive_after)
-            if _expect_nonce:
-                d6["nonce"] = _expect_nonce
-                d6["nonce_hwnd"] = _nonce_hw
-                d6["diff_rows_before"] = _rows_before
-                try:
-                    # 2026-12-05（节点 4182 C4）：读被点对象写出来的行要给它一点时间——
-                    # 实测点完立刻读会撞上控件「清空→写入」的中间态，读成 0 行。
-                    # 这里只重试**读**，不重试动作；最多 6 次、间隔 150ms，并把次数记进回执。
-                    _ra, _nhw2, _npolls = [], int(_nonce_hw or 0), 0
-                    for _k in range(6):
-                        _nhw2, _ra = _文本面(int(_nonce_hw or 0), _id_hw)
-                        _npolls += 1
-                        if _ra and any(str(_expect_nonce) in str(x) for x in _ra):
-                            break
-                        time.sleep(0.15)
-                    d6["nonce_hwnd"] = int(_nhw2 or _nonce_hw or 0)
-                    d6["diff_rows_after"] = _ra
-                    d6["nonce_polls"] = _npolls
-                except Exception as _ena:
-                    d6["diff_rows_after"] = []
-                    d6["nonce_error"] = str(_ena)[:120]
-        if isinstance(d6, dict):
-            for _k in ("control_from", "control_ms", "guard_ms"):
-                if _gc.get(_k) is not None:
-                    d6[_k] = _gc[_k]
-        # 2026-11-27：回执带一行 channel——cdp＝走页面坐标投递，win32＝真实鼠标/消息
-        if isinstance(d6, dict):
-            _by6 = (_getg("_RES_CLICK") or {}).get("by")
-            d6["channel"] = "cdp" if (_by6 == "web" or d6.get("click_via") == "cdp") else "win32"
-        # 2026-11-26：点完看一眼前台窗口是不是目标（叠加窗口/多标签记事本时最容易点错）
-        try:
-            _fg1 = _fg_hwnd()
-            d6["fg_after"] = _fg1
-            if _tgt_h:
-                d6["window_hwnd"] = _tgt_h
-                d6["fg_is_target"] = bool(_fg1 == _tgt_h)
-                if rc6 == 0 and _fg1 and _fg1 != _tgt_h:
-                    if _fg1 in _pre_hw:
-                        d6["clicked_other_window"] = True
-                    else:
-                        d6["fg_after_is_new"] = True
-        except Exception as _efg:
-            d6["fg_check_error"] = str(_efg)[:80]
-        if _ph0 and _ph1:
-            d6["changed"] = (_ph0 != _ph1)
-            d6["hash_before"] = _ph0
-            d6["hash_after"] = _ph1
-        # 2026-12-02（t6 审 B1）：落点那 160×120 也是**屏幕**像素。若这块屏幕被别的窗口压住
-        # （HUD/浮层/--allow-covering），比的就不是目标的像素。先问一句「这块凭什么是它的」。
-        # 2026-12-02（t15 / t9 审 H-2）：不再问「这块矩形有没有被压」，改问
-        # 「变化的那几个像素最顶层是谁」。整窗那一路要等 _st1 出来才知道哪儿变了，见下面。
-        _box_own = _pixel_area_verdict(_img0, _img1, _box, _tgt_h)
-        _box_trust = _box_own.get("trusted")
-        _box_detail = _box_own
-        _win_trust, _win_detail = None, None
-        pixel_changed_raw = bool(d6.get("changed"))
-        if not _tgt_h:
-            # 2026-12-02（t12 ②）：没有目标窗口时，屏幕像素差证明不了任何事。写 false
-            # 等于冒充「测过、没变」——写 null + 说清没测，让读回执的人自己判。
-            pixel_changed = None
-            d6["pixel_changed_source"] = "no_window"
-            d6["pixel_area_trusted"] = False
-            d6["pixel_changed_note"] = ("没有目标窗口，落点屏幕像素没测"
-                                        "（raw 只是屏幕差值，不能证明是目标窗口的变化）")
-        else:
-            pixel_changed = px_changed(pixel_changed_raw, _box_trust)
-            _box_trunc = bool(_box_own.get("truncated"))
-            d6["pixel_changed_source"] = px_source(_box_trust, _box_trunc)
-            # 2026-12-02（t19 ①）：没查到底就写 null，不写 False——False 会被读成「查过、不是目标」
-            d6["pixel_area_trusted"] = px_area_trusted(_box_trust, _box_trunc)
-            d6["pixel_owners"] = _box_own
-            d6["pixel_knobs"] = _box_own.get("knobs")
-            if _box_trunc:
-                d6["pixel_truncated"] = True
-                d6["pixel_changed_note"] = ("落点这块像素变了，但归属没查到底"
-                                            "（%s）——这一枪的屏幕像素既不当证据、也不当反证"
-                                            % str(_box_own.get("why") or "")[:200])
-            elif pixel_changed_raw and _box_trust is not True:
-                d6["pixel_changed_note"] = ("落点这块像素变了，但变化的采样点最顶层不全属目标窗口"
-                                            "（%s）——这次屏幕像素不当目标的证据"
-                                            % str(_box_own.get("why") or _box_own.get("verdict"))[:160])
-        d6["pixel_changed"] = pixel_changed
-        d6["pixel_changed_raw"] = pixel_changed_raw
-        _ev_mirror(d6, "pixel")
-        # 2026-11-28（状态差当证据）：落点像素之外，再看「界面结构」和「窗口整幅」变没变。
-        # 起因：静区动作（点画布/点空白但远处面板更新）只比 160×120，被判 no_effect；
-        # 反过来，光标闪烁又会让整幅比较误报——所以整幅要过 _img_diff 的双判据。
-        # 2026-12-01：整窗快照一次约 600ms（实测同一动作：默认 2167ms / --lite 902ms）。
-        # 落点 160×120 已经看见变化时，再抓整窗等于花钱证明一件已经知道的事——跳过。
-        # 只有落点没变，才需要整窗去排「变化是不是发生在别处」。便宜的证先拿，贵的证只为排除疑点付。
-        _spot_changed = bool(_ph0 and _ph1 and _ph0 != _ph1)
-        _st1 = _st0 if (_lite or _spot_changed) else _snap_state(_tgt_h or _st0.get("fg") or _fg_hwnd())
-        if isinstance(d6, dict):
-            d6["settle_ms"] = _settle_ms
-            d6["settle_used_ms"] = _settle_used
-            d6["settle_polls"] = _polls
-            d6["settle_confirmed"] = bool(_settle_confirmed)
-            d6["settle_end_ms"] = _settle_used
-            if not _settle_confirmed:
-                d6["settle_note"] = "预算内没拿到连续两帧一致：末帧仍按实测用，但不算「已稳定」"
-            d6["lite"] = _lite
-        _skip_full = bool(_lite or _spot_changed)
-        if isinstance(d6, dict) and _skip_full:
-            d6["window_diff_skipped"] = ("落点已看见变化，没做整窗比较（省约 600ms）"
-                                         if _spot_changed else "--lite：只比落点区域")
-        # 2026-12-01（t2）：先算出「落点附近」在缩略图里是哪一块，diff 才能分区。
-        _hw_diff = _tgt_h or _st0.get("fg")
-        _near_win = _near_thumb_box(_st0.get("win_px") or _st1.get("win_px"),
-                                    _hw_diff, _cx, _cy)
-        _near_scr = _near_thumb_box(_st0.get("scr_px") or _st1.get("scr_px"), _hw_diff, _cx, _cy)
-        _wdiff = _img_diff(_st0.get("win_px"), _st1.get("win_px"), near=_near_win)
-        _sf = _state_diff(_st0, _st1)
-        # 2026-12-01：屏幕那一路单独比一次，两路取或。（原因见 _thumb_screen 注释：
-        # PrintWindow 拍不到 WinUI/XAML 弹层，点开菜单却报 changed_px:0。）
-        _wdiff_scr = _img_diff(_st0.get("scr_px"), _st1.get("scr_px"), near=_near_scr)
-        # 2026-12-02（t15）：整窗屏幕路也换成「变化像素问归属」，跟落点那一路同一把尺。
-        _win_own = _pixel_area_verdict(_st0.get("scr_px"), _st1.get("scr_px"),
-                                       _win_rect(_hw_diff) if _hw_diff else None, _hw_diff)
-        _win_trust = _win_own.get("trusted")
-        _win_detail = _win_own
-        # 2026-12-02（t6 审 B1）：整窗判据只认 PrintWindow。屏幕那一路只在「窗口矩形确实
-        # 没被压住」时才并入分区报告；不进 window_changed，永远不进 ok 判据。
-        window_changed = bool(_wdiff.get("significant"))
-        _scr_changed = bool(_wdiff_scr.get("significant"))
-        state_changed = bool(_sf) or bool(d6.get("elem_state_fields"))
-        d6["window_changed"] = window_changed
-        d6["window_changed_source"] = "printwindow"
-        d6["window_changed_screen"] = _scr_changed
-        d6["window_screen_trusted"] = (_win_trust is True)
-        d6["window_screen_detail"] = _win_detail if _win_trust is not True else None
-        d6["window_screen_owners"] = _win_own
-        _wdiff_use = _wdiff if _wdiff.get("significant") else (
-            _wdiff_scr if (_win_trust is True and _wdiff_scr.get("significant")) else _wdiff)
-        _wbb = _wdiff_use.get("bbox") or None
-        _wcen = _diff_center_screen(_wdiff_use, _hw_diff)
-        d6["window_diff"] = {"ratio": _wdiff.get("ratio"), "changed_px": _wdiff.get("changed_px"),
-                             "bbox": _wbb, "center": _wcen}
-        d6["window_diff_screen"] = {"ratio": _wdiff_scr.get("ratio"),
-                                    "changed_px": _wdiff_scr.get("changed_px"),
-                                    "significant": bool(_wdiff_scr.get("significant"))}
-        # 2026-12-01（t2）：把「落点附近有变化」和「落点之外有变化」分开报。
-        # 旧版只有一个 diff_far_from_target：菜单在别处展开、标题栏刷新、落点内真变了三种
-        # 情况被打成同一个 true，回执于是照着 far 喊「先怀疑坐标偏了」——点击其实是对的。
-        _drep = _diff_report(_wdiff, _hw_diff, _cx, _cy)
-        if _win_trust is True:
-            # 屏幕路报告只在「变化的像素都属目标」时并入；否则它指的是别人的窗口
-            _drep = _diff_merge(_drep, _diff_report(_wdiff_scr, _hw_diff, _cx, _cy))
-        else:
-            d6["diff_regions_note"] = "整窗屏幕路被遮挡，part 报告只用 PrintWindow 一路"
-        d6["diff_regions"] = _drep
-        d6["diff_near_target"] = bool(_drep.get("near") and _drep["near"].get("significant"))
-        d6["diff_far_from_target"] = bool(_drep.get("far") and _drep["far"].get("significant"))
-        if _drep.get("far") and _drep["far"].get("center"):
-            d6["diff_center"] = _drep["far"]["center"]
-            d6["diff_distance"] = _drep["far"]["distance"]
-        if _drep.get("near") and _drep["near"].get("center"):
-            d6["diff_near_center"] = _drep["near"]["center"]
-            d6["diff_near_distance"] = _drep["near"]["distance"]
-        if _spot_changed and not d6["diff_near_target"]:
-            # 整窗比较被跳过时（落点已经看见变化），落点附近的变化用便宜证据补上——
-            # 不能因为「没抓整窗」就说落点附近没动。
-            d6["diff_near_target"] = True
-            d6["diff_near_source"] = "spot"
-        d6["state_fields"] = _sf
-        d6["state_before"] = {"fg": _st0.get("fg"), "wins": _st0.get("wins"),
-                              "title": (_st0.get("title") or "")[:40]}
-        d6["state_after"] = {"fg": _st1.get("fg"), "wins": _st1.get("wins"),
-                             "title": (_st1.get("title") or "")[:40]}
-        # 2026-11-28.24：点后同一控件再读一次，只报真变了的字段（比像素硬）。
-        if _es0 is not None and _esm is not None:
-            try:
-                _ec7, _ew7 = _esm.find_control(_tgt_h or _st1.get("fg") or _fg_hwnd(), _nmx, budget_ms=800)
-                if _ec7 is None:
-                    # 点完找不回同一个控件（导航展开把它重建了这类）：不拿空状态去比，
-                    # 否则会报成「enabled/focusable 从 True 变 null」，看着像控件坏了。
-                    d6["elem_state_after"] = None
-                    d6["elem_state_why"] = "点后找不回这个控件：%s" % (str(_ew7)[:60],)
-                else:
-                    _es1 = _esm.state_of(_ec7)
-                    _edf = _esm.diff(_es0, _es1)
-                    d6["elem_state_fields"] = list(_edf.keys())
-                    if _edf:
-                        d6["elem_state"] = _edf
-            except Exception as _ee7:
-                d6["elem_state_error"] = str(_ee7)[:80]
-        _chain_moved = bool(_chain_before) and bool(_chain_after) and (_chain_before != _chain_after)
-        ident_changed = bool(_before) and bool(_after) and (_before != _after) or _chain_moved
-        focus_only = bool(d6.get("focus_changed")) and not pixel_changed and not ident_changed
-        # 2026-11-21 修（D7 二次，她实测发现）：点「本来就聚焦的输入框」不该判失败——
-        # 输入框里早等着光标，点它只是把插入点挪进去，画面天然不变、控件身份也不变。
-        # 上一版把这类点法一律判 ok:false，等于把「点中了但没变化」误判成没点中。
-        # 判据：坐标上本来就是可输入控件（Edit/Document）且点完焦点确实落在输入控件里 → 算点中。
-        # 2026-11-22（#48d0ac 四，实测「点中输入框却报 ok:false」）：
-        # 原来要求 control_at 本身就是 Edit——但 Electron/Chromium 的网页画布在 UIA 里是
-        # GroupControl，输入框只出现在焦点控件里。判据改成：点后焦点落在可输入控件，
-        # 且（落点在该控件矩形内 或 点前落点上就是可输入控件）。
-        _rect_f, _fi = focused_rect()
-        _fi = _fi or ""
-        _typed_before = ("Edit" in (_before or "")) or ("Document" in (_before or ""))
-        _focus_is_typed = ("Edit" in _fi) or ("Document" in _fi)
-        _point_in_focus = point_in_rect(_rect_f, _cx, _cy)
-        # 2026-12-02（t14）：原来只要「焦点在 Edit 里」就算点中了输入框——记事本里焦点
-        # 一直停在正文 Edit，点「最大化」按钮时也是它，于是 why 写成「点中了输入框」，
-        # 而 control_before 明明是 ButtonControl:最大化。判据补上「落点本身落在该控件矩形内」。
-        # 2026-12-02（t14，第二次收）：上面那版用「点后」的 Edit 矩形判落点——点「最大化」
-        # 之后 Edit 撑满整屏，落点就「在输入框里」了，why 照样写「点中了输入框」。
-        # 判据只能看「点之前落点上是什么」：点前就是 Edit/Document 才算点中输入框。
-        _into_typed = bool(rc6 == 0 and _focus_is_typed and _typed_before)
-        # 2026-11-22（#cddedc 剪辑线报的边界）：点列表项时焦点从搜索框移到该项、画面与控件身份都不变。
-        # 放宽，但只认「焦点落到的正是落点上的那个控件」——类型相同、名字互为前缀。
-        # 不认「只要焦点变了」（那会把点空白也算成功）。
-        # 2026-12-14（债 core-same-control-duplicate）：这里原来内嵌一份同职责的局部函数，
-        # 与模块级 _same_ctrl（:4691，dbl 的焦点判据用）逐字相同。同一套「焦点是否落在落点
-        # 控件上」判两次、两份实现，改一处另一处就悄悄不一致——现在只调模块级那一个。
-        # 焦点落在「落点控件链」上的任意一层都算命中（按钮里的文字标签/列表项都覆盖）
-        _focus_is_at_point = bool(rc6 == 0 and _fi and any(_same_ctrl(_fi, c) for c in _chain_after))
-        d6["focused_before"] = _fi0
-        d6["focused_after"] = _fi
-        d6["focus_rect"] = list(_rect_f) if _rect_f else None
-        d6["point_in_focus"] = _point_in_focus
-        d6["focus_is_at_point"] = _focus_is_at_point
-        d6["into_input"] = _into_typed
-        d6["at"] = [_cx, _cy]
-        d6["expect_no_effect"] = _expect_no_effect
-        # 判无变化 靠它自己抓这块矩形，不再靠执行器自报的 no_change。
-        d6["target_rect"] = list(_box) if _box else None
-        d6["control_before"] = _before
-        d6["control_after"] = _after
-        d6["control_chain_before"] = _chain_before
-        d6["control_chain_after"] = _chain_after
-        d6["control_type"] = _ctype0
-        d6["type_clickable"] = _type_ok
-        d6["is_leaf"] = _is_leaf
-        # 2026-11-28（状态差）：落点像素没变，但窗口整幅或界面状态变了，也算这次动作有落地证据。
-        _changed_any = bool(pixel_changed or window_changed or state_changed)
-        d6["changed_any"] = _changed_any
-        # 2026-12-14 债 core-verdict-helpers-bypassed：**顺序固定成「先 effect 再一次 ok」**。
-        # 原来这里是「click_verdict 赋一次 ok → 80 行后用 _点击ok 覆盖」，而中间那段 why 文案
-        # 读的是被覆盖前的值——同一份「点成没点成」算两遍，前一次的 why 直接丢了。
-        # effect 只做观察记录（screen>ident>focus>none），不参与 ok 判定（原注释保留在这里）。
-        # 起因：按名字点 DSH 侧栏，坐标对、CDP 也真投递了，但点击被一层 overlay 吃掉——
-        # 只有 changed/focus 这些观察值，读回执的人分不出「点中了但界面本来就这状态」和
-        # 「点空了/被挡住」。
-        if pixel_changed:
-            d6["effect"] = "screen"
-        elif window_changed:
-            d6["effect"] = "screen_elsewhere"
-        elif state_changed:
-            d6["effect"] = "state"
-        elif ident_changed:
-            d6["effect"] = "ident"
-        elif _focus_is_at_point or _into_typed:
-            d6["effect"] = "focus"
-        else:
-            d6["effect"] = "none"
-        d6["ident_changed"] = bool(ident_changed)
-        # 2026-12-14：把喂给判决的实参原样记进回执。
-        # 为什么：G8 想验「main() 有没有把实参喂对」，但它走抓屏、要构造十余份假状态才能
-        # 让 ok 走到目标分支；有了这个字段，测试只需断言 verdict_args 与场景语义一致，
-        # 不必再靠像素/焦点去反猜判决吃到了什么。
-        d6["verdict_args"] = {
-            "pixel_changed": bool(_changed_any),
-            "ident_changed": bool(ident_changed),
-            "focus_only": bool(focus_only),
-            "into_typed": bool(_into_typed),
-            "focus_is_at_point": bool(_focus_is_at_point),
-            "rc_ok": bool(rc6 == 0),
-            # 2026-12-14：pixel_changed 是三个分量的或（:12444），只记合成值锁不住算式——
-            # 算式将来改坏，字段仍会忠实记下错值。三个分量一起记。
-            "from": {"spot": bool(pixel_changed), "win": bool(window_changed),
-                     "state": bool(state_changed)},
-        }
-        # **唯一判决入口**：click / rclick / dbl 一律走 _点击ok（verb 自带的补充证据经 extra_ok 传进来）。
-        d6["ok"] = _点击ok(d6, rc6, pixel_changed=_changed_any, ident_changed=ident_changed,
-                           focus_only=focus_only, into_typed=_into_typed,
-                           focus_is_at_point=_focus_is_at_point)
-        # 2026-11-26：前台落到了点前就存在的另一个窗口 → 明确判失败（她截图那次的真因）
-        if d6.get("clicked_other_window") and d6.get("ok"):
-            d6["ok"] = False
-            d6["why"] = ("点完前台变成了另一个已存在的窗口（hwnd %s，目标 %s）：很可能点到了叠在上面的窗口，"
-                          "不是目标窗口吃了这次点击") % (d6.get("fg_after"), d6.get("window_hwnd"))
-        # 2026-12-05 fix-4（指挥者裁定 1/2）：effect=none 的说明必须排在失败文案之前——
-        # _点击ok 在 effect=none 时给 True（画布/背景点击常态），落到下面的「画面没变…」分支就写错了。
-        if rc6 == 0 and d6.get("effect") == "none" and d6.get("ok"):
-            d6["why"] = ("点了，画面/控件身份/焦点都没变（effect=none）。画布/背景点击本来就这样，"
-                         "ok 保持 True；要证明「确实不该变」请传 --expect none，由判据自己抓帧判"
-                         "绿/未验证（不传＝未验证，不是失败）")
-        elif rc6 == 0 and not d6["ok"]:
-            if _focus_is_typed and not _point_in_focus:
-                d6["why"] = "焦点在可输入控件上，但落点不在它的矩形内（点在边框/空白上）：不算点中输入框"
-            else:
-                d6["why"] = ("画面没变、该坐标上的控件也没变" + ("，只有焦点变了（不能算点中了）" if focus_only else "") +
-                             "：这个坐标可能落在空白处，或目标没响应（窗口整幅与界面状态也没变）")
-        elif rc6 == 0 and _into_typed:
-            d6["why"] = ("点中了输入框（输入框不随点击改变画面），焦点已落在可输入控件内"
-                         + ("，落点也在它的矩形里" if _point_in_focus else ""))
-        elif rc6 == 0 and _focus_is_at_point:
-            d6["why"] = "点中了：焦点落到的正是落点上的那个控件（画面与控件身份不变也算，如列表项/按钮）"
-        elif rc6 == 0 and d6.get("ok"):
-            # 2026-12-02（t14）：画面/身份变了就点中了，但为什么没走上面两条要说清，
-            # 免得 why 空着让人以为「反正 ok 了」。
-            d6["why"] = ("点中了：画面有变化（pixel_changed=%s，ident_changed=%s）。落点上点前是 %s，"
-                          "点后焦点在 %s——不是输入框，别按输入框读这条回执"
-                          % (bool(pixel_changed), bool(ident_changed), _before or "-", _fi or "-"))
-        if d6["effect"] == "none" and str(d6.get("control_type") or "").lower() in ("menuitem", "menu", "menubaritem"):
-            # 2026-12-01 实测：旧版 Win32 记事本「编辑」展开后点「查找」，mouse_event 与 SendInput
-            # 都点不动、菜单既不触发也不关；键盘（Alt+E 再按 F）能响应。已展开的菜单由 Windows
-            # 菜单循环接管，合成点击进不去——这不是坐标问题，别让人照着"坐标偏了"去返工。
-            d6["effect_hint"] = ("目标是菜单项，鼠标点上去没反应：菜单展开后由 Windows 菜单循环接管，"
-                                 "合成点击（mouse_event / SendInput 都验过）进不去。"
-                                 "改用键盘：Alt+<菜单助记键> 展开，再按项助记键（编辑→Alt+E，查找→F）。"
-                                 "另：UIA 给的菜单项矩形实测会偏一行（旧版记事本偏约 26px），"
-                                 "要拿它点之前先用截图核一遍。")
-            d6["known_limit"] = "menu_click"
-        if d6.get("diff_far_from_target"):
-            # 2026-12-01（t2）：落点之外确实有变化——但「远处有变化」和「坐标偏了」是两件事。
-            # 这里只报观察到的事实 + 三种可分辨的成因，不下「你点错了」的结论；
-            # 落点附近有没有变化由 diff_near_target 单独回答，两者不再挤在一个 far 标志里。
-            _dc = d6.get("diff_center")
-            _dd = d6.get("diff_distance")
-            _fkind, _fcls = _far_kind(_drep, d6)
-            if _fcls:
-                d6["diff_far_class"] = _fcls
-            if d6.get("diff_near_target"):
-                d6["diff_far_kind"] = "beside_effect"
-                d6["effect_hint"] = ("落点附近也变了（算点中）；落点之外另有一处变化，中心 %s、离落点 %spx——"
-                                     "那是弹层/页面别处在动，不能拿它反推坐标偏了。"
-                                     ) % (_dc, _dd)
-            elif _fkind == "menu_popup":
-                d6["diff_far_kind"] = "menu_popup"
-                d6["effect_hint"] = ("落点附近没变化，变化在 %s（离落点 %spx），那一处是弹层/菜单（类名 %s）——"
-                                     "这是菜单类目标该有的结果，不是坐标偏了。"
-                                     ) % (_dc, _dd, _fcls or "?")
-            else:
-                d6["diff_far_kind"] = "elsewhere_only"
-                d6["effect_hint"] = ("变化全在落点之外（中心 %s，离落点 %spx），落点附近没变："
-                                     "可能是这次点击本来就没有局部反馈（弹层/跳转/标题刷新），"
-                                     "也可能是坐标偏了。两种都还没有证据分辨，别直接照着这个点重试。"
-                                     ) % (_dc, _dd)
-        if rc6 == 0 and (not d6["ok"]) and (not _changed_any) and (not ident_changed) and not _settle_ms and not _lite:
-            # 慢响应：这一帧有没有变——上限仍是 0.45s，但改成轮询同一条判据（_ph1 与之后某帧不同）。
-            # 2026-12-12（P18 fix-3 / 复审 C1）：原来是「死等 0.45s 再截一次」，点进编辑区这种
-            # 反应在几十毫秒内就发生的场景白等 400ms；判据一个字没动，只是变化一出现就停。
-            _t_slow0 = time.perf_counter()
-            _ph2, _img2 = _ph1, _img1
-            _slow = False
-            while True:
-                _ph2, _img2 = _hash_region(_box)
-                if _ph1 and _ph2 and _ph1 != _ph2:
-                    _slow = True
-                    break
-                if (time.perf_counter() - _t_slow0) >= 0.45:
-                    break
-                time.sleep(0.04)
-            if not _slow:
-                # 2026-11-28（状态差）：慢响应也看窗口整幅/状态，别只盯落点那 160×120
-                _st2 = _snap_state(_tgt_h or _st0.get("fg") or _fg_hwnd())
-                _w2 = _img_diff(_st0.get("win_px"), _st2.get("win_px"))
-                _sf2 = _state_diff(_st0, _st2)
-                if _w2.get("significant") or _sf2:
-                    _slow = True
-                    d6["window_diff_slow"] = {"ratio": _w2.get("ratio"), "bbox": _w2.get("bbox")}
-                    d6["state_fields_slow"] = _sf2
-            d6["slow_change"] = _slow
-            d6["no_change_kind"] = "slow" if _slow else "nothing"
-            if _slow:
-                d6["why"] = ("点后 0.2s 画面没变、随后 ≤0.65s 才变（慢响应/动画）：可能点中了，只是回读太早"
-                             "（轮询到变化即停，读数落点记在 slow_ms）")
-                d6["slow_ms"] = int(round((time.perf_counter() - _t_slow0) * 1000.0))
-                if _img2 is not None:
-                    _img1 = _img2
-            else:
-                d6["why"] = ("0.65s 内画面和控件都没变，也没有慢响应：这个坐标可能落在空白处，或目标确实没响应"
-                             + ("（只有焦点变了）" if focus_only else ""))
-                _sw = soft_window(d6.get("window_title") or arg("--window", ""))
-                if _sw:
-                    d6["soft_pass"] = True
-                    d6["soft_count"] = _sw
-                    d6["why"] += ("｜这个窗口的点击本来就没有视觉反馈（历史上 %d 次同款）——"
-                                  "已记为软通过，不算动作失败" % _sw)
-                _h6 = lesson_hint("click", d6.get("window_title") or arg("--window", ""))
-                if _h6:
-                    d6["lesson"] = _h6
-                    d6["why"] += "｜教训：这个窗口同类没变化发生过 %d 次——%s" % (
-                        int(_h6.get("fails") or 0), _h6.get("advice") or "")
-            mark("无变化细分", True, kind=d6["no_change_kind"])
-        mark("回读判据", d6["ok"], why=(d6.get("why") or "")[:80])
-        # 2026-11-21（剪辑线 b0dc182c 指出「两套实现打架」）：把 点并验.py 的 --expect 能力搬进来，
-        # 这样 spine click 只走这一条实现。原来插件走 点并验.py、CLI 走这里，
-        # 于是昨晚修的 D7 判据（control_before/into_input/像素）在插件路径上是死代码。
-        _exp = str(arg("--expect", "") or "").strip()
-        if _exp:
-            _rc_e, _b_e = run_py("验.py", _exp, timeout=90)
-            try:
-                d6["expect"] = _last_json(_b_e)
-            except Exception:
-                d6["expect"] = {"ok": False, "raw": str(_b_e)[:160]}
-            if not bool((d6.get("expect") or {}).get("ok")):
-                d6["ok"] = False
-                d6["why"] = "目标状态没等到：" + _exp
-            mark("目标状态", bool((d6.get("expect") or {}).get("ok")), expect=_exp)
-        # 2026-12-05（C1）：生产验收关——把这些判据真正接进判决：
-        # 屏幕像素当证据要归属+稳定绿、整窗差分要出自 PrintWindow 且带分区、身份要指得出哪个窗口。
-        # 只做一件事：证据不足时把 ok 判红（不改任何既有判据，也不许把红翻绿）。
-        # 2026-12-05（C2 身份）：判据要 严格_身份 比 pid/hwnd/title/build，
-        # 回执得先把「点前是谁」「点后还是不是它」写出来。点后重读一次不是自证：
-        # 窗口号被复用（点完目标进程退出、号给了别人）时 pid/build 会变，这一条才抓得住。
-        # 2026-12-05（节点 4182 C1，复审 critical ⑤）：**期望不再写 _id_pre**。
-        # 旧写法 d6["identity_expected"] = _id_pre 与 identity_actual 出自同一次解析（同一函数、同一窗口），
-        # 等于自己给自己当期望恒绿——连错环境/旧构建永远抓不到。现在：
-        #   期望 = 侧车（instance.json，由起窗口的一方写下）——见上面 _sq
-        #   实际 = Win32 读出来的前/后状态 ——见 identity_before / identity_actual
-        try:
-            _id_hw2 = _tgt_h or d6.get("window_hwnd") or (_id_pre or {}).get("hwnd") or 0
-            _id_post = _ident_of_hwnd(_id_hw2) if _id_hw2 else dict(_id_pre or {})
-            if _id_pre:
-                d6["identity_before"] = _id_pre
-                d6["identity_actual"] = _id_post
-                if _id_pre.get("hwnd"):
-                    d6["window_hwnd"] = d6.get("window_hwnd") or _id_pre.get("hwnd")
-                d6["window_pid"] = _id_pre.get("pid")
-                d6["window_title"] = (d6.get("window_title") or _id_pre.get("title") or "")
-                d6["window_build"] = _id_pre.get("build")
-                if not (_sq or {}).get("identity_expected"):
-                    d6["identity_note"] = ("没有独立信源（侧车 instance.json）：这条身份只做点前/点后同源比对，"
-                                           "能抓「号被复用」，抓不到「连错环境」。要核环境请传 "
-                                           "--expect-instance <注入器写的 tag>。")
-            else:
-                d6["identity_note"] = "点前读不到目标窗口身份（hwnd=0 或进程查不到）"
-        except Exception as _eid:
-            d6["identity_error"] = str(_eid)[:80]
-        d6 = _验收关卡("click", d6)
-        mark("验收关", bool(d6.get("ok")), why=(d6.get("验收_拒因") or "")[:120])
-        # 2026-11-23：样本在最终判定之后存（--expect 可能把 ok 翻成 false，别把负样本标成正样本）
-        try:
-            d6["window_title"] = (_wtitle or "")[:80]
-            d6["sample"] = _click_samples(_cx, _cy, d6, _img1 if _img1 is not None else _img0, _box)
-        except Exception as _es:
-            d6["sample"] = {"err": str(_es)[:80]}
-        if _getg("_RES_CLICK"):
-            d6["resolved"] = _getg("_RES_CLICK")
-        _attach_handle(d6)
-        # 2026-12-05 fix-4（复审 minor 4）：click 以前不看 ok 直接把动作层 rc 返回，
-        # type/menu 却在 ok=false 时返回 9——同一份 ok=false 在 CLI 层语义不一致。
-        return (rc6 if rc6 else (0 if d6.get("ok") else 9)), json.dumps(d6, ensure_ascii=False)
+        return _cmd_click(cmd)
     if cmd == "verify":
         # 2026-11-28（A2）：打字之后必须能把字读回来，否则「报成功但没做」永远发现不了。
         return verify_cmd()
