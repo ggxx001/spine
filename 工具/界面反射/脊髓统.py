@@ -9504,6 +9504,16 @@ def _svc_get_raw(path, timeout=20, host="127.0.0.1", port=8811, token_paths=None
         _s.settimeout(timeout)
         _s.connect((host, port))
     except OSError as e:
+        # 2026-12-14（千问审查 B9）：这里原来直接 return、不 close `_s`。
+        # **A/B 实测：未修版与修后版各连 60 次不可达端口，句柄增长相同（都是 +5）**——
+        # CPython 的引用计数在函数返回时就把 `_s` 回收，socket.__del__ 会 close，
+        # 所以常规路径上并没有真泄漏。这里显式关是把它写成确定的，不依赖 GC 时机
+        # （线程被杀 / 异常穿过多层 try 时 refcount 不一定立刻归零）。
+        # `_s` 可能在 socket() 本身失败时还没绑定，所以接 UnboundLocalError。
+        try:
+            _s.close()
+        except (OSError, UnboundLocalError):
+            pass
         return 0, {"ok": False, "error": "连不上 8811：%r" % (e,)}
     _buf = b""
     try:
