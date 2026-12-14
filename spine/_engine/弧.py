@@ -1518,6 +1518,31 @@ def record_arc(name, ok, ms, steps):
         with open(p, "a", encoding="utf-8") as f: f.write(json.dumps(rec, ensure_ascii=False) + "\n")
     except Exception: pass
 
+def _flush_warns(who=""):
+    """把本次运行收集到的观测/归属失败落盘 + 报一行。**不改退出码**（这是留痕，不是判据）。
+
+    落点 `运行\\弧告警.jsonl`：一行一条 {ts, arc, where, err}，方便事后数「哪类观测在烂」。
+    """
+    if not _WARN:
+        return 0
+    n = len(_WARN)
+    try:
+        path = os.path.join(BASE, "运行", "弧告警.jsonl")
+        d = os.path.dirname(path)
+        if d and not os.path.isdir(d):
+            os.makedirs(d, exist_ok=True)
+        ts = time.strftime("%Y-%m-%dT%H:%M:%S+08:00")
+        with open(path, "a", encoding="utf-8") as f:
+            for it in _WARN:
+                f.write(json.dumps({"ts": ts, "arc": who, "where": it.get("where"),
+                                    "err": it.get("err")}, ensure_ascii=False) + "\n")
+    except Exception as e:
+        log("  观测告警：落盘失败 %r（%d 条留在内存）" % (e, n))
+    log("  观测告警 %d 条（观测/归属失败，不影响 rc）：%s" % (
+        n, "；".join("%s: %s" % (x.get("where"), x.get("err")) for x in _WARN[:6])))
+    return n
+
+
 def main():
     if len(sys.argv) < 2 or sys.argv[1] == "--list":
         with open(ARCS, encoding="utf-8") as f: d = json.load(f)
@@ -1533,6 +1558,7 @@ def main():
     except Exception:
         cnt = 0
     record_arc(sys.argv[1], rc == 0, (time.time() - t0) * 1000, cnt)
+    _flush_warns(sys.argv[1])
     return rc
 
 if __name__ == "__main__": sys.exit(main())

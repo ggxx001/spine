@@ -87,6 +87,9 @@ import 抓屏  # 2026-12-13（sense-screenshot-three-impls）：抓屏唯一实�
 import 画面差  # 2026-12-14 债 core-pixel-diff-clones：像素差判据只此一份
 import 日志  # 2026-12-14（core-log-file-two-writers-no-rotation）：反射日志.txt 的唯一写入口（叶子模块，带轮转、认 SPINE_LOG_FILE）
 import 动词参数 as _VP  # 2026-12-13（core-argv-side-parsers）：CLI 参数的唯一解析入口（叶子模块）
+import 窗口表  # 2026-12-14（core-monolith-scope-creep 四层）：窗口归属判据 point_hits_window 的家
+import 文字定位 as _WD  # 2026-12-14（十五层）：OCR 文字定位 ocr_resolve 及其三个零依赖同伴
+import 像素判据  # 2026-12-14（第七层）：像素区判据家族 289 行的家
 
 # ==== 脊髓控制台 v2（2026-11-22）：结构化轨迹 / 失败归类 / 模型开关 / 动作编排 ====
 # 轨迹是**给界面看的**：每次动作落一条 JSONL，带每个阶段的耗时与结果；
@@ -364,35 +367,14 @@ def _ev_pt_of_args():
         return None
 
 
-@contextlib.contextmanager
 def _dpi_thread_pmv2():
-    """临时把**当前线程**抬到 per-monitor v2，退出复位上一档。
+    """临时把当前线程抬到 per-monitor v2，退出复位上一档。
 
-    2026-12-14（债 core-dpi-three-sites）：`_ev_rect_of` 与 `_ev_start_target` 原来各写一遍
-    `SetThreadDpiAwarenessContext(c_void_p(-4))` + 复位，抬档逻辑一模一样——收成这一处。
-    -4 是 DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 的伪句柄；进程级档位归 `坐标.ensure_aware`，
-      这里只动当前线程（跨线程无效），也只在「量/反查坐标」这种局部动作用。
-    `old` 可能是 0 / 无效句柄，**不能**用 `if old` 判；只要调用返回过就复位。
+    2026-12-14（core-monolith-scope-creep 十七层）实现搬进 坐标.thread_pmv2（DPI 属坐标），
+    这里留同名转发；`with _dpi_thread_pmv2():` 的调用形状不变。
     """
-    u32 = None
-    old = None
-    try:
-        import ctypes as _ct
-        u32 = _ct.windll.user32
-        old = u32.SetThreadDpiAwarenessContext(_ct.c_void_p(-4))
-    except Exception:
-        u32 = None
-        old = None
-    try:
-        yield
-    finally:
-        if u32 is not None and old is not None:
-            try:
-                import ctypes as _ct2
-                u32.SetThreadDpiAwarenessContext(_ct2.c_void_p(old))
-            except Exception:
-                pass
-
+    import 坐标 as _XY2      # 本模块文件级不 import 坐标（第五次踩这个坑，见 lesson）
+    return _XY2.thread_pmv2()
 
 def _ev_rect_of(hwnd):
     """hwnd → 屏幕物理像素 [x, y, w, h]；取不到给 None。
@@ -696,10 +678,17 @@ def fail_snap():
     except Exception:
         pass
     try:
-        from PIL import ImageGrab
+        # 2026-12-14 core-monolith-scope-creep 第三十六层：改调 抓屏（唯一实现），
+        # 不再自己 from PIL import ImageGrab 另抓一遍——那样拿不到 抓屏 的坐标规整与
+        # 全黑保护，也绕过了 _norm_box。抓屏.抓成PIL(None) = 整屏。
+        # 注意 抓屏.抓 的 img 是 ndarray，要 PIL 得用 抓成PIL。
+        import 抓屏 as _GR
         os.makedirs(FAIL_DIR, exist_ok=True)
         p = os.path.join(FAIL_DIR, time.strftime("%Y%m%d-%H%M%S") + "-" + str(_T.get("verb") or "x") + ".png")
-        ImageGrab.grab(all_screens=True).save(p)
+        _im = _GR.抓成PIL(None)
+        if _im is None:
+            return None
+        _im.save(p)
         return os.path.relpath(p, BASE).replace("\\", "/")
     except Exception:
         return None
@@ -1665,6 +1654,22 @@ def plan_cmd():
             plan_untouched = os.path.getmtime(path) == plan_mtime and os.path.getsize(path) == plan_size
         except Exception:
             plan_untouched = False
+        # 2026-12-14 债（千问审查 B8）：进程内路**没有硬超时**——代码自己的注释写着
+        # 「进程内的步没法在超时点被 kill（kill 会把整条计划一起带走）」，这是有意的，
+        # 但计划里写的 `timeout` 在 inproc 路上是被**静默忽略**的：写的人和读的人都以为
+        # 它生效。这里把「本步超时受不受控、想控该开哪个开关、哪几步的 timeout 白写了」
+        # 写成回执字段，不再沉默。（同一做法见 目标.WEB_NO_GATE：没有的东西要显式写出来）
+        _ignored_to = [i2 for i2 in idxs
+                       if isinstance(steps[i2], dict)
+                       and steps[i2].get("timeout") not in (None, "", 0)]
+        _timeout_policy = ({"mode": "subproc", "hard": True, "per_step_s": 180,
+                            "override": "步里的 timeout 字段", "ignored_timeout_steps": []}
+                           if subproc else
+                           {"mode": "inproc", "hard": False,
+                            "why": "进程内无法在超时点安全 kill 单步（kill 会带走整条计划）；"
+                                   "该步只受各动词自己的内部预算约束",
+                            "hard_timeout_switch": "SPINE_PLAN_SUBPROC=1",
+                            "ignored_timeout_steps": _ignored_to})
         out_receipt = {"ok": allok, "name": name, "steps": len(steps), "ran": ran_n,
                        "passed": passed, "unknown_n": unknown_n, "skipped_n": skipped_n,
                        "dry": dry, "subproc": subproc, "sum_ms": sum_ms,
@@ -1673,6 +1678,7 @@ def plan_cmd():
                        "ms_scope": ("child_self" if subproc else "step_wall"),
                        "wall_ms": wall_ms, "plan_ms": plan_ms, "read_ms": read_ms,
                        "plan_states": plan_states, "plan_untouched": plan_untouched,
+                       "timeout_policy": _timeout_policy,
                        "results": results}
         if failed_at is not None:
             out_receipt.update({"failed_at": failed_at, "failed_state": failed_state,
@@ -2435,9 +2441,23 @@ def _arg_spec_table():
 
 def _verb_of_argv():
     """当前这条命令的动词（`_main_impl` 失败时兜底，也供默认值查询用）。
-    `python 脊髓统.py --help` 这种**没动词**的调用返回空串——不能把 `--help` 当动词。"""
-    if len(sys.argv) > 1 and not str(sys.argv[1]).startswith("-"):
-        return sys.argv[1]
+    `python 脊髓统.py --help` 这种**没动词**的调用返回空串——不能把 `--help` 当动词。
+
+    2026-12-14 债（千问审查 B3）：原来只读 `sys.argv`。而 `main(argv)` 注入时
+    走的是 `_VP.set_src(argv)`，它按自己的注释「只影响本模块的取值/有/解析/位置」，
+    脊髓统里直接读 `sys.argv` 的手扫点不在范围内——于是
+    `main(['spine.py','click'])`（进程 argv 是 `find`）真执行 click，
+    回执的 `verb` 却标成 `find`，下游 `验收` 也挂到 find 上。
+    改成：注入源在就先读它，否则退回 `sys.argv`（旧行为一字不变）。
+    """
+    av = _VP.src()
+    if av is None:
+        av = sys.argv
+    try:
+        if len(av) > 1 and not str(av[1]).startswith("-"):
+            return str(av[1])
+    except TypeError:
+        pass
     return ""
 
 
@@ -2674,57 +2694,9 @@ _FOCUS_EMPTY_OK = False   # 2026-11-29：这次置前是「前台为空、按落
 
 
 def _point_hits_window(hwnd, title):
-    """前台为空时的替代判据：目标可见、没最小化、它的中心点落下去命中的就是它自己。
-    不看 GetForegroundWindow（那时它恒为 0），只看「点得到吗」。UWP 会包一层
-    ApplicationFrameHost，所以从命中窗口往上爬几层，比标题也比进程。"""
-    try:
-        import ctypes
-        from ctypes import wintypes
-        u = ctypes.windll.user32
-        h = ctypes.c_void_p(int(hwnd))
-        if not hwnd or not u.IsWindow(h):
-            return False, "句柄无效"
-        if not u.IsWindowVisible(h):
-            return False, "窗口不可见"
-        if u.IsIconic(h):
-            return False, "窗口最小化"
-        r = wintypes.RECT()
-        if not u.GetWindowRect(h, ctypes.byref(r)):
-            return False, "拿不到窗口矩形"
-        px, py = (r.left + r.right) // 2, (r.top + r.bottom) // 2
-        u.WindowFromPoint.argtypes = [wintypes.POINT]
-        u.WindowFromPoint.restype = ctypes.c_void_p
-        u.GetAncestor.argtypes = [ctypes.c_void_p, wintypes.UINT]
-        u.GetAncestor.restype = ctypes.c_void_p
-        hit = u.WindowFromPoint(wintypes.POINT(px, py))
-        if not hit:
-            return False, "落点没有窗口"
-
-        def _wtitle(hh):
-            n = u.GetWindowTextLengthW(ctypes.c_void_p(int(hh)))
-            if not n:
-                return ""
-            b = ctypes.create_unicode_buffer(n + 1)
-            u.GetWindowTextW(ctypes.c_void_p(int(hh)), b, n + 1)
-            return b.value
-
-        def _pid(hh):
-            p = wintypes.DWORD()
-            u.GetWindowThreadProcessId(ctypes.c_void_p(int(hh)), ctypes.byref(p))
-            return int(p.value)
-
-        cur, seen = hit, 0
-        while cur and seen < 8:
-            t = _wtitle(cur)
-            if title.lower() in t.lower():
-                return True, "中心点命中 %r" % t[:30]
-            cur = u.GetAncestor(cur, 1)   # GA_PARENT
-            seen += 1
-        if _pid(hit) and _pid(hit) == _pid(hwnd):
-            return True, "中心点命中同进程窗口"
-        return False, "中心点落在 %r 上" % (_wtitle(hit)[:30] or "无标题窗口")
-    except Exception as e:
-        return False, "判定异常：%s" % str(e)[:60]
+    """前台为空时的替代判据。2026-12-14（core-monolith-scope-creep 四层）实现已搬进
+    窗口表.point_hits_window（只依赖 ctypes，不碰 argv）；这里留同名转发，调用点未动。"""
+    return 窗口表.point_hits_window(hwnd, title)
 
 
 def _spec_hwnd(want):
@@ -2877,6 +2849,116 @@ def _yield_gate():
 #   写：_set_gate_override()（guard_common 的置前分支、type --handle 分支各一处）；
 #   读：_receipt_wrap()（所有动词的唯一出口，读完就 pop，服务进程里不串到下一条回执）。
 # 以前这个全局只有 3254 一处写、全文件零读取——覆盖只落一行日志，回执里一个字都没有。
+# ============================================================ 跨动词模块级状态登记
+# 2026-12-14（core-globals-cross-verb-state）：这里登记「一个动词写、另一个动词读」的模块级变量。
+# 写入一律经 _setg()（唯一写入口，名字必须在表里），读还是裸名——这样改动只碰写侧。
+# 表里每条写清：谁写、谁读、什么时候清。不登记的名字 _setg 会拒（防又长出一个隐形全局）。
+_XGLOBALS = {
+    "_GATE_OVERRIDE": {"w": "gate/overtake", "r": "闸门判定", "clear": "下次 gate 覆盖或进程退出",
+                       "why": "让位闸的临时覆盖（--allow-now 一类），跨回执传递"},
+    "_HANDLE": {"w": "find/click 定位成功后", "r": "后续 click/type/key 复用句柄",
+                "clear": "失效或重新 find 时置 None", "why": "省一次 UIA 重查；句柄失效要能置空"},
+    "_HANDLE_REFIND": {"w": "定位重查路径", "r": "回执 handle_refind 字段", "clear": "同 _HANDLE",
+                       "why": "记录这次句柄是重查来的，不是新解析"},
+    "_HANDLE_REFIND_FROM": {"w": "定位重查路径", "r": "回执", "clear": "同 _HANDLE",
+                            "why": "重查时原来的句柄（诊断用）"},
+    "_HANDLE_T0": {"w": "定位成功", "r": "句柄年龄计算", "clear": "同 _HANDLE",
+                   "why": "句柄缓存多久了，判是否过期"},
+    "_RES_CLICK": {"w": "click/act 解析后", "r": "d6 回执的 resolved 字段", "clear": "下一次解析覆盖",
+                   "why": "本次点击解析到的元素（web 与 win32 两路都写这一格）"},
+    "_RES_SAME": {"w": "click 复核", "r": "回执", "clear": "下一次点击",
+                  "why": "点完复核是否同一元素"},
+    "_REL_SRC": {"w": "坐标换算", "r": "坐标来源诊断", "clear": "下一次换算",
+                 "why": "这次坐标是怎么算出来的（client_to_screen 等）"},
+    "_REL_FRAC": {"w": "坐标换算", "r": "相对坐标回执", "clear": "下一次换算",
+                  "why": "相对位置分数 + client 尺寸 + hwnd"},
+    "_CUR_WIN_CLASS": {"w": "窗口定位", "r": "窗口类名判据", "clear": "下一次定位",
+                       "why": "当前窗口类名（UIA 跳过类判定要读）"},
+    # 2026-12-14（core-globals-cross-verb-state 四层）：这两个一直在被 `globals().get("…")` 读，
+    # 但没登记——登记表当时只收了 `_setg()` 改写过的那批。补进来，让「谁在读」与「谁被登记」对齐。
+    "_FOCUS_EMPTY_OK": {"w": "focus 判定", "r": "空焦点是否算成功", "clear": "下一次 focus 判定",
+                        "why": "有的窗口没有可聚焦控件，空焦点要算成功（否则每次 focus 都判红）"},
+    "_PROC_T0": {"w": "进程/子任务计时起点", "r": "耗时与超时判定", "clear": "新一轮开始时重置",
+                 "why": "跨函数共享同一次动作的起点，避免各段各记一遍"},
+}
+
+
+_XGLOBALS_MISS = {}
+
+
+def _xglobals_miss(name):
+    """未登记的读点计数（`_getg` 专用）。只记数不抛，方便先把历史遗留读点揪出来再收。"""
+    _XGLOBALS_MISS[name] = int(_XGLOBALS_MISS.get(name) or 0) + 1
+
+
+def _getg(name, default=None):
+    """跨动词全局的**唯一读入口**（与 `_setg()` 成对）。
+
+    2026-12-14（core-globals-cross-verb-state 五层）：读侧原来散着 `globals().get("X")`，
+    拼错名字静默拿 None、谁在读也查不到。这里收成一个入口：
+      - 登记过的名字 → 照原样读（行为不变）；
+      - **未登记**的名字 → 回 `default` 并计一次 `_XGLOBALS_MISS[name]`，**不抛**——
+        读点里有历史遗留（`_FOCUS_EMPTY_OK`/`_PROC_T0` 就是这么找出来的），
+        直接抛 KeyError 会让一个漏登记的读点把整条动词打挂。要看漏了谁：`_xglobals_missed()`。
+    """
+    if name not in _XGLOBALS:
+        _xglobals_miss(name)
+        return default
+    return globals().get(name, default)
+
+
+def _xglobals_missed():
+    """`{未登记名字: 读过几次}` —— 空 dict 表示所有读点都已登记。"""
+    return dict(_XGLOBALS_MISS)
+
+
+class _argv_ctx:
+    """临时把 sys.argv 换成另一组参数，退出时**无条件**换回来（异常也换）。
+
+    2026-12-14（core-argv-rewrite-reentry）：模块之间靠「改写 sys.argv 再重入 main()」传参，
+    原来每处都手写一遍 `_aold = sys.argv[:]` + `try/finally: sys.argv = _aold`，三处模板字面不同、
+    有一处还跨段复用了同一个 `_aold`（act 找目标那段设的、act 点那步恢复的）。现在统一走这个。
+
+    **只负责保存/恢复**，不做别的：不碰 _T、不碰事件流、不关文件——那些由调用方自己管。
+    """
+
+    def __init__(self, argv):
+        self.new = list(argv)
+        self.old = None
+
+    def __enter__(self):
+        self.old = sys.argv[:]
+        sys.argv = self.new
+        return self.new
+
+    def __exit__(self, exc_type, exc, tb):
+        sys.argv = self.old
+        return False
+
+
+def _attach_owner_busy(d):
+    """--dry 时探到的归属冲突（`_DRY_OB`）有值就塞进回执的 `owner_busy`，返回同一个 dict。
+
+    2026-12-14（core-globals-cross-verb-state 第二层）：原来 5 处各写一遍
+    `if _DRY_OB: out["owner_busy"] = _DRY_OB`（act / click / 两步 / 一处分段回执），
+    少写一处就等于「排练时看不见锁」。读取点只此一个。
+    """
+    if _DRY_OB:
+        d["owner_busy"] = _DRY_OB
+    return d
+
+
+def _setg(name, val):
+    """跨动词模块级状态的**唯一**写入口。名字必须已在 _XGLOBALS 登记，否则 raise。
+
+    读侧仍是裸名（`_RES_CLICK` 等）——只收写侧，是为了不把 9000 行里的读取点都改一遍；
+    真正的约束是「谁写的、谁读的、什么时候清」写进了 _XGLOBALS，静态可查。
+    """
+    if name not in _XGLOBALS:
+        raise KeyError("未登记跨动词全局：%s（先在 _XGLOBALS 写清谁写谁读何时清）" % name)
+    globals()[name] = val
+
+
 _GATE_OVERRIDE = None
 
 
@@ -2895,13 +2977,16 @@ def _set_gate_override(reason, why):
     """记一次 --allow-now 覆盖：{reason 原文, 闸门回执里的空闲秒, 闸门回执原文 why}。
     返回同一个 dict；回执由 _receipt_wrap 统一落成 gate_override。"""
     _obj = {"reason": str(reason or ""), "idle_s": _gate_idle_sec(why), "gate": str(why or "")}
-    globals()["_GATE_OVERRIDE"] = _obj
+    _setg("_GATE_OVERRIDE", _obj)
     return _obj
 
 
 def _focus_refused(why):
-    """focus_window 的拒绝文案（两条路共用一份，别让措辞漂开）。"""
-    return False, "让位闸拒绝：%s（她在用键鼠，不抢前台、不发 Alt）" % why
+    """focus_window 的拒绝文案（两条路共用一份，别让措辞漂开）。
+
+    2026-12-14（core-monolith-scope-creep 十八层）实现搬进 窗口表.focus_refused，这里留转发。
+    """
+    return 窗口表.focus_refused(why)
 
 
 def focus_window(title, gate=None):
@@ -3113,11 +3198,9 @@ def _dpi(force=False):
 
 
 def _uia():
-    import uiautomation as _ua
-    _ua.SetGlobalSearchTimeout(0.8)
-    return _ua
-
-
+    """uiautomation 模块（设好全局搜索超时）。实现已搬进 输入框值.uia。"""
+    import 输入框值 as _IV
+    return _IV.uia()
 def focused_rect():
     """当前焦点控件的矩形与描述，形如 ((l,t,r,b), 'EditControl:发消息或创建任务')。
     2026-11-22（#48d0ac 四）：Chromium/Electron 的网页画布在 UIA 里是 GroupControl，
@@ -3196,178 +3279,11 @@ def _read_ui_text(maxlen=4000):
     return None, "no_text_pattern", info
 
 
-def _read_input_value(hwnd=0, maxlen=4000):
-    """读输入框「原值」，用于 type 追加判据（2026-12-11 假红判据）。
-
-    与 _read_ui_text 的区别：这里把「空字符串」当有效值返回（"", 证据），
-    只有真读不到才返回 (None, 原因)——追加判据缺原值时不许写绿。
-    顺序（2026-12-11 起，聚焦控件优先）：聚焦控件（与目标窗口同进程 + 祖先/IsChild 链命中）
-          → 目标本身若是 EDIT/RichEdit → 目标窗口里唯一的 EDIT/RichEdit 子窗；每个候选依次试
-          UIA ValuePattern/TextPattern → WM_GETTEXT → GetWindowTextW。任一候选读到即返回。
-          2026-12-11（review-3 m2）：聚焦通道拿不到证据、且窗口里有 ≥2 个 Edit/RichEdit
-          子窗时返回 (None, "ambiguous_input…")——不再按枚举顺序猜第一个（双 EDIT 窗会读成
-          地址栏 URL 或空地址栏，前者假红、后者 `_base=""` 天然绿）。
-          2026-12-11（review-2 m6）：文档原来还写着「→ 跨进程焦点兜底」，但代码里那句 append
-          只在 _foc_ok 已为真时才可能执行＝死代码（前面已 append 过），承诺的兜底从不存在，
-          一并删掉；跨进程焦点不进候选池（宁可读不到，也不拿别人的字当原值）。
-    """
-    import ctypes
-    from ctypes import wintypes
-    u = ctypes.windll.user32
-    h = int(hwnd or 0)
-    # 2026-12-11（review-1 C1/C2）：原值必须取自「聚焦的那个输入框」。
-    # 第一通道直接读聚焦控件对象——浏览器里 UIA 输入框常常没有 NativeWindowHandle，
-    # 只走 hwnd 永远读不到（复审已实测 _read_ui_text 的聚焦控件能读到文本）。
-    _foc = 0
-    try:
-        _fc = _uia().GetFocusedControl()
-        _foc = int(getattr(_fc, "NativeWindowHandle", 0) or 0)
-        _fct = str(getattr(_fc, "ControlTypeName", "") or "")
-        _ok_fc = _fc is not None and _fct in ("EditControl", "DocumentControl")
-        if _ok_fc and h:
-            # 聚焦控件必须属于目标窗口（用 UIA 顶层控件比对，浏览器多进程按 pid 比会误判）
-            try:
-                _tlh = int(getattr(_fc.GetTopLevelControl(), "NativeWindowHandle", 0) or 0)
-                if _tlh:
-                    _ok_fc = (_tlh == h)
-                elif _foc:
-                    # 2026-12-11（review-2 m7②）：顶层控件没有 hwnd（浏览器/UWP 常见）时，
-                    # 旧代码直接放过——等于「拿不到证据就默认是自己的」。改成按 hwnd 链核对：
-                    # 聚焦控件根窗口必须就是目标，或它是目标的子窗；两条都不成立就不采信。
-                    _root_f = int(u.GetAncestor(int(_foc), 2) or 0)
-                    _ok_fc = bool(_root_f == h or bool(u.IsChild(h, int(_foc))))
-                else:
-                    _ok_fc = False
-            except Exception:
-                _ok_fc = False
-        if _ok_fc:
-            try:
-                _v0 = _fc.GetValuePattern().Value
-                if _v0 is not None:
-                    return str(_v0)[:maxlen], "focused/valuepattern"
-            except Exception:
-                pass
-            try:
-                _t0 = _fc.GetTextPattern().GetText(maxlen)
-                if _t0 is not None:
-                    return str(_t0)[:maxlen], "focused/textpattern"
-            except Exception:
-                pass
-    except Exception:
-        _fc = None
-    # 第二通道起按 hwnd 读：只在「能证明这个框就是目标的输入框」时才读。
-    # 2026-12-11（review-3 m2，升格必修）：旧实现聚焦通道拿不到证据时，把 top 和 EnumChildWindows
-    # 顺序里的第一个 EDIT 直接当原值——浏览器这类「地址栏 + 网页输入框」同进程双 EDIT 窗会读成
-    # 地址栏 URL（假红），或读成空地址栏 → _base="" → 追加判据天然绿（假绿）。
-    # 兜底顺序固定为：①聚焦控件（同进程 + 祖先/IsChild 链命中目标；UIA 顶层 hwnd 第一通道判过）；
-    # ②目标本身就是 EDIT/RichEdit；③目标窗口恰好只有一个 EDIT/RichEdit 子窗（唯一，不是猜）；
-    # ④≥2 个子窗且聚焦定位不到 → 返回 None/ambiguous_input，让 type 走「缺原值→未验证」。
-    _foc_ok = bool(_foc) and bool(u.IsWindow(_foc))
-    if _foc_ok and h:
-        # 聚焦控件必须和目标窗口同进程，才算「这个窗口的输入框」；跨进程的焦点（如浏览器
-        # 地址栏抢焦点）直接不进候选池，免得把别的程序的文本当原值（review-2 m6：没有兜底）。
-        try:
-            if _hwnd_pid(_foc) != _hwnd_pid(h):
-                _foc_ok = False
-        except Exception:
-            pass
-    _foc_chain_ok = False
-    if _foc_ok and h:
-        # 同进程还不够：它必须真的挂在目标窗口下（根窗口就是目标，或它是目标的子窗）。
-        try:
-            _root_f2 = int(u.GetAncestor(int(_foc), 2) or 0)
-            _foc_chain_ok = bool(_root_f2 == h or bool(u.IsChild(h, int(_foc))))
-        except Exception:
-            _foc_chain_ok = False
-    _h_is_edit = False
-    try:
-        _cn_h = ctypes.create_unicode_buffer(128)
-        u.GetClassNameW(int(h), _cn_h, 128)
-        _h_is_edit = ("Edit" in _cn_h.value) or ("RichEdit" in _cn_h.value)
-    except Exception:
-        _h_is_edit = False
-    _kids = []
-    if h and u.IsWindow(h):
-        try:
-            _cb = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
-            def _walk(ch, _l):
-                try:
-                    _cn = ctypes.create_unicode_buffer(128)
-                    u.GetClassNameW(ch, _cn, 128)
-                    if ("Edit" in _cn.value) or ("RichEdit" in _cn.value):
-                        _kids.append(int(ch))
-                except Exception:
-                    pass
-                return True
-            u.EnumChildWindows(h, _cb(_walk), 0)
-        except Exception:
-            pass
-    cands = []
-    if _foc_chain_ok:
-        cands.append(("focused", _foc))
-    if _h_is_edit and all(_v != h for _k, _v in cands):
-        cands.append(("top", h))
-    if len(_kids) == 1 and all(_v != _kids[0] for _k, _v in cands):
-        cands.append(("child", _kids[0]))
-    if not cands:
-        if len(_kids) >= 2:
-            return None, ("ambiguous_input：目标窗口有 %d 个 Edit/RichEdit 子窗（%s），"
-                          "聚焦通道没拿到「同进程 + 祖先链」证据，按枚举顺序取第一个可能读错框；"
-                          "先把光标放进要写的框再跑" % (
-                              len(_kids), ",".join("%d" % _k for _k in _kids[:5])))
-        return None, "no_input_hwnd"
-    for _kind, _h in cands:
-        try:
-            import uiautomation as auto
-            _prev_to = getattr(auto, "TIME_OUT_SECOND", None)
-            try:
-                auto.SetGlobalSearchTimeout(0.4)
-                c = auto.ControlFromHandle(_h)
-                if c is not None and c.ControlTypeName in ("EditControl", "DocumentControl"):
-                    try:
-                        v = c.GetValuePattern().Value
-                        if v is not None:
-                            return str(v)[:maxlen], "valuepattern/" + _kind
-                    except Exception:
-                        pass
-                    try:
-                        t = c.GetTextPattern().GetText(maxlen)
-                        if t is not None:
-                            return str(t)[:maxlen], "textpattern/" + _kind
-                    except Exception:
-                        pass
-            finally:
-                try:
-                    # 2026-12-11（review-1 m3）：全局搜索超时只在本次读数内生效，读完恢复。
-                    auto.SetGlobalSearchTimeout(_prev_to if _prev_to is not None else 10)
-                except Exception:
-                    pass
-        except Exception:
-            pass
-        try:
-            _cn = ctypes.create_unicode_buffer(128)
-            u.GetClassNameW(_h, _cn, 128)
-            if "Edit" not in _cn.value and "RichEdit" not in _cn.value:
-                continue
-            n = int(u.SendMessageW(wintypes.HWND(_h), 0x000E, 0, 0))   # WM_GETTEXTLENGTH
-            b = ctypes.create_unicode_buffer(max(1, n + 1))
-            u.SendMessageW(wintypes.HWND(_h), 0x000D, n + 1, b)        # WM_GETTEXT
-            return str(b.value or "")[:maxlen], "wm_gettext:" + _cn.value + "/" + _kind
-        except Exception:
-            pass
-        try:
-            n2 = int(u.GetWindowTextLengthW(wintypes.HWND(_h)))
-            b2 = ctypes.create_unicode_buffer(max(1, n2 + 1))
-            u.GetWindowTextW(wintypes.HWND(_h), b2, n2 + 1)
-            _cn2 = ctypes.create_unicode_buffer(128)
-            u.GetClassNameW(_h, _cn2, 128)
-            if "Edit" in _cn2.value or "RichEdit" in _cn2.value:
-                return str(b2.value or "")[:maxlen], "getwindowtext:" + _cn2.value + "/" + _kind
-        except Exception:
-            pass
-    return None, "read_failed"
-
-
+def _read_input_value(hwnd, max_len=4096, pid=None):
+    """读输入框当前值。实现已搬进 输入框值.read_input_value（只依赖 uiautomation + ctypes）；
+    这里留同名转发，调用点未动。"""
+    import 输入框值 as _IV
+    return _IV.read_input_value(hwnd, max_len, pid)
 def _focused_input_value(thw=0, maxlen=4000):
     """读「聚焦输入框」的原值，但必须先证明它属于目标窗口（review-2 m7①）。
 
@@ -3474,99 +3390,9 @@ def _scan_window_text(window_title="", want="", limit=14):
     return items[:limit], meta
 
 
-def _ocr_resolve(want, window_title="", exact=False):
-    """最后一路：对窗口区域做本地 OCR，按「看得见的字」找落点（自绘区/canvas/图片字）。
-    只读，不点不写。返回 (回执 dict 或 None, 失败 dict 或 None)。
-    失败 dict 一定带 reason：ocr_unavailable / window_not_found / ocr_error / no_text_match。
-    2026-11-28 加：同花顺 K 线/盘口这类自绘区，UIA 和 CDP 都拿不到字，只能看屏幕。
-    2026-12-12（节点 f91ef855）：--by ocr 显式要文字时低分不丢（keep_low），带 low_confidence；
-    引擎被强制关掉时回 ocr_unavailable，不许兜底成 UIA/网页成功。"""
-    try:
-        import 识屏 as _OCR
-        import 目标 as _T
-    except Exception as e:
-        return None, {"reason": "ocr_unavailable", "why": "OCR 模块不可用：%s" % e}
-    # 2026-12-12：引擎被强制关掉时，连轨迹缓存也不许给绿——缓存不是「这次识别成功」，
-    # 否则 SPINE_OCR_ENGINE=none 还能拿到 ok:true，就是假绿。
-    try:
-        _off = getattr(_OCR, "_disabled", None)
-        if callable(_off) and _off():
-            return None, {"reason": "ocr_unavailable",
-                          "why": "OCR 引擎被禁用（SPINE_OCR_ENGINE=none / SPINE_OCR_DISABLE=1），"
-                                 "这次不认字、也不拿轨迹缓存冒充识别结果",
-                          "ocr": {"ok": False, "state": "unavailable", "reason": "ocr_unavailable",
-                                  "engine": "none"}}
-    except Exception:
-        pass
-    w, why = _T.pick_window(window_title or "")
-    if not w:
-        return None, {"reason": "window_not_found", "why": "找不到窗口：%s" % why}
-    # 2026-11-28.13 轨迹缓存：认过的字先验指纹，验过了直接给坐标（OCR 一次 2-4 秒，能省就省）
-    try:
-        import 轨迹 as _trace
-        _hit = _trace.recall(w, want)
-        if _hit:
-            # 2026-12-12（review-1 C1）：缓存回执把当初的 score 带出来——缓存命中没有重新
-            # 识别，把握只能等于当初记下的那份信息。
-            # 2026-12-12（review-3 C1）：这里**不再自己比数字**。以前这段是
-            # `float(_hs) < _LOW_CONF_SCORE` 加一句「缺 n_hits 不清零」，与 _low_conf(0.90)
-            # 在 (0.70, 1 命中) 与 (0.97, 缺 n_hits) 两种组合上结论相反：同一份回执，
-            # 「点不点」有两套答案。判把握只认 _low_conf 一处，缺字段由它按「未知＝没把握」判。
-            _hs = _hit.get("score")
-            _hn = _hit.get("n_hits")
-            _hl = _low_conf({"source": "trace", "score": _hs, "n_hits": _hn})
-            _rtr = {"contract": _receipt_api_version(), "window": w.get("title"), "want": want,
-                    "layer": "trace", "source": "trace", "state": "ok",
-                    "ok": True, "at": _hit["at"], "box": _hit["box"], "score": _hs,
-                    "n_hits": _hn, "low_confidence": _hl,
-                    "hits": _hit["hits"], "anchor": _hit["anchor"], "ms": 0,
-                    "note": "坐标来自轨迹缓存（窗口画面指纹验证过），不是这次重新识别的"}
-            if _hl:
-                # review-3 M2：缓存命中也要说清「为什么没把握」，不能只丢一个 true 出去
-                _rtr["why"] = _low_conf_why(_hs, _hn)
-            return _rtr, None
-    except Exception:
-        pass
-    hits, meta = _OCR.find_text(w["rect"], want, exact=exact, hwnd=w.get("hwnd"), keep_low=True)
-    if hits is None:
-        _md = meta if isinstance(meta, dict) else {}
-        _rsn = _md.get("reason")
-        if _rsn not in ("ocr_unavailable", "ocr_error"):
-            _rsn = "ocr_error"
-        return None, {"reason": _rsn,
-                      "why": "OCR 识别失败：%s" % (meta,), "ocr": meta}
-    base = {"contract": _receipt_api_version(), "window": w.get("title"), "want": want,
-            "ocr": meta, "layer": "ocr", "source": "ocr", "state": "ok"}
-    if not hits:
-        return None, {"reason": "no_text_match",
-                      "why": "OCR 在这块区域没找到「%s」（识别到 %d 行）"
-                             % (want, (meta or {}).get("n", 0)), "ocr": meta}
-    h = hits[0]
-    # review-2 C1：判把握只走一处语义（本模块 _low_conf）——多命中 / 无分数 / 低分都在那里判。
-    # 直读回执与缓存回执因此对同一份信息给同一结论（_测试_把握线_20261128 逐对锁住）。
-    _low_h = _low_conf({"source": "ocr", "score": h.get("score"), "n_hits": len(hits)})
-    h["low_confidence"] = _low_h
-    if not _low_h:
-        # 2026-12-12（review-1 C1）：低置信命中不写轨迹缓存，否则第二次会按缓存坐标
-        # 无声点下去。宁可下次重认一遍。
-        try:
-            import 轨迹 as _trace2
-            _trace2.remember(w, want, h["center"], h["box"], source="ocr",
-                             score=h.get("score"), n_hits=len(hits))
-        except Exception:
-            pass
-    base.update({"ok": True, "at": h["center"], "box": h["box"], "text": h["text"],
-                 "score": h["score"], "n_hits": len(hits),
-                 "low_confidence": bool(h.get("low_confidence")),
-                 "note": "坐标来自屏幕 OCR，不是控件身份；不确定就先 --dry 看一眼"})
-    if _low_h:
-        # review-3 M1：措辞与数字统一走 _low_conf_why（印真闸 0.90），不在这里另拼一份
-        base["why"] = _low_conf_why(h.get("score"), len(hits))
-    if len(hits) > 1:
-        base["candidates"] = [{"text": x["text"], "at": x["center"], "score": x["score"],
-                               "low_confidence": bool(x.get("low_confidence"))}
-                              for x in hits[:8]]
-    return base, None
+def _ocr_resolve(want, window_title="", exact=False, **kw):
+    """2026-12-14（十五层）实现已搬进 文字定位.ocr_resolve；这里留同名转发，调用点未动。"""
+    return _WD.ocr_resolve(want, window_title, exact, **kw)
 
 
 def verify_cmd():
@@ -3778,7 +3604,7 @@ def _ctrl_at_deepest(x, y, depth=6):
     列表容器/首项，不是 (x,y) 真正压着的那一项——导致 control_before == control_after 的假失败。
     2026-11-29：Unity 窗口（类名 Engine）没有 UIA 树，GetChildren/GetNextSibling 每次 0.2~0.5s，
     一次 drag 四趟白等 2.3s——先按类名短路，直接返回 None（判定本来也只会得到 WindowControl）。"""
-    if _CUR_WIN_CLASS in _UIA_SKIP_CLASSES or _class_at_point(x, y) in _UIA_SKIP_CLASSES:
+    if _getg("_CUR_WIN_CLASS") in _UIA_SKIP_CLASSES or _class_at_point(x, y) in _UIA_SKIP_CLASSES:
         return None
     u = _uia()
     c = u.ControlFromPoint(int(x), int(y))
@@ -3798,7 +3624,7 @@ def control_chain_at(x, y, depth=6):
     2026-11-22（#cddedc）：单看最深一层会被按钮里的 Text 标签骗（点按钮最深是 TextControl:7，
     而焦点落在 ButtonControl:七）；单看最浅一层会把容器里换项当成「没变」。
     判定要用整条链——焦点只要落在这条链上就算点中，链变了就算身份变了。"""
-    if _CUR_WIN_CLASS in _UIA_SKIP_CLASSES or _class_at_point(x, y) in _UIA_SKIP_CLASSES:
+    if _getg("_CUR_WIN_CLASS") in _UIA_SKIP_CLASSES or _class_at_point(x, y) in _UIA_SKIP_CLASSES:
         return []
     try:
         u = _uia()
@@ -4302,7 +4128,7 @@ def see():
         if has("--dry"):
             mark("点前校验", bool(box), dry=True)
             _tw = {"ok": bool(box), "dry": True, "box": box, "would_click": bool(box)}
-            if _DRY_OB: _tw["owner_busy"] = _DRY_OB
+            _attach_owner_busy(_tw)
             return 0, json.dumps(_tw, ensure_ascii=False)
         # 2026-11-20 敏化（这条才是真路径）：模板命中后、点击前，用该模板的历史成功率降权
         if box and tpl:
@@ -4573,26 +4399,9 @@ def _popup_desc(d):
 
 
 def _root_window_at(x, y):
-    """落点最上层的顶层窗口（WindowFromPoint → GetAncestor(GA_ROOT=2)）。
-    2026-11-23（t5 F4）：多个弹窗重叠时按 z-order 判「谁真的挡在这儿」，不再按枚举顺序瞎猜。
-    取不到（老系统 / 注入环境）返回 None，调用方退回旧口径（凡矩形含点就算挡路，宁可拒不可点错）。"""
-    try:
-        import ctypes
-        from ctypes import wintypes
-        u = ctypes.windll.user32
-        try:
-            # 只设 restype（别设 argtypes：WindowFromPoint 的 argtypes 是进程级全局设置，
-            # 设成 wintypes.POINT 会让 window_at 里自己那个 PT 结构体当场 TypeError）
-            u.WindowFromPoint.restype = wintypes.HWND
-            u.GetAncestor.restype = wintypes.HWND
-        except Exception:
-            pass
-        h = u.WindowFromPoint(wintypes.POINT(int(x), int(y)))
-        if not h:
-            return None
-        return int(u.GetAncestor(h, 2) or h)
-    except Exception:
-        return None
+    """2026-12-14（core-monolith-scope-creep 二十三层）：实现搬进 窗口表.root_window_at（原在 坐标，按命名归位到窗口几何）。"""
+    import 窗口表 as _WT
+    return _WT.root_window_at(x, y)
 
 
 def _ancestors(hwnd, max_depth=8):
@@ -4617,14 +4426,17 @@ def _ancestors(hwnd, max_depth=8):
 
 
 def _hwnd_pid(hwnd):
-    """窗口所属进程 pid（0 表示查不到）。"""
+    """窗口所属进程 pid（0 表示查不到）。转发 坐标.pid_of_hwnd——ctypes 直调只留那一份。
+
+    2026-12-14（core-monolith-scope-creep 八层）：原来自己调 GetWindowThreadProcessId。
+    这里用函数内 import（这个文件历来如此），拿不到就回 0 并**留一条日志**——
+    静默返回 0 会让 `hwnd_is_target` 判成「不是目标窗口」，那种失败很难查。
+    """
     try:
-        import ctypes as _ct
-        from ctypes import wintypes as _wt
-        _pid = _wt.DWORD(0)
-        _ct.windll.user32.GetWindowThreadProcessId(_ct.c_void_p(int(hwnd)), _ct.byref(_pid))
-        return int(_pid.value)
-    except Exception:
+        import 坐标 as _XY
+        return int(_XY.pid_of_hwnd(int(hwnd)))
+    except Exception as _e:
+        log("hwnd_pid 转发失败 hwnd=%r：%s" % (hwnd, str(_e)[:60]))
         return 0
 
 
@@ -4855,7 +4667,7 @@ def _attach_handle(d):
     """回执里附一个可直接执行的句柄（下游拿着它点，不必再报元素名字）。"""
     d = _stamp_handle(d)
     try:
-        r = globals().get("_RES_CLICK") or {}
+        r = _getg("_RES_CLICK") or {}
         rect = r.get("rect")
         ctr = r.get("center") or []
         if not rect or len(ctr) < 2:
@@ -4883,31 +4695,10 @@ def _attach_handle(d):
 
 
 # ==== 2026-11-27（keeper）：句柄扩展到全部动词 + 失效重定位（--refind） ====
-def _near_names(want, k=5):
-    """2026-11-29（她问「能不能简便一些」）：名字没找到时给几个相近的名字。
-    只读元素库，不猜坐标；名字带 '?' 的占位条目跳过。"""
-    import difflib as _df
-    _p = os.environ.get("SPINE_LIB") or os.path.join(HERE, "学习到的元素.json")
-    try:
-        _items = json.load(open(_p, encoding="utf-8")).get("items", [])
-    except Exception:
-        return []
-    _names = sorted({str(_i.get("name")) for _i in _items
-                     if _i.get("name") and str(_i.get("name")) != "?"})
-    _sub = [_n for _n in _names if want and (want in _n or _n in want)]
-    _rest = _df.get_close_matches(str(want or ""), _names, n=k, cutoff=0.2)
-    out = []
-    for _n in _sub + _rest:
-        if _n not in out:
-            out.append(_n)
-    if not out:
-        # 2026-11-29：一个都算不出来时，给库里最近的几条名字当线索，别让调用方对着空表猜。
-        for _n in reversed(_names[-20:]):
-            if _n not in out:
-                out.append(_n)
-            if len(out) >= k:
-                break
-    return out[:k]
+def _near_names(*a, **kw):
+    """2026-12-14（core-monolith-scope-creep 十八层）：实现搬进 文字相似.near_names，这里留同名转发。"""
+    import 文字相似
+    return 文字相似.near_names(*a, **kw)
 
 
 # 每个动词句柄能补什么：window=补 --window；point=补 --x/--y；hwnd=补 --hwnd。
@@ -5020,7 +4811,7 @@ def _try_refind(rec):
 def _stamp_handle(d):
     """回执里补句柄使用信息（handle_used / handle_win / handle_age_s / handle_ms / fast_ctl / rehandle）。"""
     try:
-        _hr = globals().get("_HANDLE")
+        _hr = _getg("_HANDLE")
         if _hr:
             d.setdefault("handle_used", True)
             d.setdefault("handle_win", _hr.get("win"))
@@ -5028,10 +4819,10 @@ def _stamp_handle(d):
             if _hr.get("ctl"):
                 d.setdefault("ctl", _hr.get("ctl"))
                 d.setdefault("fast_ctl", True)
-            _t0 = globals().get("_HANDLE_T0")
+            _t0 = _getg("_HANDLE_T0")
             if _t0:
                 d.setdefault("handle_ms", int((time.time() - _t0) * 1000))
-        _r = globals().get("_RES_CLICK") or {}
+        _r = _getg("_RES_CLICK") or {}
         if _r.get("rehandle"):
             d["rehandle"] = _r["rehandle"]
         if _r.get("rehandle_from"):
@@ -5052,10 +4843,10 @@ def _handle_apply(cmd):
     # 档位判断），两种写法改前改后都判 True。
     _refind = (has("--refind")
                or str(arg("--refind", "") or "").strip().lower() in ("1", "true", "yes", "on"))
-    globals()["_HANDLE"] = None
-    globals()["_HANDLE_REFIND"] = False
-    globals()["_HANDLE_REFIND_FROM"] = None
-    globals()["_HANDLE_T0"] = time.time()
+    _setg("_HANDLE", None)
+    _setg("_HANDLE_REFIND", False)
+    _setg("_HANDLE_REFIND_FROM", None)
+    _setg("_HANDLE_T0", time.time())
     rec, err = _h_read(_tok)
     if err is None and _cfg.get("point"):
         err = _h_stale_check(rec)
@@ -5068,8 +4859,8 @@ def _handle_apply(cmd):
             _new, _why = _try_refind(_raw)
             if _new:
                 rec, err = _new, None
-                globals()["_HANDLE_REFIND"] = True
-                globals()["_HANDLE_REFIND_FROM"] = _orig
+                _setg("_HANDLE_REFIND", True)
+                _setg("_HANDLE_REFIND_FROM", _orig)
             else:
                 err["refind"] = "failed"
                 err["refind_why"] = _why
@@ -5090,32 +4881,31 @@ def _handle_apply(cmd):
                 _skip_idx.add(_idx + 1)      # 它的值
         elif _nm == "refind":
             _skip_idx.add(_idx)
-    _args = [_t for _i, _t in enumerate(sys.argv) if _i not in _skip_idx]
-    sys.argv = _args
-    _VP.重置()
+    _args = [_t for _i, _t in enumerate(_VP.原始()) if _i not in _skip_idx]
+    _VP.改写(_args)
     if _cfg.get("window") and not str(arg("--window", "")).strip() and rec.get("win"):
-        sys.argv += ["--window", str(rec.get("win")).replace("(printwindow)", "").strip()]
+        _VP.追加(["--window", str(rec.get("win")).replace("(printwindow)", "").strip()])
     if _cfg.get("hwnd"):
         _hwnd = int(rec.get("hwnd") or 0)
         if not _hwnd:
             return 2, json.dumps({"ok": False, "reason": "handle_no_hwnd",
                                   "why": "句柄里没有 hwnd，无法执行 msg（msg 需要窗口句柄）"}, ensure_ascii=False)
-        sys.argv += ["--hwnd", str(_hwnd)]
+        _VP.追加(["--hwnd", str(_hwnd)])
     if _cfg.get("point"):
         _hc = rec.get("center") or []
         if len(_hc) < 2:
             return 2, json.dumps({"ok": False, "reason": "handle_no_center",
                                   "why": "句柄里没有 center，无法执行 %s（需要落点坐标）" % cmd}, ensure_ascii=False)
-        sys.argv += ["--x", str(int(_hc[0])), "--y", str(int(_hc[1]))]
-    globals()["_HANDLE"] = rec
+        _VP.追加(["--x", str(int(_hc[0])), "--y", str(int(_hc[1]))])
+    _setg("_HANDLE", rec)
     _res = {"name": rec.get("name"), "by": rec.get("by") or "handle",
             "source": rec.get("by") or "handle", "tier": rec.get("tier") or "H1",
             "rect": rec.get("rect"), "center": rec.get("center"),
             "handle": True, "age_s": int(time.time()) - int(rec.get("ts") or 0)}
-    if globals().get("_HANDLE_REFIND"):
+    if _getg("_HANDLE_REFIND"):
         _res["rehandle"] = "refind"
-        _res["rehandle_from"] = globals().get("_HANDLE_REFIND_FROM")
-    globals()["_RES_CLICK"] = _res
+        _res["rehandle_from"] = _getg("_HANDLE_REFIND_FROM")
+    _setg("_RES_CLICK", _res)
     return None
 
 
@@ -5141,9 +4931,24 @@ def guard_common(cx, cy, want_win, rel=False, allow_covering=False, verb="click"
             d.setdefault("guard_step", step)
         if phase != "start":
             d["phase"] = phase
+        # 2026-12-14：把「遮挡判定拿到的排除集」记进回执。
+        # 为什么：skip_hwnd/skip_set/same_pid 三个 keyword 决定「目标窗口自己算不算遮挡」，
+        # 取错句柄会让真遮挡静默漏判，而测试只看 rc/guard_step 看不出来。这里把三个值
+        # 原样透出，让 C 系用例能断言「排除集确实是目标窗口」。
+        try:
+            d.setdefault("guard_skip", {"hwnd": int(_hw_t or 0),
+                                        "ancestors_n": len(_skip_set or ()),
+                                        "same_pid": _skip_pid})
+        except Exception:
+            pass
         return code, d
 
     would_focus = None
+    # 2026-12-14：_ret 会读这三个（见 _ret 内 guard_skip）——必须在任何 _ret 调用之前有值，
+    # 否则 :4890 之前那些「缺 --window / 让位闸」早退会 NameError。
+    _hw_t = 0
+    _skip_set = None
+    _skip_pid = None
     _fg_empty_ok = False   # 2026-11-29：前台为空、但落点命中目标 → 按「点得到」放行（不是真抢到前台）
     if want_win and not (verb == "drag" and phase == "end"):
         _fg0 = fg_title() or ""
@@ -5226,7 +5031,7 @@ def guard_common(cx, cy, want_win, rel=False, allow_covering=False, verb="click"
                 # 2026-11-29：focus 走「前台为空」分支时，_FOCUS_EMPTY_OK 为真——
                 # 此时 fg 标题恒为空，等它出现永远等不到。放行，但落点是不是真在目标窗口上，
                 # 下面 window_at(cx,cy) 还会再判一次（那才是真正的把关）。
-                _fg_empty_ok = bool(_okf and globals().get("_FOCUS_EMPTY_OK") and not _fg0.strip())
+                _fg_empty_ok = bool(_okf and _getg("_FOCUS_EMPTY_OK") and not _fg0.strip())
                 if ((not _okf) or (not fg_is_target(want_win))) and not _fg_empty_ok:
                     return _ret(2, {"ok": False, "why": "目标窗口没置前：want=%r fg=%r focus=%s" % (want_win, _fg0, _msgf),
                                     "gate_source": (_FOCUS_GATE or {}).get("gate_source"),
@@ -5246,13 +5051,14 @@ def guard_common(cx, cy, want_win, rel=False, allow_covering=False, verb="click"
         if not _absr:
             return _ret(2, {"ok": False, "why": "--rel 换算失败（目标窗口 hwnd=%s 可能已销毁），已拒绝、未移动鼠标" % _hrel}, "rel_to_window")
         cx, cy = int(_absr[0]), int(_absr[1])
-        globals()["_REL_SRC"] = "坐标.client_to_screen"
+        _setg("_REL_SRC", "坐标.client_to_screen")
     cx, cy = int(cx), int(cy)
     # 弹窗优先级进前置：落点被挡住就先说挡住（比「坐标不在窗口上」更接近真相）
     dismissed = None
     _hw_t = _hwnd_for_title(want_win) if want_win else 0
     _skip_set = _ancestors(_hw_t) if _hw_t else None
-    cover = None if allow_covering else _covering_popup(cx, cy, skip_hwnd=_hw_t, skip_set=_skip_set, same_pid=_hwnd_pid(_hw_t) if _hw_t else None)
+    _skip_pid = _hwnd_pid(_hw_t) if _hw_t else None
+    cover = None if allow_covering else _covering_popup(cx, cy, skip_hwnd=_hw_t, skip_set=_skip_set, same_pid=_skip_pid)
     if cover:
         if has("--dismiss"):
             if _dry:
@@ -5305,9 +5111,9 @@ def guard_common(cx, cy, want_win, rel=False, allow_covering=False, verb="click"
     # 2026-11-27（t4 快路）：走 --handle 时用句柄里存的 ctl，不再重打 UIA 控件查询（control_at）。
     # 2026-11-27（lead）：加 SPINE_HANDLE_FAST=0 总开关与 control_ms/control_from 回执——快路是可关的优化，
     # 关掉后退回每次 UIA 复查（判定集合逐字不变，只多变慢）。
-    _hnd = globals().get("_HANDLE") or {}
+    _hnd = _getg("_HANDLE") or {}
     _hfast = bool(_hnd.get("ctl")) and (os.environ.get("SPINE_HANDLE_FAST", "1") != "0")
-    globals()["_CUR_WIN_CLASS"] = _wcls
+    _setg("_CUR_WIN_CLASS", _wcls)
     _ct0 = time.time()
     if _hfast:
         _before0 = _hnd.get("ctl")
@@ -5599,21 +5405,9 @@ def _hash_region(box):
         return None, None
 
 
-def _win_rect(hwnd):
-    """窗口整幅矩形（物理像素）；拿不到返回 None。
-
-    2026-12-06：改成走 坐标.window_rect——**不再把 left/top 夹到 0**。副屏挂在主屏左侧/上方时
-    窗口坐标本来就是负的，夹 0 会把「相对窗口」的偏移和落点一起算错（而且错得很像成功）。
-    """
-    try:
-        box = _XY.window_rect(hwnd) if _XY is not None else None
-        if not box:
-            return None
-        if box[2] - box[0] < 40 or box[3] - box[1] < 30:
-            return None
-        return box
-    except Exception:
-        return None
+def _win_rect(*a, **kw):
+    """2026-12-14（core-monolith-scope-creep 九层）：实现搬进 像素判据.win_rect，这里转发。"""
+    return 像素判据.win_rect(*a, **kw)
 
 
 def _wtitle(hwnd):
@@ -5668,25 +5462,8 @@ _Z_PROC = None
 
 
 def _z_windows():
-    """顶层窗口按 Z 序（从顶到底），只留「看得见」的：可见、非最小化、非 DWM 隐藏、面积>0。
-
-    2026-12-13（core-window-enum-clones）：枚举收口到 `窗口表`，四条判据写成显式过滤
-    （visible / iconic=False / cloaked=False / min_size=2），z 序即 EnumWindows 序。
-    注意与 `_win_all` 的口径差：这里**排除最小化**（`IsIconic`）。历史上 目标.enum_windows
-    会列最小化的资源管理器、这里不列——这是「同一扇窗在一个动词里在、在另一个动词里不在」
-    的典型现场，保留差异（采样只该采看得见的像素），但现在是**同一个枚举源上的一个显式筛选项**，
-    不是两段各自为政的回调。
-    """
-    import 窗口表
-    out = []
-    for w in 窗口表.安全列举(过滤={"visible": True, "iconic": False,
-                               "cloaked": False, "min_size": 2}, 排序="z"):
-        out.append({"hwnd": int(w["hwnd"]), "cls": w["cls"], "title": w["title"][:60],
-                    "pid": int(w["pid"]),
-                    "l": int(w["rect_ltrb"][0]), "t": int(w["rect_ltrb"][1]),
-                    "r": int(w["rect_ltrb"][2]), "b": int(w["rect_ltrb"][3]),
-                    "layered": bool(w["layered"]), "transparent": bool(w["transparent"])})
-    return out
+    """Z 序窗口列表。实现已搬 像素判据.z_windows。"""
+    return 像素判据.z_windows()
 
 
 def _pix_knobs():
@@ -5709,497 +5486,67 @@ def _pix_knobs():
     return max(8, min(2048, _c)), max(1, min(120, _t))
 
 
-def _win_root(hwnd):
-    import ctypes
-    try:
-        return int(ctypes.windll.user32.GetAncestor(ctypes.c_void_p(int(hwnd)), 2) or 0)
-    except Exception:
-        return 0
+def _win_root(*a, **kw):
+    """2026-12-14（core-monolith-scope-creep 九层）：实现搬进 像素判据.win_root，这里转发。"""
+    return 像素判据.win_root(*a, **kw)
 
 
-def _win_probe(hwnd):
-    """一个窗口的可判属性，子窗也用同一套（可见/矩形/类名/pid/层级位/父窗/根窗）。"""
-    import ctypes
-    from ctypes import wintypes
-    u = ctypes.windll.user32
-    h = int(hwnd)
-    if not h:
-        return None
-    try:
-        if not u.IsWindowVisible(ctypes.c_void_p(h)):
-            return None
-        r = wintypes.RECT()
-        if not u.GetWindowRect(ctypes.c_void_p(h), ctypes.byref(r)):
-            return None
-        if r.right - r.left < 1 or r.bottom - r.top < 1:
-            return None
-        cb = ctypes.create_unicode_buffer(128)
-        u.GetClassNameW(ctypes.c_void_p(h), cb, 128)
-        tb = ctypes.create_unicode_buffer(120)
-        u.GetWindowTextW(ctypes.c_void_p(h), tb, 120)
-        _pid = wintypes.DWORD()
-        u.GetWindowThreadProcessId(ctypes.c_void_p(h), ctypes.byref(_pid))
-        ex = int(u.GetWindowLongW(ctypes.c_void_p(h), -20)) & 0xFFFFFFFF
-        par = int(u.GetAncestor(ctypes.c_void_p(h), 1) or 0)      # GA_PARENT
-        # 穿透/分层样式常常挂在祖先上（tk 画布窗自己不带 WS_EX_TRANSPARENT，带的是它的包裹窗），
-        # 只读自己那一层会把「点击穿得过去的窗」误读成普通窗——t19 实测。
-        _up_t = bool(ex & 0x00000020)
-        _up_l = bool(ex & 0x00080000)
-        _hp = par
-        for _i in range(8):
-            if not _hp:
-                break
-            _ex2 = int(u.GetWindowLongW(ctypes.c_void_p(_hp), -20)) & 0xFFFFFFFF
-            _up_t = _up_t or bool(_ex2 & 0x00000020)
-            _up_l = _up_l or bool(_ex2 & 0x00080000)
-            _hp = int(u.GetAncestor(ctypes.c_void_p(_hp), 1) or 0)
-        return {"hwnd": h, "cls": cb.value, "title": tb.value[:60], "pid": int(_pid.value),
-                "l": r.left, "t": r.top, "r": r.right, "b": r.bottom,
-                "layered": bool(ex & 0x00080000), "transparent": bool(ex & 0x00000020),
-                "layered_up": _up_l, "transparent_up": _up_t,
-                "parent": par, "root": _win_root(h)}
-    except Exception:
-        return None
+def _win_probe(*a, **kw):
+    """2026-12-14（core-monolith-scope-creep 九层）：实现搬进 像素判据.win_probe，这里转发。"""
+    return 像素判据.win_probe(*a, **kw)
 
 
-def _deepest_at(top, px, py, cache, depth=0, max_depth=6, max_siblings=400):
-    """从 top 起沿子窗链往下，返回 (这一点上最深的可见窗口, 截断说明)。
-
-    子窗 Z 序：GetWindow(GW_CHILD=5) 给最上面的子窗，GW_HWNDNEXT=2 依次往下。
-
-    2026-12-02（t19 / t18 假阴性）：原来撞上限时**静默 return None**，调用方拿上层窗顶替，
-    于是「深不下去」被报成了「走到底了、全是目标的」。现在把截断往上抛：
-    只要这一层下面还有盖住该点的子窗、而我已经不能再下（层数/兄弟数到顶），
-    就返回 truncated 说明——调用方据此把结论降成 unknown，而不是拿上一个好消息冒充。
-    """
-    import ctypes
-    u = ctypes.windll.user32
-    if depth >= max_depth:
-        _has = False
-        _n = 0
-        _hid = 0
-        h = int(u.GetWindow(ctypes.c_void_p(int(top)), 5) or 0)
-        while h and _n < max_siblings:
-            _n += 1
-            info = cache.get(h, -1)
-            if info == -1:
-                info = _win_probe(h)
-                cache[h] = info
-            if info and info["l"] <= px < info["r"] and info["t"] <= py < info["b"]:
-                _has = True
-                break
-            if not info:
-                try:
-                    _ir2 = _win_rect(h)
-                except Exception:
-                    _ir2 = None
-                if _ir2 and _ir2[0] <= px < _ir2[2] and _ir2[1] <= py < _ir2[3]:
-                    _has = True
-                    _hid = int(h)
-                    break
-
-            h = int(u.GetWindow(ctypes.c_void_p(h), 2) or 0)
-        if _has:
-            return None, {"truncated": True, "max_depth": int(max_depth),
-                          "hit_depth": int(depth), "at_hwnd": int(top),
-                          "siblings": int(_n),
-                          "reason": ("hidden_parent" if _hid else "depth_cap")}
-        return None, None
-    h = int(u.GetWindow(ctypes.c_void_p(int(top)), 5) or 0)
-    n = 0
-    while h:
-        n += 1
-        if n > max_siblings:
-            return None, {"truncated": True, "max_depth": int(max_depth),
-                          "hit_depth": int(depth), "at_hwnd": int(top),
-                          "siblings": int(n), "reason": "sibling_cap"}
-        info = cache.get(h, -1)
-        if info == -1:
-            info = _win_probe(h)
-            cache[h] = info
-        if not info:
-            # 2026-12-02（t21 ③）：不可见窗（_win_probe 直接 return None）以前被静默跳过，
-            # 于是「父窗藏着、子窗盖着这一点」整条链看不见、什么都不留。现在至少留一句：
-            # 这一层不可见，我没往下看。Windows 也不画它，所以按「看不见」记，不按「看错」。
-            _ir = None
-            try:
-                _ir = _win_rect(h)
-            except Exception:
-                _ir = None
-            if _ir and _ir[0] <= px < _ir[2] and _ir[1] <= py < _ir[3]:
-                return None, {"truncated": True, "max_depth": int(max_depth),
-                              "hit_depth": int(depth), "at_hwnd": int(h),
-                              "siblings": int(n), "reason": "hidden_parent"}
-        if info and info["l"] <= px < info["r"] and info["t"] <= py < info["b"]:
-            deep, trunc = _deepest_at(h, px, py, cache, depth + 1, max_depth, max_siblings)
-            if trunc:
-                return None, trunc
-            return (deep or info), None
-        h = int(u.GetWindow(ctypes.c_void_p(h), 2) or 0)
-    return None, None
+def _deepest_at(*a, **kw):
+    """2026-12-14（core-monolith-scope-creep 九层）：实现搬进 像素判据.deepest_at，这里转发。"""
+    return 像素判据.deepest_at(*a, **kw)
 
 
 def _changed_points(im0, im1, cap=64, thr=画面差.THR_PIXEL):
-    """两帧里**真正变了**的像素坐标（图内坐标）+ 采样说明。
-
-    2026-12-14（债 core-pixel-diff-clones）：像素算术搬进 `画面差.points`（唯一实现），
-    阈值默认值同源（`画面差.THR_PIXEL`=18）。这里只剩「异常时别把整条动作带崩」这一层。
-    """
-    try:
-        return 画面差.points(im0, im1, cap=cap, thr=thr)
-    except Exception as _e:
-        return [], {"mode": "error: %s" % str(_e)[:60], "total": 0}
+    """变化的点。实现已搬 像素判据.changed_points。"""
+    return 像素判据.changed_points(im0, im1, cap=cap, thr=thr)
 
 
 def _hit_belongs_to_target(hit, tgt):
-    """采样点最顶层是否属于目标窗口（2026-12-11 假红判据）。
+    """采样点最顶层是否属于目标窗口（2026-12-11 假红判据：同 hwnd / GA_ROOT 相等 / 同进程 pid）。
 
-    归属成立任一即可：同 hwnd / GA_ROOT 相等 / 同进程 pid。
-    原来只认「root==目标 且 pid==目标 pid」，把 Chrome_RenderWidgetHostHWND
-    这类目标进程自己的前台子窗判成外人 → click 假红。
+    2026-12-14（core-monolith-scope-creep 十层）实现搬进 像素判据.hit_belongs_to_target，
+    这里留同名转发，调用点未动。
     """
-    if not hit or not tgt:
-        return False
-    try:
-        _h, _t = int(hit.get("hwnd") or 0), int(tgt)
-    except Exception:
-        return False
-    if not _h or not _t:
-        return False
-    if _h == _t:
-        return True
-    import ctypes
-    u = ctypes.windll.user32
-    try:
-        _rt = int(u.GetAncestor(_t, 2) or _t)
-        if int(u.GetAncestor(_h, 2) or _h) == _rt:
-            return True
-        if hit.get("root") and int(hit.get("root")) == _rt:
-            return True
-        _p1, _p2 = _hwnd_pid(_h), _hwnd_pid(_t)
-        if _p1 and _p2 and _p1 == _p2:
-            return True
-    except Exception:
-        pass
-    return False
+    return 像素判据.hit_belongs_to_target(hit, tgt)
+
+
+def _ev_mirror(d, src_prefix="spot"):
+    """把「屏幕像素三件套」在 spot_* 与 pixel_* 两套键名下都写一份（同值）。
+
+    2026-12-14（core-click-dual-evidence-chain）：web/CDP 路（act/click 走 CDP 那支）历史键名是
+    `spot_changed_raw` / `spot_area_trusted` / `spot_owners`，win32 主路是 `pixel_changed_raw` /
+    `pixel_area_trusted` / `pixel_owners`——**同一个东西两个名字**，下游读回执得记住自己走的是哪条路。
+
+    这里只做「补键」：从 `src_prefix` 那套读，往另一套补，缺的才补、已有的不覆盖，判定一律不动。
+    没有对应值的键（比如没有目标窗口时根本没写 owners）就不补——不凭空造 null 冒充「测过」。
+    """
+    if not isinstance(d, dict):
+        return d
+    other = "pixel" if src_prefix == "spot" else "spot"
+    pairs = ("changed_raw", "area_trusted", "owners", "knobs")
+    for k in pairs:
+        src = "%s_%s" % (src_prefix, k)
+        dst = "%s_%s" % (other, k)
+        if src in d and dst not in d:
+            d[dst] = d[src]
+    return d
 
 
 def _pixel_area_verdict(im0, im1, rect, hwnd, cap=None, thr=None):
-    """变化的这些像素，最顶层分别是谁？→ {trusted, points, hit_rate, owners, knobs, ...}
-
-    rect=(x1,y1,x2,y2) 屏幕坐标；im 是这块屏幕的抓图（缩略图也行，按比例映射）。
-    trusted: True=所有采样点最顶层都属目标；False=有别人的窗口压着；None=无从判断。
-
-    归属三层（t17，2026-12-11 假红判据起判定走 `_hit_belongs_to_target`）：
-      · hwnd == 目标                              → target（目标窗口自己的像素）
-      · 同句柄 / GA_ROOT 相同 / 同 pid 任一成立   → target_child（目标自己的按钮/编辑框等控件，
-                                                     含 Chrome_RenderWidgetHostHWND 这类前台子窗）
-      · 其余                                      → foreign（别的进程的窗；被 SetParent 进来的外部窗也在这里，
-                                                    回执 foreign_sample 里带 hwnd，能直接说出来是谁）
-    注意：这是**采样推断**，不是像素归属证明。采样密度写在 sampling/knobs 里，可复核。
-    """
-    if cap is None or thr is None:
-        _c0, _t0 = _pix_knobs()
-        cap = _c0 if cap is None else cap
-        thr = _t0 if thr is None else thr
-    out = {"verdict": "unknown", "trusted": None, "points": 0, "foreign_pts": 0,
-           "hit_rate": None, "owners": [], "foreign_sample": [],
-           "knobs": {"cap": int(cap), "thr": int(thr)},
-           "note": "这是采样推断，不是像素归属证明"}
-    if not rect:
-        out["verdict"] = "no_rect"
-        out["note"] = "没有给矩形，归属无从问起"
-        return out
-    try:
-        x1, y1, x2, y2 = [int(v) for v in rect]
-    except Exception:
-        out["verdict"] = "bad_rect"
-        out["note"] = "矩形不合法，归属无从问起"
-        return out
-    if not hwnd:
-        out["verdict"] = "no_target"
-        out["note"] = "没给目标窗口，归属无从问起（不是「干净」）"
-        return out
-    # 2026-12-02（t21 ①）：先判「图和 rect 是不是同一块地方」，再算归属。
-    # 改前 sx = rect_w/im_w 无条件按比例压：喂整屏 2560×1440 的图 + 60 宽的 rect，
-    # sx=0.0234，一百多个采样点全挤到左边缘，结论照样 trusted —— 坐标算错了还理直气壮判可信。
-    # 现在：同尺寸（差≤1px）免缩放；图比 rect 小且横竖比例一致（差≤8%、放大≤8 倍）按缩略图映射
-    # 并在回执写 scaled；其余一律 image_rect_mismatch、不算。
-    _sz0 = tuple(im0.size) if (im0 is not None and hasattr(im0, "size")) else None
-    _rw, _rh = int(x2 - x1), int(y2 - y1)
-    _sc = {"sx": 1.0, "sy": 1.0, "kind": "same_size"}
-    _size_note = ""
-    if _sz0 and _rw > 0 and _rh > 0:
-        _iw, _ih = int(_sz0[0]), int(_sz0[1])
-        if abs(_iw - _rw) <= 1 and abs(_ih - _rh) <= 1:
-            _size_note = "图 %d×%d、rect %d×%d（未缩放）" % (_iw, _ih, _rw, _rh)
-        elif _iw <= _rw + 1 and _ih <= _rh + 1:
-            _sx = float(_rw) / float(max(1, _iw))
-            _sy = float(_rh) / float(max(1, _ih))
-            _err = abs(_sx - _sy) / max(_sx, _sy, 1e-9)
-            if _err > 0.08 or max(_sx, _sy) > 8.0:
-                out["verdict"] = "image_rect_mismatch"
-                out["trusted"] = None
-                out["image_size"] = [_iw, _ih]
-                out["rect_size"] = [_rw, _rh]
-                _big = max(_sx, _sy)
-                if _err > 0.08:
-                    out["note"] = "图和 rect 的横竖比例对不上，没算"
-                    # 2026-12-02（t23 ㈡）：阈值判断必须写原始值。改前 %.0f 把 8.12% 印成「8%」，
-                    # 而线就是 8%——读的人会以为没超。
-                    out["why"] = ("图 %d×%d、rect %d×%d：横竖缩放差 %.2f%%（%.3f×/%.3f×），"
-                                  "超了 8%% 的线——这不像同一块地方的缩略图，没算。"
-                                  "verdict 给 image_rect_mismatch、trusted 留空："
-                                  "这是「没算」，不是「算出来不信任」。"
-                                  % (_iw, _ih, _rw, _rh, _err * 100.0, _sx, _sy))
-                else:
-                    out["note"] = "放大超过 8 倍，没算"
-                    out["why"] = ("图 %d×%d、rect %d×%d：横竖比例倒是一致（差 %.2f%%），"
-                                  "但放大 %.3f× 超过 8 倍的线——这么小的图铺到这么大一块地方，"
-                                  "映射误差比结论还大，没算。"
-                                  "verdict 给 image_rect_mismatch、trusted 留空："
-                                  "这是「没算」，不是「算出来不信任」。"
-                                  % (_iw, _ih, _rw, _rh, _err * 100.0, _big))
-                return out
-            _sc = {"sx": _sx, "sy": _sy, "kind": "downscaled"}
-            out["scaled"] = {"from": [_iw, _ih], "to": [_rw, _rh],
-                             "sx": round(_sx, 4), "sy": round(_sy, 4), "kind": "downscaled"}
-            _size_note = "图 %d×%d、rect %d×%d（按 %.2f×/%.2f× 缩小图映射回 rect）" % (
-                _iw, _ih, _rw, _rh, _sx, _sy)
-        else:
-            out["verdict"] = "image_rect_mismatch"
-            out["trusted"] = None
-            out["image_size"] = [_iw, _ih]
-            out["rect_size"] = [_rw, _rh]
-            out["note"] = "图比 rect 大，不是这块地方的截图，没算"
-            out["why"] = ("图 %d×%d 比 rect %d×%d 还大：这不是把这块地方缩出来的图（多半喂了整屏、"
-                          "或者别的区域）。按它算归属会把采样点压到一处、得出看着可信但坐标全错的结果"
-                          "——已拒绝。verdict 给 image_rect_mismatch、trusted 留空："
-                          "这是「没算」，不是「算出来不信任」。" % (_iw, _ih, _rw, _rh))
-            return out
-    if _size_note:
-        out["size_note"] = _size_note
-    pts, samp = _changed_points(im0, im1, cap=cap, thr=thr)
-    out["sampling"] = samp
-    if not pts:
-        _mode = samp.get("mode")
-        out["verdict"] = _mode if _mode in ("no_change", "no_image", "size_mismatch") else "no_changed_pixels"
-        if _mode == "no_image":
-            out["note"] = "没取到图，没测"
-        elif _mode == "size_mismatch":
-            out["note"] = "两帧尺寸不一致，没比"
-        else:
-            out["note"] = "没有找到变化的像素，归属无从问起（不是「干净」，是「没东西可查」）"
-        return out
-    sx = float(_sc["sx"])
-    sy = float(_sc["sy"])
-    zs = _z_windows()
-    out["z_scanned"] = len(zs)
-    out["granularity_px"] = round(max(sx, sy), 2)
-    import ctypes
-    from ctypes import wintypes
-    _u = ctypes.windll.user32
-    _tgt = int(hwnd or 0)
-    _tgt_pid = 0
-    if _tgt:
-        _p = wintypes.DWORD()
-        try:
-            _u.GetWindowThreadProcessId(ctypes.c_void_p(_tgt), ctypes.byref(_p))
-            _tgt_pid = int(_p.value)
-        except Exception:
-            _tgt_pid = 0
-    _cache = {}
-    mine = 0
-    foreign = 0
-    none_pt = 0
-    child_pts = 0
-    trunc_pts = 0
-    trunc_info = None
-    transp = 0
-    owners = {}
-    fsample = []
-
-    def _key(kind, hit):
-        return (kind, (hit or {}).get("cls", ""), (hit or {}).get("pid", 0),
-                (hit or {}).get("hwnd", 0) if kind != "target" else 0)
-
-    for (ix, iy) in pts:
-        px = int(x1 + ix * sx)
-        py = int(y1 + iy * sy)
-        top = None
-        for w in zs:
-            if w["l"] <= px < w["r"] and w["t"] <= py < w["b"]:
-                top = w
-                break
-        if top is None:
-            none_pt += 1
-            owners[("none", "", 0, 0)] = owners.get(("none", "", 0, 0), 0) + 1
-            if len(fsample) < 4:
-                fsample.append({"p": [px, py], "on": None,
-                                "note": "这一点上没有可见窗口"})
-            continue
-        hit, _tr = _deepest_at(top["hwnd"], px, py, _cache)
-        if _tr:
-            # 撞上限：这一点的归属**没查到底**，不许算成任何一类的证据
-            trunc_pts += 1
-            if trunc_info is None:
-                trunc_info = _tr
-            if len(fsample) < 4:
-                _sp = dict(_tr)
-                _sp.update({"p": [px, py], "on": None, "sample_total": len(pts),
-                            "note": "这一点下面还有子窗，我没能看下去"})
-                fsample.append(_sp)
-            continue
-        hit = hit or top
-        hit_h = int(hit["hwnd"])
-        if _tgt and hit_h == _tgt:
-            mine += 1
-            owners[_key("target", hit)] = owners.get(_key("target", hit), 0) + 1
-            continue
-        # 2026-12-11 假红判据：目标进程自己的前台子窗（如 Chrome_RenderWidgetHostHWND）
-        # 也算 target_child——按 hwnd/GA_ROOT/同 pid 判，不再只认「root+pid 双等」。
-        if _tgt and _hit_belongs_to_target(hit, _tgt):
-            mine += 1
-            child_pts += 1
-            owners[_key("target_child", hit)] = owners.get(_key("target_child", hit), 0) + 1
-            continue
-        foreign += 1
-        _transp_here = bool(hit.get("transparent") or hit.get("transparent_up"))
-        if _transp_here:
-            transp += 1
-        _reparented = bool(_tgt and int(hit.get("root") or 0) == _tgt)
-        owners[_key("foreign", hit)] = owners.get(_key("foreign", hit), 0) + 1
-        if len(fsample) < 4:
-            fsample.append({"p": [px, py], "on": hit.get("cls"), "title": hit.get("title"),
-                            "hwnd": hit_h, "pid": hit.get("pid"),
-                            "layered": hit.get("layered"), "transparent": hit.get("transparent"),
-                            "transparent_up": hit.get("transparent_up"),
-                            "parent": hit.get("parent"), "root": hit.get("root"),
-                            "transparent": bool(hit.get("transparent")),
-                            "reparented_child": _reparented,
-                            "sample_total": len(pts)})
-    out["points"] = len(pts)
-    out["foreign_pts"] = foreign + none_pt
-    out["target_child_pts"] = child_pts
-    # 全部点都撞上限时 mine=0 会让 hit_rate 读成「0% 属于目标」——那是假数，写 null
-    out["hit_rate"] = (None if (trunc_pts and not (mine or foreign or none_pt))
-                        else round(mine / float(len(pts)), 3))
-    out["owners"] = [{"on": k[0], "cls": k[1], "pid": k[2], "hwnd": k[3], "count": v}
-                     for k, v in sorted(owners.items(), key=lambda kv: -kv[1])]
-    out["foreign_sample"] = fsample
-    out["truncated"] = bool(trunc_pts)
-    out["trunc_pts"] = int(trunc_pts)
-    out["foreign_transparent_pts"] = int(transp)
-    if trunc_info:
-        out["trunc"] = trunc_info
-    if trunc_pts and not (foreign or none_pt):
-        # 2026-12-02（t19 ①）：没查到底 = unknown。既不是 trusted，也不是 foreign。
-        _ti = trunc_info or {}
-        out["verdict"] = "unknown"
-        out["trusted"] = None
-        if _ti.get("reason") == "hidden_parent":
-            out["why"] = ("有 %d 个采样点落在不可见父窗里（hwnd=%s，第 %s 层）：这一层 Windows 自己"
-                          "都不画，我按可见性判断到这儿就断了——所以答案是「不知道」，不是「干净」"
-                          "（采样推断，不是像素归属证明）"
-                          % (trunc_pts, _ti.get("at_hwnd"), _ti.get("hit_depth")))
-        else:
-            out["why"] = ("有 %d 个采样点只走到第 %s 层就到上限了（%s），这块下面还有东西我没看——"
-                          "所以答案是「不知道」，不是「干净」（采样推断，不是像素归属证明）"
-                          % (trunc_pts, _ti.get("hit_depth"), _ti.get("reason")))
-        out["note"] = "这是采样推断，不是像素归属证明"
-        return out
-    if foreign or none_pt:
-        out["verdict"] = "foreign"
-        out["trusted"] = False
-        _bits = []
-        for k, v in sorted(owners.items(), key=lambda kv: -kv[1]):
-            if k[0] in ("target", "target_child"):
-                continue
-            if k[0] == "none":
-                _bits.append("没有可见窗口×%d" % v)
-                continue
-            _came = "，被 SetParent 进来的子窗" if any(
-                s.get("reparented_child") and s.get("hwnd") == k[3] for s in fsample) else ""
-            _bits.append("%s hwnd=%s(pid %s%s)×%d" % (k[1] or "?", k[3] or "?", k[2], _came, v))
-        _tp = ""
-        if transp:
-            _tp = "；其中 %d 个是穿透窗（WS_EX_TRANSPARENT）：像素属于它、点击能穿过" % transp
-        _tq = ""
-        if trunc_pts:
-            _tq = "；另有 %d 个点只走到第 %s 层就到上限了，下面没看" % (
-                trunc_pts, (trunc_info or {}).get("hit_depth"))
-        out["why"] = ("变化的 %d 个采样点里有 %d 个最顶层不是目标窗口：%s%s%s（采样推断，不是像素归属证明）"
-                      % (len(pts), foreign + none_pt, "；".join(_bits)[:200], _tp, _tq))
-        out["note"] = "这是采样推断，不是像素归属证明"
-    else:
-        out["verdict"] = "trusted"
-        out["trusted"] = True
-        _ch = "，其中 %d 个落在目标自己的子控件上" % child_pts if child_pts else ""
-        out["why"] = ("变化的 %d 个采样点，最顶层全是目标窗口%s（采样推断，不是像素归属证明）"
-                      % (len(pts), _ch))
-        out["note"] = "这是采样推断，不是像素归属证明"
-    # 2026-12-02（t21 ①）：why 里必须读得出「这张图多大、rect 多大、有没有缩放」——
-    # 不然出了偏差，读回执的人无法自己判断证据是不是同一块地方的。
-    if _size_note and out.get("why"):
-        out["why"] = _size_note + "。" + str(out["why"])
-    return out
+    """像素区判据。实现已搬 像素判据.verdict（2026-12-14 第七层）；CLI 旋钮在这里传进去。"""
+    return 像素判据.verdict(im0, im1, rect, hwnd, cap=cap, thr=thr, knobs=_pix_knobs())
 
 
 
 
-def _screen_rect_uncovered(hwnd, rect=None):
-    """2026-12-02（t6 审 B1）：这块屏幕像素**凭什么是目标窗口的**？
-
-    判据（不猜、逐点问系统）：rect（缺省=窗口矩形）的四角内收 2px + 中心共 5 点，
-    逐点 WindowFromPoint → GetAncestor(GA_ROOT)；5 点全落在目标 hwnd 上才算「没被别人压住」。
-    任一点落在别的窗口上 → 这段屏幕像素拍的是别人的东西，不能当变更证据。
-
-    背景：`_thumb_screen` 截的是屏幕上目标矩形那块，窗口被 HUD/浮层/--allow-covering 的
-    整窗覆盖压住时拍到的是别人的像素，别人动一下就报 changed——2026-11-28 换 PrintWindow
-    正是为这件事，2026-12-01 又把屏幕路接回判据，这里把门补上。
-    返回 (ok, detail)。"""
-    try:
-        import ctypes
-        from ctypes import wintypes
-        u = ctypes.windll.user32     # 模块级没有 u 这个别名（脊髓统.py:252 的 u 是函数内局部）
-        if not hwnd or not u.IsWindow(ctypes.c_void_p(int(hwnd))):
-            return False, "no_hwnd"
-        if rect:
-            x1, y1, x2, y2 = [int(v) for v in rect]
-        else:
-            r = wintypes.RECT()
-            if not u.GetWindowRect(ctypes.c_void_p(int(hwnd)), ctypes.byref(r)):
-                return False, "no_rect"
-            x1, y1, x2, y2 = r.left, r.top, r.right, r.bottom
-        if x2 - x1 < 8 or y2 - y1 < 8:
-            return False, "rect_too_small"
-        u.WindowFromPoint.argtypes = [wintypes.POINT]
-        u.WindowFromPoint.restype = ctypes.c_void_p
-        u.GetAncestor.argtypes = [ctypes.c_void_p, wintypes.UINT]
-        u.GetAncestor.restype = ctypes.c_void_p
-        _want = int(hwnd)
-        # 5 点太稀：200x110 的浮层压在窗口一角、盖住约 10% 面积时，四角+中心全落在空处，
-        # 5 点判据会说「没被压住」（实测 2026-12-02）。改成 5 列 x 4 行的网格（内收 2px），
-        # WindowFromPoint 是一次系统调用级别的开销，20 点仍然极便宜。
-        _xs = [x1 + 2 + (x2 - x1 - 4) * i // 4 for i in range(5)]
-        _ys = [y1 + 2 + (y2 - y1 - 4) * j // 3 for j in range(4)]
-        _pts = [(_px, _py) for _py in _ys for _px in _xs]
-        _bad = []
-        for _px, _py in _pts:
-            _hit = u.WindowFromPoint(wintypes.POINT(int(_px), int(_py)))
-            if not _hit:
-                _bad.append({"p": [_px, _py], "on": None})
-                continue
-            _root = u.GetAncestor(ctypes.c_void_p(int(_hit)), 2) or _hit   # GA_ROOT
-            if int(_root) != _want:
-                _b = ctypes.create_unicode_buffer(128)
-                u.GetClassNameW(ctypes.c_void_p(int(_root)), _b, 128)
-                _bad.append({"p": [_px, _py], "on": _b.value, "hwnd": int(_root)})
-        if _bad:
-            return False, {"covered_by": _bad[:3], "covered_pts": len(_bad), "of": len(_pts)}
-        return True, {"ok_pts": len(_pts)}
-    except Exception as _e:
-        return False, "exception: %s" % str(_e)[:80]
+def _screen_rect_uncovered(*a, **kw):
+    """2026-12-14（core-monolith-scope-creep 十八层）：实现搬进 窗口表.screen_rect_uncovered，这里留同名转发。"""
+    return 窗口表.screen_rect_uncovered(*a, **kw)
 
 
 def _thumb_screen(box, width=480):
@@ -6221,61 +5568,13 @@ def _thumb_screen(box, width=480):
         return None
 
 
-def _img_diff(im0, im1, min_ratio=画面差.MIN_RATIO, min_block=画面差.MIN_BLOCK, near=None):
-    """两张缩略图的差异是否「够大」：{significant, ratio, changed_px, bbox, size}。
+def _img_diff(im0, im1, min_ratio=None, min_block=None, near=None):
+    """两张缩略图差异够不够大 —— 实现已搬进 画面差.img_diff（见那里的 docstring）。
 
-    判据两条取或（实现见 `画面差.stats`）：变化像素占比 ≥0.15%；或变化区域 ≥12×12 且像素数 ≥40。
-    只按比例，长列表里一行字的变化会被稀释；只按包围盒，闪烁光标会被放大成「变了」。
-
-    2026-12-14（债 core-pixel-diff-clones）：像素算术与阈值默认值都搬进 `画面差.py`，
-    本函数只剩「近/远怎么分区」这条业务规则。分区理由见下（2026-12-01 t2）：
-    给 near=(l,t,r,b) 就把变化拆两区，各带 changed_px / bbox / significant——旧版只给一个聚合
-    bbox，「菜单在落点外弹出 / 标题栏刷新 / 落点内真变了」三种情况全塞进一个 far 标志里，
-    回执只能笼统喊「坐标偏了」。注意分区里的 significant 仍按**全图**面积比，不是按分区自身面积。
+    这里保留名字与「近/远分区」的调用形状，40+ 调用点不动。默认值传 None 让下游现读
+    画面差.MIN_RATIO()/MIN_BLOCK()，与原来 `= 画面差.MIN_RATIO` 的**数值**一致。
     """
-    out = {"significant": False, "ratio": 0.0, "changed_px": 0, "bbox": [0, 0], "size": [0, 0]}
-    if im0 is None or im1 is None:
-        return out
-    if im0.size != im1.size:
-        out.update({"significant": True, "ratio": 1.0, "reason": "size",
-                    "bbox": [0, 0, im1.size[0], im1.size[1]], "size": [im1.size[0], im1.size[1]]})
-        return out
-    try:
-        g = 画面差.mask(im0, im1)
-        if g is None:
-            return out
-        st = 画面差.stats(g, min_ratio, min_block)
-        out.update({"ratio": st["ratio"], "changed_px": st["changed_px"],
-                    "bbox": st["bbox"], "size": st["size"], "significant": st["significant"]})
-        if near:
-            _full_area = float(max(1, g.size[0] * g.size[1]))
-
-            def _zone(img, ox=0, oy=0):
-                # min_ratio 传 0：只要计数与包围盒，显著性按**全图**面积另算（保持原口径）
-                z = 画面差.stats(img, 0.0, min_block)
-                bb = z["bbox"]
-                zc, zw, zh = z["changed_px"], bb[2], bb[3]
-                return {"changed_px": zc,
-                        "bbox": ([bb[0] + ox, bb[1] + oy, zw, zh] if (zw or zh) else [0, 0, 0, 0]),
-                        "significant": bool(zc and (zc / _full_area >= min_ratio or
-                                                    (zw >= min_block and zh >= min_block
-                                                     and zc >= 画面差.MIN_PX)))}
-
-            try:
-                nl, nt, nr, nb = [int(v) for v in near]
-                nl, nt = max(0, nl), max(0, nt)
-                nr, nb = min(g.size[0], nr), min(g.size[1], nb)
-                if nr > nl and nb > nt:
-                    out["near"] = _zone(g.crop((nl, nt, nr, nb)), nl, nt)
-                    _far_img = g.copy()
-                    _far_img.paste(0, (nl, nt, nr, nb))
-                    out["far"] = _zone(_far_img)
-                    out["near_box"] = [nl, nt, nr - nl, nb - nt]
-            except Exception as e2:
-                out["zone_error"] = str(e2)[:60]
-    except Exception as e:
-        out["error"] = str(e)[:80]
-    return out
+    return 画面差.img_diff(im0, im1, min_ratio, min_block, near)
 
 
 def _diff_center_screen(wd, hwnd, bbox=None):
@@ -6728,8 +6027,7 @@ def _click_family(kind, points, make_receipt, motor, collect, *,
         _out["dry"] = True
         if dry_fields:
             _out.update(dry_fields(_res, _gs))
-        if _DRY_OB:
-            _out["owner_busy"] = _DRY_OB
+        _attach_owner_busy(_out)
         mark(dry_label, True, dry=True)
         return 0, _out
     _boxes = [_point_box(_x, _y) for _x, _y in _res]
@@ -6792,6 +6090,43 @@ def click_verdict(pixel_changed, ident_changed, focus_only, into_typed, focus_is
                 or ((pixel_changed or ident_changed) and not focus_only))
 
 
+def px_changed(raw, box_trust):
+    """落点像素「真的变了」的判定（2026-12-14 从 :12274 抽出来，为可直测）。
+
+    `raw` 是屏幕像素差的自报值；`box_trust` 是「落点矩形可信」的三态（True/False/None）。
+
+    关键在 `is True` 而不是真值判断：`box_trust` 为 None（没查到底）时像素差**不能**当证据，
+    但 None 是真值假的——用 `and box_trust` 会得到同样的 False，分不出「不可信」与「没测」；
+    而写成 `box_trust` 的真值判断又会把 `1` 当可信。所以这里只能是 `is True`。
+    """
+    return bool(raw and box_trust is True)
+
+
+def px_area_trusted(box_trust, truncated):
+    """落点像素「算不算数」的对外三态（2026-12-14 从 :12291 抽出来，为可直测）。
+
+    - `truncated` 为真 → None：**没查到底**，既不当证据也不当反证（不能写 False，False 会被读成「查过、不是目标」）
+    - 否则 → `box_trust is True`：只有明确可信才是 True，False/None/1 一律 False
+    """
+    if truncated:
+        return None
+    return box_trust is True
+
+
+def px_source(box_trust, truncated):
+    """`pixel_changed_source` 的三态→字符串映射（2026-12-14 从 :12288 抽出来）。
+
+    顺序要紧：先判 `box_trust is True`（明确可信），再判 `truncated`（没查到底），
+    最后才是「查到底了但不可信」。反过来说——truncated 优先于 untrusted 是刻意的：
+    「没查到底」比「查了不可信」信息量少，别把它写成后者。
+    """
+    if box_trust is True:
+        return "screen"
+    if truncated:
+        return "screen_unknown"
+    return "screen_untrusted"
+
+
 def _点击ok(d, rc, pixel_changed=False, ident_changed=False, focus_only=False,
             into_typed=False, focus_is_at_point=False, extra_ok=False):
     """click 的动作层判决（2026-12-05 fix-4，指挥者裁定 1/2）。三态归位，别把正常动作打成红：
@@ -6837,25 +6172,9 @@ def _type_state_verdict(d, tb, ta):
 
 # ==== 生产验收的证据工具（2026-12-05，节点 4182，C2）====
 def _win_exe_full(hwnd):
-    """窗口所属进程的 exe 全路径 + 修改时间 → 身份里的 build。
-    为什么需要 build：pid/hwnd 只能证明「这个进程还活着」；exe 被换掉（重装 / 更新 /
-    同名替身）时 pid 可能照样对得上，build 会变。返回 (path, pid, mtime)。
-
-    2026-12-14（债 core-exe-name-clones）：取 pid/exe 的实现搬进 坐标（`pid_of_hwnd` /
-    `exe_path_of_pid`），这里只剩「加 mtime」这一步。
-    """
+    """2026-12-14（core-monolith-scope-creep 二十二层）：实现搬进 坐标.win_exe_full；这里留转发。"""
     import 坐标 as _C
-    pid = _C.pid_of_hwnd(hwnd)
-    if not pid:
-        return "", 0, 0.0
-    path = _C.exe_path_of_pid(pid)
-    if not path:
-        return "", pid, 0.0
-    try:
-        mt = os.path.getmtime(path)
-    except Exception:
-        mt = 0.0
-    return path, pid, mt
+    return _C.win_exe_full(hwnd)
 
 
 def _ident_of_hwnd(hwnd):
@@ -7027,54 +6346,13 @@ def _贴身份期望(d6, 声明实例, 声明构建, hwnd, 前缀键="identity")
 
 
 def _控件文本行(hwnd):
-    """读一个窗口（或它的 EDIT 子控件）当前的正文，按行返回。C4：nonce 要在动作后
-    由被点对象自己写出来——这里读的就是它，不是判据自己编的行。跨进程 GetWindowText 读不到，
-    先走 UIA ValuePattern，再退回 SendMessage(WM_GETTEXT)。"""
-    import ctypes
-    from ctypes import wintypes
-    h = int(hwnd or 0)
-    if not h:
-        return []
-    txt = None
-    try:
-        import uiautomation as auto
-        auto.SetGlobalSearchTimeout(0.6)
-        c = auto.ControlFromHandle(h)
-        if c is not None:
-            try:
-                txt = c.GetValuePattern().Value
-            except Exception:
-                txt = None
-            if not txt:
-                try:
-                    txt = c.GetTextPattern().GetText(2000) or None
-                except Exception:
-                    txt = None
-            if not txt and c.ControlTypeName in ("EditControl", "DocumentControl"):
-                txt = c.Name or None
-    except Exception:
-        txt = None
-    if txt is None:
-        try:
-            import ctypes
-            from ctypes import wintypes
-            u = ctypes.windll.user32
-            # 跨进程 EDIT：GetWindowTextW 拿不到其他进程控件的正文（返回空），必须走 WM_GETTEXT。
-            # 2026-12-05（节点 4182 C4）：UIA 偶尔读不到（ControlFromHandle 返 None）时，
-            # 这里原来退回 GetWindowTextW → 恒空 → 回执写成「没读到任何一行」，把真写过的行判丢了。
-            n = int(u.SendMessageW(wintypes.HWND(h), 0x000E, 0, 0))   # WM_GETTEXTLENGTH
-            if n > 0:
-                b = ctypes.create_unicode_buffer(n + 1)
-                u.SendMessageW(wintypes.HWND(h), 0x000D, n + 1, b)    # WM_GETTEXT
-                txt = b.value or None
-            if txt is None:
-                n2 = int(u.GetWindowTextLengthW(wintypes.HWND(h)))
-                b2 = ctypes.create_unicode_buffer(n2 + 1)
-                u.GetWindowTextW(wintypes.HWND(h), b2, n2 + 1)
-                txt = b2.value or None
-        except Exception:
-            txt = None
-    return [ln for ln in str(txt or "").splitlines()]
+    """读一个窗口（或它的 EDIT 子控件）当前的正文，按行返回。
+
+    跨进程 GetWindowText 读不到，先走 UIA ValuePattern，再退回 SendMessage(WM_GETTEXT)。
+    2026-12-14 core-monolith-scope-creep 第二十五层：实现搬进 输入框值.py，这里只转发。
+    """
+    import 输入框值 as _IV
+    return _IV.control_text_lines(hwnd)
 
 
 def _文本面(hwnd, top=0):
@@ -7202,22 +6480,13 @@ def _验收关卡(动词, d, **上下文):
 
 
 def _low_conf(d, min_score=None):
-    """判把握的唯一实现：2026-12-13（locate-vision-layer-imports-upper P1）已下沉到 把握.py。
-
-    保留本函数名，是为了本文件里的老调用点（3400/3470 一带）和静态守护
-    `_测试_把握单一源_20261212.py`（它按本文件里的 `def _low_conf` 找白名单行段）继续成立；
-    判据、阈值、fail-closed 语义全部在 把握.py，这里只是一行转调。
-    """
-    return 把握._low_conf(d, min_score=min_score)
+    """2026-12-14（十五层）实现已搬进 文字定位.low_conf；这里留同名转发，调用点未动。"""
+    return _WD.low_conf(d, min_score)
 
 
 def _low_conf_why(score, n_hits):
-    """「为什么没把握」的措辞：多命中 / 处数未知 / 分数未知 / 低于把握线。
-
-    2026-12-13（locate-vision-layer-imports-upper P1）：文案实现下沉到 把握._low_conf_why，
-    这里保留名字与签名（本文件 3456/3494 等调用点不变），只做转调。
-    """
-    return 把握._low_conf_why(score, n_hits)
+    """2026-12-14（十五层）实现已搬进 文字定位.low_conf_why；这里留同名转发，调用点未动。"""
+    return _WD.low_conf_why(score, n_hits)
 
 
 def cmd_rclick(cx, cy, want_win, rel=False, allow_covering=False, dry=False):
@@ -8320,25 +7589,22 @@ def ops_cmd(spec=None):
             rc, blob, timed_out = _run_op_isolated(verb, argv, timeout_ms)
             buf = None
         else:
-            old_argv, old_out = sys.argv[:], sys.stdout
+            # 2026-12-14（core-argv-rewrite-reentry 十层）：原来手写 old_argv/old_out + 四层 try/finally，
+            # 现在 argv 走 _argv_ctx（与 act 三处同一实现）、stdout 走 contextlib.redirect_stdout。
+            # 两者都是「进块换掉、出块无条件换回」，异常路径不会漏恢复。
             buf = io.StringIO()
             _T = None
             try:
                 trace_begin(verb)
             except Exception:
                 pass
-            try:
-                sys.argv = argv
-                sys.stdout = buf
+            with contextlib.redirect_stdout(buf):
                 try:
-                    rc, blob = main()
+                    rc, blob = main(argv)
                 except SystemExit as e:
                     rc, blob = (int(e.code) if isinstance(e.code, int) else 1), ""
                 except Exception as e:
                     rc, blob = 1, json.dumps({"ok": False, "why": "未捕获异常：%s" % str(e)[:300]}, ensure_ascii=False)
-            finally:
-                sys.stdout = old_out
-                sys.argv = old_argv
             try:
                 trace_end(rc, blob)
             except Exception:
@@ -8458,37 +7724,17 @@ def _receipt_cmd():
 
 
 def _receipt_api_version():
-    try:
-        import 回执 as _R
-        return str(_R.api_version() or RECEIPT_CONTRACT)
-    except Exception:
-        return RECEIPT_CONTRACT
+    """2026-12-14（十五层）实现已搬进 文字定位.receipt_api_version；这里留同名转发，调用点未动。"""
+    return _WD.receipt_api_version()
 
 
 def _receipt_schema_check(d):
-    """SPINE_SCHEMA_CHECK=1 时才做全量校验；默认只注入字段、不拖慢热路径。
-    校验失败不吞：把 schema_error + 字段名写进回执，回执照旧返回。
-
-    2026-12-14（债 core-schema-switch-duplicated）：开关口径只认 回执.check_enabled()
-    （ENV_CHECK + CHECK_ENABLED_VALUES），这里不再内联一份 ("1","true","yes","on")——
-    两处口径一旦分叉就会出现「开关说开、校验没跑」。
-    """
+    """2026-12-14（二十一层）：实现搬进 回执.apply_schema_check；这里留转发，调用点未动。"""
     try:
         import 回执 as _R
     except Exception:
         return
-    try:
-        if not _R.check_enabled():
-            return
-    except Exception:
-        return
-    try:
-        _errs = _R.validate(d)
-    except Exception as _e:
-        _errs = [{"field": None, "error": "validator_error: %s" % str(_e)[:160]}]
-    if _errs:
-        d["schema_error"] = _errs[:20]
-        d["schema_error_fields"] = [x.get("field") for x in _errs if x.get("field")][:20]
+    return _R.apply_schema_check(d)
 
 
 def _receipt_point(d):
@@ -8882,65 +8128,13 @@ _CAP_KEEP = {"rows": 8, "events": 20, "macros": 30, "steps": 20, "steps_brief": 
              # 50 步上限约 350B，撑不爆 1500B 预算；更长的计划留前 50 + plan_states_omitted。
              "plan_states": 50}
 
-_NEXT_HINTS = {
-    "empty_text": "补 --text <内容>（不能为空）",
-    "empty_keys": "补 --keys <键名>（如 {F5} 或 ^s）",
-    "focus_not_editable": "先 --name <输入框> 定位到可编辑控件再打字",
-    "window_minimized": "先恢复窗口（任务栏图标或 Alt+Tab）再重试",
-    "window_not_found": "用 --window <更精确标题>，或先 status/see 看当前有哪些窗口",
-    "not_on_window": "把目标窗口切前台，或补 --window 指定",
-    "use_cdp": "网页壳改走 CDP 名字层：find --by web，别走像素",
-    "no_display": "目标窗口可能最小化/已关，先恢复再试",
-    "bad_point": "补有效 --x --y 或 --name，坐标需落在窗口内",
-    "bad_dir": "--dir 只支持 up/down/left/right",
-    "text_unreadable": "目标字回读不到，换更清晰的窗口或先切前台",
-    "timeout": "目标没在预算内就位，加大 --budget-ms 或换窗口",
-    "rel_window_missing": "补 --window <目标窗口标题>，相对定位要有基准窗口",
-    "rel_window_dead": "基准窗口已关，重新打开后再定位",
-    "foreground_not_target": "先 --window <目标窗口> 切前台再发动作",
-    "idle_ge_4s": "刚有键鼠操作，等她停手满 4 秒再发",
-}
-
-
-# 2026-12-11（节点 208059c3）：next 是失败回执的契约字段，缺它等于回执说假话。
-# 认不出该建议什么时也必须给一句能动手的话——空串不许再出现在失败回执里。
-_NEXT_FALLBACK = ("先看回执的 why/error 字段，按提示补参数；仍不行跑 "
-                  "selfcheck --window <标题> 取一次诊断")
-
-
 def _next_for(d):
-    """失败回执补 next：按 reason/code/why/error/hint 给一句「下一步能做什么」；认不出给兜底句。"""
-    reason = str(d.get("reason") or "")
-    code = str(d.get("code") or "")
-    why = str(d.get("why") or "")
-    error = str(d.get("error") or "")
-    hint = str(d.get("hint") or "")
-    blob = " ".join(x for x in (reason, code, why, error, hint) if x)
-    if d.get("stopped") or d.get("blocked"):
-        return "STOP 急停已触发，先确认原因并清 STOP 标记再重试"
-    if d.get("guard_step"):
-        return "守卫拦下，先看 guard_step 是哪一步、补齐参数/前置再重试"
-    if code == "owner_busy":
-        return "目标窗口正被别人操作，等她停手 4 秒再试"
-    if reason in _NEXT_HINTS:
-        return _NEXT_HINTS[reason]
-    if reason.startswith("handle_"):
-        return "句柄失效，用 find 重新定位，别复用旧 H1 句柄"
-    if "window_not_found" in code or "rel_window" in code:
-        return "用 --window <更精确标题>，或先 status/see 看当前窗口"
-    for k, hint2 in (("解析失败", "名字没解析出来，换更精确 --name 或加 --by uia"),
-                     ("窗口没定位", "用 --window <更精确标题> 定位窗口"),
-                     ("找不到窗口", "先 status/see 看当前窗口，再给精确标题"),
-                     ("请写更精确的名字", "换更精确 --name，或 --by uia 走 UIA 名字层"),
-                     ("缺坐标或坐标非法", "补 --x --y 或 --name 定位"),
-                     ("坐标越界", "给落在屏幕内的 --x --y，或 --name 按名字定位"),
-                     ("方向非法", "--dir 只支持 up/down/left/right")):
-        if k in blob:
-            return hint2
-    if hint:
-        return hint
-    return _NEXT_FALLBACK
+    """2026-12-14（core-monolith-scope-creep 十九层）：实现与 HINTS/FALLBACK 常量都搬进 回执解析.next_for。
 
+    本文件**文件级不 import 回执解析**（它只在几个函数内部 import），所以这里也在函数内取。
+    """
+    import 回执解析 as _RP
+    return _RP.next_for(d)
 
 def _attach_next(d):
     """失败回执补 next（只加不覆盖，恒不缺）。
@@ -8955,7 +8149,7 @@ def _attach_next(d):
         _nx = _next_for(d)
     except Exception as _e:
         d["next_error"] = "%s: %s" % (type(_e).__name__, str(_e)[:120])
-        _nx = _NEXT_FALLBACK
+        _nx = _next_for({})      # 空回执 → 回执解析.FALLBACK
     # 不在这里再兜一层：契约由 _next_for 自己守（认不出就返回兜底句）。
     # 再补一次空转兜底，会让「_next_for 被改成返回空串」的变异测不出来。
     d["next"] = _nx
@@ -8979,60 +8173,22 @@ def _steps_info(v):
 
 
 def _验收折叠摘要(v):
-    """2026-12-05 fix-5（复审 C1）：验收关的判决在 1500B 折叠里也要读得到。
+    """验收关判决的 1500B 折叠 —— 实现已搬进 判据验收.折叠摘要（见那里的 docstring）。
 
-    只压体积、不改判决：pass/gate_pass/级别/拒因/未验证/already_red 原样搬过去，
-    每条 check 留「判据（前 36 字）+ 绿」；红/未验证的 why 留前 60 字（最多 4 条）。
-    verdict 与 unverified_reason（review-3 m4）必须同层带出——只留 verdict 的话，
-    折叠后「缺原值」与「只有身份缺」又变回一个词，读回执的人分不出来。
-    折叠前后 级别 必须一字不差——这是「折叠不得改变判决」的落点。
+    2026-12-14（core-monolith-scope-creep 十八层）：纯 dict 变换、零依赖，整段搬走；
+    这里留同名转发，调用点未动。
     """
-    if not isinstance(v, dict):
-        return v
-    out = {}
-    for k in ("verb", "pass", "gate_pass", "级别", "verdict", "unverified_reason",
-              "拒因", "未验证", "already_red",
-              "判据文件时间", "checks_n"):
-        if k in v:
-            out[k] = v[k]
-    cs = v.get("checks")
-    if isinstance(cs, list):
-        条 = [c for c in cs if isinstance(c, dict)]
-        out["checks"] = [{"判据": str(c.get("判据") or "")[:36], "绿": c.get("绿")} for c in 条]
-        out["checks_n"] = len(条)
-        why = [{"判据": str(c.get("判据") or "")[:36], "why": str(c.get("why") or "")[:60]}
-               for c in 条 if c.get("绿") is not True and c.get("why")]
-        if why:
-            out["why"] = why[:4]
-    return out
+    from 判据验收 import 折叠摘要 as _f
+    return _f(v)
 
 
 def _reason_from_receipt(d):
-    """失败回执的 reason 兜底（2026-12-12，节点 1a12a1ca）。
+    """失败回执的 reason 兜底 —— 实现已搬进 回执解析.reason_from_receipt（见那里的 docstring）。
 
-    只在这一种情况下被调用：回执 ok=false 且自己没写 reason。以前一律写 "failed"，
-    于是「窗口根本不在」「弧不存在」「页面路由没记录」「任务句柄过期」这些**目标不在现场**
-    的失败全被读成「执行失败」，判据与实际现场对不上（示例自证 14 条红就是这么来的）。
-    判据只读回执里已有的文本，一个字都不改写；命中不了仍落 "failed"。
+    2026-12-14（core-monolith-scope-creep 十七层）：纯函数、零本模块依赖，整段搬走；
+    这里留同名转发，调用点未动。
     """
-    _txt = " ".join(str(d.get(_k) or "") for _k in
-                    ("why", "error", "raw", "state_why", "detail", "hint", "msg"))
-    # 先分「坐标不对」和「目标不在」：坐标不对是调用方给错了点（bad_coords），
-    # 目标不在是名字找不到（target_missing）——两者读起来都是「没点到」，但改法完全不同。
-    for _h in ("坐标不在窗口", "算不出窗口", "不知道滚在哪"):
-        if _h in _txt:
-            return "bad_coords"
-    # 界面子系统自己抛了（UIA/COM 事件订户失效之类）：不是调用方给错参数，也不是名字找不到，
-    # 是「那边这次没应答」——按 no_response 落，重试通常就好（judge 侧 no_response 也在目标类里）。
-    for _h in ("COMError", "事件无法调用任何订户", "UIA provider", "uiautomation"):
-        if _h in _txt:
-            return "no_response"
-    for _h in ("解析失败", "找不到窗口", "没找到窗口", "没有这条弧", "没有这个任务",
-               "没记录这个页面的路由", "句柄无效或窗口已关闭", "没有同名",
-               "没有匹配", "不存在"):
-        if _h in _txt:
-            return "target_missing"
-    return "failed"
+    return _回执.reason_from_receipt(d)
 
 
 def _fold_receipt(d, cmd):
@@ -9721,61 +8877,11 @@ def _macro_match(name):
 # 2026-12-10 fix-1（复审 C2）：只做说明、不会被发出去的字段。扫它们会把「不发布」这种
 # 标题、「验登录」这种注释当成危险动作——实测 bili-upload-precheck / douyin-upload-preview
 # 两条旧宏当场被误拦。post 是事后断言，不产生动作，也跳过。
-_DANGER_SKIP_KEYS = ("title", "notes", "note", "post_note", "desc", "why", "hint",
-                     "business", "id", "post", "expect", "assert")
-
-
 def _macro_danger(chain):
-    """扫链里**所有替换后会被发出去**的字符串叶子，params.*.default 一并扫。
+    """2026-12-14（core-monolith-scope-creep 二十层）：实现与 DANGER_SKIP_KEYS 都搬进 宏.macro_danger。"""
+    import 宏 as _HK
+    return _HK.macro_danger(chain)
 
-    2026-12-10 fix-1（复审 C2）：原来只扫 steps[].text/arc/verb、steps[].args、ops 的
-    五个键，而 `{{t}}` 是**之后**才被替换的（宏.py:1154-1158 `_merge_params` → `_ph_fill`）：
-    闸看到的是 "{{t}}"，默认值或 --set 给的「发布视频」在替换后才出现，闸已经放行了。
-    这里改成递归扫整条 chain 的字符串（含 params 默认值），命中就在替换之前拦下；
-    替换之后再扫一遍由 宏.py 的同一份词表负责（那条路连 脊髓统 的闸都不经过）。
-    """
-    try:
-        import 恢复 as _R
-        words = tuple(getattr(_R, "DANGER_WORDS", ()) or ())
-    except Exception:
-        words = ("发布", "提交", "支付", "下单", "登录", "删除")
-    hits, seen = [], set()
-
-    def _one(val, path):
-        s = val.strip()
-        if not s:
-            return
-        for w in words:
-            if w in s:
-                k = (path, w, s[:60])
-                if k not in seen:
-                    seen.add(k)
-                    hits.append({"step": None, "path": path, "field": path,
-                                 "word": w, "text": s[:60]})
-                break
-
-    def _walk(o, path):
-        if isinstance(o, str):
-            _one(o, path)
-        elif isinstance(o, dict):
-            for k, v in o.items():
-                if str(k) in _DANGER_SKIP_KEYS:
-                    continue
-                _walk(v, "%s.%s" % (path, k) if path else str(k))
-        elif isinstance(o, list):
-            for i, v in enumerate(o, 1):
-                _walk(v, "%s[%d]" % (path, i))
-
-    _walk(chain, "")
-    # 命中的路径里带 steps[N]，把步号填回 step 字段（保持旧回执字段仍在）
-    for h in hits:
-        p = h.get("path") or ""
-        if p.startswith("steps[") and "]" in p:
-            try:
-                h["step"] = int(p[len("steps["):p.index("]")])
-            except Exception:
-                pass
-    return hits, words
 
 
 _MACRO_SEG_RULES = (
@@ -9969,50 +9075,10 @@ def _svc_call(path, body=None, timeout=60):
         return 0, {"ok": False, "error": "连不上 8811：%s" % e}
 
 
-def _brief(r, code=0, tid=""):
-    """task 动词的精简回执：只留状态/断点/行数/最后一步。
-    统一出口的超 1500B 折叠会把整份 job 视图塞进 temp\\回执折叠，读回执的人就看不到断点了。"""
-    if not isinstance(r, dict):
-        return {"ok": False, "http": code, "raw": str(r)[:200]}
-    out = {"ok": bool(r.get("ok")), "http": code}
-    if r.get("error"):
-        out["error"] = str(r.get("error"))[:200]
-    if r.get("why"):
-        out["why"] = str(r.get("why"))[:160]
-    if r.get("contract"):
-        out["contract"] = r.get("contract")
-    # /jobs 列表
-    if isinstance(r.get("jobs"), list):
-        out["count"] = r.get("count")
-        out["jobs"] = [{k: j.get(k) for k in ("task_id", "status", "done_n", "total",
-                                              "next_step", "live") if k in j}
-                       for j in r.get("jobs")[:10]]
-        return out
-    # 续跑回执
-    if "resumed" in r or "no_pending" in r:
-        for k in ("task_id", "resumed", "no_pending", "from_step", "skipped", "pending",
-                  "danger_pending", "state", "status"):
-            if k in r:
-                out[k] = r[k]
-        return out
-    # submit 回执
-    if r.get("job_id") or (r.get("poll") and "done_n" not in r):
-        for k in ("job_id", "task_id", "created", "status", "poll"):
-            if k in r:
-                out[k] = r[k]
-        return out
-    # 单个任务视图
-    if tid and not r.get("task_id"):
-        out["task_id"] = tid
-    for k in ("task_id", "state", "status", "total", "steps_n", "done_n", "next_step", "live",
-              "human_required", "danger_pending", "dir", "progress_lines", "running_s",
-              "created_at", "updated_at", "version", "last_why"):
-        if k in r:
-            out[k] = r[k]
-    last = r.get("last")
-    if isinstance(last, dict):
-        out["last"] = {k: last.get(k) for k in ("i", "verb", "status", "cls", "ms") if k in last}
-    return out
+def _brief(*a, **kw):
+    """2026-12-14（core-monolith-scope-creep 十八层）：实现搬进 文字相似.brief，这里留同名转发。"""
+    import 文字相似
+    return 文字相似.brief(*a, **kw)
 
 
 def task_cmd():
@@ -10472,6 +9538,16 @@ def _svc_get_raw(path, timeout=20, host="127.0.0.1", port=8811, token_paths=None
         _s.settimeout(timeout)
         _s.connect((host, port))
     except OSError as e:
+        # 2026-12-14（千问审查 B9）：这里原来直接 return、不 close `_s`。
+        # **A/B 实测：未修版与修后版各连 60 次不可达端口，句柄增长相同（都是 +5）**——
+        # CPython 的引用计数在函数返回时就把 `_s` 回收，socket.__del__ 会 close，
+        # 所以常规路径上并没有真泄漏。这里显式关是把它写成确定的，不依赖 GC 时机
+        # （线程被杀 / 异常穿过多层 try 时 refcount 不一定立刻归零）。
+        # `_s` 可能在 socket() 本身失败时还没绑定，所以接 UnboundLocalError。
+        try:
+            _s.close()
+        except (OSError, UnboundLocalError):
+            pass
         return 0, {"ok": False, "error": "连不上 8811：%r" % (e,)}
     _buf = b""
     try:
@@ -10515,63 +9591,10 @@ def _svc_get_raw(path, timeout=20, host="127.0.0.1", port=8811, token_paths=None
 def _sense_local_query(since, kinds, limit, full):
     """服务不可达时的退路：只读 ring.jsonl 自己算。返回 (ok, payload)。
 
-    只读——不 import 感官（那会起采样线程，两个进程抢同一份环形文件，谁都看不全）。
+    2026-12-14 core-monolith-scope-creep 第二十四层：实现搬进 感官读取.py，这里只转发。
     """
-    import os as _os
-    base = _os.path.dirname(_os.path.dirname(HERE))
-    ring = _os.environ.get("SPINE_SENSE_RING") or _os.path.join(base, "运行", "感官", "ring.jsonl")
-    evs, bad, oldest = [], 0, None
-    try:
-        with open(ring, "r", encoding="utf-8", errors="replace") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    e = json.loads(line)
-                except Exception:
-                    bad += 1
-                    continue
-                seq = e.get("seq")
-                if not isinstance(seq, int):
-                    continue
-                if oldest is None or seq < oldest:
-                    oldest = seq
-                evs.append(e)
-    except FileNotFoundError:
-        return True, {"ok": True, "source": "ring", "ring": ring, "cursor": None, "since": since,
-                      "truncated": False, "events": [], "count": 0, "counts": {},
-                      "oldest": None, "bad_lines": 0,
-                      "why": "ring.jsonl 还不存在：服务没跑过，感官没采过样"}
-    except Exception as e:
-        return False, {"ok": False, "source": "ring", "ring": ring, "error": "ring 读不动：%r" % (e,)}
-    evs.sort(key=lambda x: x["seq"])
-    cur = evs[-1]["seq"] if evs else None
-    sel = evs
-    if since is not None:
-        sel = [e for e in sel if e["seq"] > since]
-    if kinds:
-        ks = set(kinds)
-        sel = [e for e in sel if e.get("kind") in ks]
-    total = len(sel)
-    # 2026-12-08（review-2 m3）：与 感官.query 同一条判据——`since=0`/不给 = 从头取当前窗口，不是回退，
-    # 所以不报 truncated；只有具体游标早于保留窗（since>0 且 since<oldest-1）才截断。
-    # 说法只有一处：交接\脊髓-一句话上手.md「保留窗与去重」那条。
-    truncated = bool(since is not None and since > 0 and oldest is not None and since < oldest - 1)
-    if limit and total > limit:
-        sel = sel[:limit]
-    counts = {}
-    for e in sel:
-        counts[e.get("kind") or "?"] = counts.get(e.get("kind") or "?", 0) + 1
-    payload = {"ok": True, "source": "ring", "ring": ring, "cursor": cur, "since": since,
-               "count": total, "counts": counts, "truncated": truncated, "oldest": oldest,
-               "bad_lines": bad, "has_more": total > len(sel)}
-    if full:
-        payload["events"] = sel
-    else:
-        payload["keys"] = [{"seq": e["seq"], "t": e.get("t"), "kind": e.get("kind"),
-                            "key": e.get("key"), "change": e.get("change")} for e in sel]
-    return True, payload
+    import 感官读取 as _SR
+    return _SR.sense_local_query(since, kinds, limit, full)
 
 
 def sense_cmd():
@@ -10831,6 +9854,16 @@ def _caps_scan():
         if _v0 not in _seen0:
             _seen0.add(_v0)
             _scanned.append(_v0)
+    # 2026-12-14（core-main-impl-god-if 五层）：纯转发动词已收进 _QUICK_DISPATCH 表，源码里
+    # 不再有 `if cmd == "x": return x_cmd()` 那种写法——不把表里的名字补进来，每个收进表的
+    # 动词都会被判成「_VERB_TABLE 里多出」，verbs/os 直接红。
+    for _v1, _f1 in _QUICK_DISPATCH:
+        if _v1 not in _seen0:
+            _seen0.add(_v1)
+            _scanned.append(_v1)
+            # 表里的动词在源码里没有 `if cmd == "x"` 那一行，行号只能记 0（source 字段会退到
+            # 能力表行号；能力表没登记时才显示 0）——比让 verbs 直接抛错好。
+            found.append((_v1, 0))
     _miss = sorted(set(_scanned) - set(_VERB_DISPATCH))
     _extra = sorted(set(_VERB_DISPATCH) - set(_scanned))
     if _miss or _extra:
@@ -10921,43 +9954,11 @@ def verbs_cmd():
 def _os_parse(raw):
     """拆 `os` 的 argv：子命令 + `--danger` 取值，顺手判重复与多余位置参数。
 
-    返回 (sub, danger, (rc, body)|None)。子命令只认 status / capabilities；
-    `danger is None` 表示没给 `--danger`，`""` 表示给了但没值（交给 bad_danger 判）。
+    返回 (sub, danger, (rc, body)|None)。
+    2026-12-14 core-monolith-scope-creep 第二十七层：实现搬进 能力表.os_parse，这里只转发。
     """
-    sub, danger, i, seen, n = "", None, 0, {}, len(raw)
-    _HINT = ("用法：python 脊髓统.py os status ｜ "
-             "python 脊髓统.py os capabilities [--json] [--danger 级] [--table]")
-    while i < n:
-        t = raw[i]
-        if not t.startswith("-"):
-            if i == 0:
-                sub = t
-                i += 1
-                continue
-            return "", None, (2, json.dumps(
-                {"ok": False, "verb": "os", "arg_gate": True, "reason": "unexpected_positional",
-                 "got": t, "state": "no_effect", "rc": 2, "hint": _HINT,
-                 "why": "os 只认一个子命令（status / capabilities），多了这个位置参数：%s" % t},
-                ensure_ascii=False))
-        name, eq, val = t[2:].partition("=")
-        seen[name] = seen.get(name, 0) + 1
-        if name == "danger":
-            if eq:
-                danger = val
-            elif i + 1 < n and not raw[i + 1].startswith("-"):
-                danger = raw[i + 1]
-                i += 1
-            else:
-                danger = ""
-        i += 1
-    dup = sorted(k for k, c in seen.items() if c > 1)
-    if dup:
-        return "", None, (2, json.dumps(
-            {"ok": False, "verb": "os", "arg_gate": True, "reason": "duplicate_arg",
-             "duplicate": ["--" + k for k in dup], "state": "no_effect", "rc": 2, "hint": _HINT,
-             "why": "同一个参数给了不止一次：%s" % " ".join("--" + k for k in dup)},
-            ensure_ascii=False))
-    return sub, danger, None
+    from 能力表 import os_parse
+    return os_parse(raw)
 
 
 def _os_capabilities(danger, raw, hint):
@@ -11107,7 +10108,1752 @@ def os_cmd():
     return (0 if doc["ok"] else 1), json.dumps(doc, ensure_ascii=False)
 
 
-def _main_impl():
+def _xglobals_audit(src=None, path=None):
+    """跨动词全局的**读点账**：每个登记过的名字被读几次、写几次、在哪几行。
+
+    2026-12-14（core-globals-cross-verb-state 第三层）：`_XGLOBALS` 登记表管的是**写**——
+    `_setg()` 是唯一写入口，未登记的名字写不进去。但**读**侧一直是裸名，谁在读、读几处，
+    没有任何地方能查。这里只报账：`{名字: {"load": [(行, 函数), ...], "store": [...], "why": ...}}`。
+
+    `store` 里除了 `_setg("X", ...)` 那个写点，还会把 `global X` 声明行一并列出（那是
+    「这个函数打算写它」的证据）。`src` 不给就读 `path`（默认本文件）。
+    """
+    import ast as _ast
+    import io as _io
+    import os as _os
+    p = path or _os.path.abspath(__file__)
+    text = src if src is not None else _io.open(p, encoding="utf-8").read()
+    tree = _ast.parse(text)
+    names = set(_XGLOBALS) if isinstance(_XGLOBALS, dict) else set()
+    out = {n: {"load": [], "store": [], "why": (_XGLOBALS.get(n) or {}).get("why", "")} for n in names}
+    for fn_node in [f for f in tree.body if isinstance(f, (_ast.FunctionDef, _ast.AsyncFunctionDef))]:
+        for sub in _ast.walk(fn_node):
+            if isinstance(sub, _ast.Name) and sub.id in names:
+                key = "load" if isinstance(sub.ctx, _ast.Load) else "store"
+                out[sub.id][key].append((getattr(sub, "lineno", 0), fn_node.name))
+            elif isinstance(sub, _ast.Global):
+                for g in sub.names:
+                    if g in names:
+                        out[g]["store"].append((getattr(sub, "lineno", 0), fn_node.name + "（global 声明）"))
+            # 2026-12-14：读侧大量走「字符串访问」——`globals()["X"]` 与 `globals().get("X")`，
+            # 纯 Name 扫描看不见它们（探针一开始就因此报「全表读点 4」，把 10 个全局读成几乎没人读）。
+            elif isinstance(sub, _ast.Subscript):
+                _sl = sub.slice
+                if isinstance(_sl, _ast.Constant) and _sl.value in names:
+                    out[_sl.value]["load"].append((getattr(sub, "lineno", 0), fn_node.name + "（globals[]）"))
+            elif isinstance(sub, _ast.Call) and sub.args:
+                _f = sub.func
+                if isinstance(_f, _ast.Attribute) and _f.attr in ("get", "setdefault"):
+                    _a0 = sub.args[0]
+                    if isinstance(_a0, _ast.Constant) and _a0.value in names:
+                        out[_a0.value]["load"].append((getattr(sub, "lineno", 0), fn_node.name + "（globals.get）"))
+    # 2026-12-14：读 0 写 0 = 登记了但全仓没人用（`_RES_SAME`/`_REL_SRC`/`_REL_FRAC` 就是这三个）。
+    # 不自动删——「登记表里为什么有它」可能是历史原因，删前要人确认；这里只标 dead 让人看得见。
+    for _n in list(out):
+        if not out[_n]["load"] and not out[_n]["store"]:
+            out[_n]["dead"] = True
+    return out
+
+
+def _scope_stats(src=None, path=None, top_n=8):
+    """本文件的体量账：总行数 / 顶层函数数 / 最大 top_n 个函数 / 「只被调用 ≤1 次」的薄壳。
+
+    2026-12-14（core-monolith-scope-creep 一层）：这个文件有多大、哪几个函数在吃行数、
+    哪些函数只被叫一次（薄壳，可内联或外移），原来只能靠人肉数。这里只**报账**，不动任何代码。
+
+    返回 {lines, funcs, biggest:[(name, 行数, 调用次数, 起始行)], singles:[同结构]}。
+    `src` 不给就读 `path`（默认本文件）；调用次数用「名字紧跟左括号」在本文件里数，含定义行之外的引用。
+    """
+    import ast as _ast
+    import io as _io
+    import os as _os
+    import re as _re
+    p = path or _os.path.abspath(__file__)
+    text = src if src is not None else _io.open(p, encoding="utf-8").read()
+    tree = _ast.parse(text)
+    tops = [n for n in tree.body if isinstance(n, _ast.FunctionDef)]
+    rows = []
+    for n in tops:
+        cnt = len(_re.findall(r"(?<![\w.])%s\(" % _re.escape(n.name), text))
+        rows.append((n.name, n.end_lineno - n.lineno + 1, cnt, n.lineno))
+    biggest = sorted(rows, key=lambda r: -r[1])[:max(1, int(top_n))]
+    singles = sorted([r for r in rows if r[2] <= 1], key=lambda r: -r[1])
+    # 2026-12-14（core-monolith-scope-creep 第二层）：再加一个「可搬」判据——
+    # 函数体内不碰 argv/参数闸/跨动词全局的函数，才可能整块外移到叶子模块。
+    # 判据（任一命中即不可搬）：sys.argv / arg( / has( / _pos_first( / globals() / _setg( / _DRY_OB。
+    bad = ("sys.argv", "arg(", "has(", "_pos_first(", "globals()", "_setg(", "_DRY_OB")
+    # 2026-12-14（core-monolith-scope-creep 十一层）：再加一条「编排不算可搬」——
+    # 函数体内 `import 中文模块名`（本仓业务模块）说明它在跨界编排：搬走只是把 import
+    # 换个位置，依赖一个不少。_ocr_resolve 就是例子（import 识屏/目标/轨迹 三个）。
+    _biz = _re.compile(r"^\s*(?:import|from)\s+([^\s.]+)(?:\s+as\s+(\w+))?", _re.M)
+    portable, stuck = [], []
+    for n in tops:
+        seg = "\n".join(text.split("\n")[n.lineno - 1:n.end_lineno])
+        hit = [b for b in bad if b in seg]
+        # 本仓业务模块名一律是中文（识屏/目标/轨迹/把握/窗口表/坐标…）；stdlib 全是 ASCII，
+        # 所以「import 一个非 ASCII 名字」＝跨界编排，不判可搬。
+        # 2026-12-14（十二层追加）：但如果该模块名**只出现在 `or <名>.` 的默认值位置**
+        # （即「可注入回调、没传才用真实实现」），它就不再是硬依赖——`_ocr_resolve` 改完之后
+        # 正是这种形态，不该再被判 stuck。
+        hits = {}
+        for _m, _alias in _biz.findall(seg):
+            if _m.isascii():
+                continue
+            name = _alias or _m          # `import 轨迹 as _trace` 之后代码里用的是 _trace.
+            uses = seg.count(name + ".")
+            soft = seg.count("or " + name + ".")
+            ok = (not uses) or (uses == soft)   # 没用它 / 全是 `or X.` 默认值 → 这条 import 算软
+            # 同一模块可能被 import 两次（不同别名）：**任一条**是软形态就整模块算软。
+            hits[_m] = hits.get(_m, False) or ok
+        biz = [m for m, anysoft in hits.items() if not anysoft]
+        if biz:
+            hit = hit + ["import " + b for b in biz]
+        row = (n.name, n.end_lineno - n.lineno + 1, n.lineno, hit)
+        (stuck if hit else portable).append(row)
+    portable.sort(key=lambda r: -r[1])
+    stuck.sort(key=lambda r: -r[1])
+    return {"lines": len(text.split("\n")), "funcs": len(tops),
+            "biggest": biggest, "singles": singles,
+            "portable": portable, "stuck": stuck}
+
+
+def _dispatch_table(fn_name="_main_impl", src=None):
+    """`{动词: 该分支的行数}` —— 主分派 if/elif 链的静态账（只在读源码时算，不参与运行）。
+
+    2026-12-14 core-monolith-scope-creep 第二十六层：实现搬进 能力表.dispatch_table，
+    这里只转发（`src` 不传时新模块指回 脊髓统.py，不是它自己）。
+    """
+    from 能力表 import dispatch_table
+    return dispatch_table(fn_name, src)
+
+
+def _dispatch_mismatch(verbs=None):
+    """分派链里的动词 vs 能力表登记的动词，差集 `{only_in_source, only_in_table}`。
+
+    `verbs` 不给就用 能力表.verbs()（失败则空表，只报源码侧）。
+    """
+    got = set(_dispatch_table())
+    if verbs is None:
+        try:
+            import 能力表 as _CT
+            verbs = [r.get("verb") if isinstance(r, dict) else r for r in getattr(_CT, "_ROWS", [])]
+        except Exception:
+            verbs = []
+    want = {str(v) for v in (verbs or ()) if v}
+    return {"only_in_source": sorted(got - want), "only_in_table": sorted(want - got)}
+
+
+def _find_web_first(win):
+    """默认 find 的判层（2026-11-28）：窗口进程是浏览器/Electron 才先走名字层。
+
+    本地窗口仍先走模板——模板本来就是为它学的，快；网页壳（DSH/Edge/Electron）的 UIA
+    名字树是空的，模板也常跨窗口误配，先问 CDP 才是对的路。返回 (是否网页壳, 进程名或原因)。
+
+    2026-12-14（core-main-impl-god-if 三层）：原先是 `_main_impl` 里的闭包，只捕获模块级
+    `_hwnd_for_title` 与 `_target_mod()`，零局部捕获，按同名提到模块级——调用点一个字没改。
+    """
+    try:
+        h = _hwnd_for_title(win)
+        if not h:
+            return False, "no_hwnd"
+        import ctypes as _cf
+        _uf = _cf.windll.user32
+        _pid = _cf.wintypes.DWORD()
+        _uf.GetWindowThreadProcessId(h, _cf.byref(_pid))
+        _tmf = _target_mod()
+        exe = (_tmf._proc_exe(int(_pid.value)) or "").lower()
+        names = tuple(_tmf.BROWSER_EXES) + tuple(_tmf.ELECTRON_EXES)
+        return (any(b in exe for b in names), exe or "unknown")
+    except Exception as _e:
+        return False, "err:%s" % str(_e)[:60]
+
+
+def _find_layer_of(d):
+    """把 目标.py 回执的 source 归到层名，写进 find 回执的 layer 字段（2026-11-28 A3）。
+
+    2026-12-14（core-main-impl-god-if 一层）：原先是 `_main_impl` 里的闭包 `_layer_of`，
+    零捕获，提出来即可单独调。web→web；uia/text/win32→name；template→template；其余原样。
+    """
+    s = str((d or {}).get("source") or "")
+    return "name" if s in ("uia", "text", "win32") else (s or "none")
+
+
+def _apply_min_score(d, lo=None):
+    """模板层分数下限：给了 `--min-score` 且回执 layer=template 而 score 低于线，就地改红。
+
+    2026-12-14（core-main-impl-god-if 一层）：原先是 `_main_impl` 里的闭包 `_score_gate`，
+    唯一捕获是模块级 `arg()`，提出后可直接调（`lo` 不给就自己读 argv）。
+    """
+    try:
+        _lo = float(lo) if lo is not None else (float(arg("--min-score") or 0) or None)
+    except Exception:
+        _lo = None
+    if _lo and isinstance(d, dict) and d.get("layer") == "template":
+        _sc = d.get("score")
+        if _sc is not None and float(_sc) < _lo:
+            d["ok"] = False
+            d["state"] = "refused"
+            d["reason"] = "template_low_score"
+            d["min_score"] = _lo
+            d["why"] = ("模板匹配分数 %.3f 低于下限 %.3f：不返回这个坐标" % (float(_sc), _lo))
+    return d
+
+
+# 2026-12-14（core-main-impl-god-if 四层）：纯转发型动词收成表。
+# 这六个都只有一行 `if cmd == "x": return x_cmd()`，收成表之后加一个同类动词只改这张表，
+# 不用在 2600 行的 if 链里找位置。**顺序仍是表里的顺序**（= 原来书写的顺序），派发语义不变。
+# 注意：`_VERB_DISPATCH`（:1834）是另一回事——那是「哪些动词要派发」的名字集合，不是处理函数表。
+_QUICK_DISPATCH = (
+    ("task", lambda: task_cmd()),
+    ("ps", lambda: ps_cmd()),
+    ("sense", lambda: sense_cmd()),
+    ("mem", lambda: mem_cmd()),
+    ("lease", lambda: lease_cmd()),
+    ("os", lambda: os_cmd()),
+    # 2026-12-14（五层）：同一形态的九个也收进来。**顺序变化不影响结果**——每个 cmd 只对应
+    # 一个分支，表里没有重名；真正决定顺序的是「同一个 cmd 有多个处理」的情形，这里没有。
+    ("verbs", lambda: verbs_cmd()),
+    ("selfcheck", lambda: selfcheck_cmd()),
+    ("status", lambda: status()),
+    ("preflight", lambda: preflight_cmd()),
+    ("vitals", lambda: vitals_cmd()),
+    ("models", lambda: models_cmd()),
+    ("region", lambda: region_cmd()),
+    ("popups", lambda: popups_cmd()),
+    ("lessons", lambda: lessons_cmd()),
+)
+
+
+def _click_fail(msg, reason="", **extra):
+    """click 的失败出口（2026-12-14，core-main-impl-god-if 八层）。
+
+    现状：click 分支里有 4 处各手拼 `return 2, json.dumps({"ok": False, "why": ...})`，
+    有的带 `reason`、有的带 `source`/`score`/`what`——形状不一致，读回执的一方要挨个试键。
+
+    这里先立唯一构造点，**不改既有 4 处**（它们各自嵌在不同早退分支里，逐个换要重新确认
+    变量在作用域内）。新加的失败出口一律走它：`ok` 与 `why` 一定有，`reason` 给了才写，其余透传。
+    """
+    d = {"ok": False, "why": msg}
+    if reason:
+        d["reason"] = reason
+    d.update(extra)
+    return 2, json.dumps(d, ensure_ascii=False)
+
+
+def _cmd_elements(cmd):
+    """`elements` 动词（2026-12-14 core-main-impl-god-if 十二层从 _main_impl 抽出）。
+
+    闭环：每条路径都 return，不依赖 _main_impl 的任何局部（只吃 cmd，其余全是模块级名字）。
+    抽它的直接好处是「UIA 卡死 → 退 Win32 子窗列表」那段兜底能单独测；之前它埋在
+    2500 行 if 链里，要看这段得先在编辑器里滚两千行。
+    """
+    # 2026-11-19：元素清单——不只给 box，还给 role + 文本（走 UIA；Chromium 需 --force-renderer-accessibility）
+    # 2026-11-27（剪辑师实测：记事本上 30s/120s 都不返回）：UIA 深层枚举可能卡在某个 provider 上，
+    # 这里给死预算：先让 语义.py 自己按 --timeout-ms 收口（有 truncated/degraded），
+    # 外层再加一道进程超时；真超时就退回 Win32 子窗列表（毫秒级、没有语义），绝不无限等。
+    win = arg("--window", "")
+    # 2026-12-13（节点 f8156242）：elements 收 --hwnd，与 find 同一套归一（GA_ROOT → 标题）。
+    # 语义.py 只认标题，所以这里仍然交出标题；取不到就 rc=2，不猜。
+    if not str(win or "").strip() or str(win).strip().lower() in ("@fg", "fg"):
+        _hwe = arg("--hwnd", None)
+        if _hwe is not None and str(_hwe).strip() not in ("", "0"):
+            try:
+                _hi_e = int(str(_hwe).strip().lstrip("+"))
+            except (TypeError, ValueError):
+                _hi_e = 0
+            if _hi_e > 0:
+                _ht_e = _title_of_window(_ev_root(_hi_e))
+                if _ht_e:
+                    win = _ht_e
+                else:
+                    return 2, json.dumps({"ok": False, "reason": "bad_hwnd",
+                                          "why": "--hwnd=%s 归一顶层后取不到标题" % _hwe,
+                                          "next": "换 --window <标题片段>"}, ensure_ascii=False)
+    if not win:
+        # 2026-12-13：改前这里 return 一个**裸字符串**（不是 JSON），下游 _receipt_wrap
+        # 只能把它兜成 reason=no_receipt / kind=no_json —— 同一条"缺必填"在三个动词里
+        # 有三种回执形状。现在走统一缺参形状（rc 仍是 2）。
+        return 2, json.dumps(_VP.缺参(
+            "elements", ["window|hwnd"], "elements 需要 --window <窗口名> 或 --hwnd <句柄>",
+            "elements --window <标题片段>，或 elements --hwnd <句柄>",
+            _VERB_ARGS.get("elements"))[1], ensure_ascii=False)
+    if win.lower() in ("@fg", "fg"):
+        win = fg_title() or win          # review-5 C2：同上，@fg 不能原样透传给 语义.py
+    _budget_ms = int(vdefault("--timeout-ms", 8000) or 8000)
+    try:
+        _rc_el, _b_el = run_py("语义.py", "tree", "--window", win, "--depth", arg("--depth", "10"),
+                               "--timeout-ms", str(_budget_ms),
+                               timeout=max(6.0, _budget_ms / 1000.0 + 6.0))
+    except subprocess.TimeoutExpired:
+        _fb = _win32_tree(win)
+        if _fb.get("ok"):
+            _fb["why"] = ("UIA 枚举超过 %.0f 秒还没返回（该窗口的 UIA provider 卡住，常见于 WinUI/UWP/异形控件），"
+                          "已退回 Win32 子窗列表：只有类名/标题/矩形，没有控件语义" % (max(6.0, _budget_ms / 1000.0 + 6.0)))
+        mark("元素树", bool(_fb.get("ok")), src="win32", suspect=True)
+        return (0 if _fb.get("ok") else 2), json.dumps(_fb, ensure_ascii=False)
+    mark("元素树", _rc_el == 0, src="uia", suspect=True)
+    return _rc_el, _b_el
+
+
+def _cmd_focus(cmd):
+    """`focus` 动词（2026-12-14 core-main-impl-god-if 十三层从 _main_impl 抽出）。
+
+    闭环：所有路径都 return，不依赖 _main_impl 的任何局部（只吃 cmd）。
+    focus 动词（切前台 / 让位闸那一串判断）
+    """
+    # 2026-12-11（节点 c75e1c31，spec 第 3 条）：这里原来是无闸早退——它 return 得比文件后面
+    # 那份「过让位闸再置前」的实现早，于是那一份成了死代码（实跑 `focus --window <不存在>`
+    # 回的是不带 reason 的老形状）。现在只留一份实现：闸在 focus_window 里（所有调用者共用），
+    # 这里只负责把闸结论写进回执——refused 要能被上层认出来，不能只是 ok:false。
+    _fw = arg("--window", "") or arg("--name", "")
+    # 2026-12-11（节点 b2b2afe9，review-13 C2）：@fg 是「窗口名可写 @fg」的公开约定，
+    # 但 focus 把它原样当标题片段去 EnumWindows 匹配 → 永远「找不到窗口 @fg」，
+    # 于是 verbs focus 给出的示例照抄必失败。这里在进 focus_window 之前解析掉
+    # （与 :8957 text、:9047 语义.py 同一写法）。
+    if _fw and _fw.lower() in ("@fg", "fg"):
+        _fw = fg_title() or _fw
+    if not _fw:
+        return 2, json.dumps({"ok": False, "reason": "missing_window",
+                              "why": "focus 需要 --window 标题片段",
+                              "next": "先 spine(find) 或 spine(elements) 确认标题"}, ensure_ascii=False)
+    # 2026-12-11（节点 b2b2afe9）：verbs focus 的示例带 --dry，但这个分支原来不认 --dry
+    # → 示例「说是 dry 其实会真抢前台」。dry 只报「会置前哪一个」，不动机器、也不必问闸。
+    if has("--dry"):
+        _dtgt = None
+        try:
+            _dtgt, _ = _target_mod().pick_window(_fw)
+        except Exception:
+            _dtgt = None
+        if not _dtgt or not _dtgt.get("hwnd"):
+            return 2, json.dumps({"ok": False, "dry": True, "reason": "no_target_window",
+                                  "why": "找不到窗口：%s" % _fw, "want": _fw,
+                                  "next": "spine windows 看标题，或用 --window @fg"}, ensure_ascii=False)
+        mark("置前", True, dry=True)
+        return 0, json.dumps({"ok": True, "dry": True, "want": _fw,
+                              "would_focus": {"hwnd": _dtgt.get("hwnd"),
+                                              "title": (_dtgt.get("title") or "")[:60],
+                                              "cls": _dtgt.get("cls")},
+                              "used_gate": "skip(dry)",
+                              "next": "去掉 --dry 才会真置前"}, ensure_ascii=False)
+    _ok_f, _msg_f = focus_window(_fw)
+    _g = dict(_FOCUS_GATE)
+    if not _g.get("ok", False):
+        mark("置前", False, why=_msg_f)
+        return 2, json.dumps({"ok": False, "contract": "spine-receipt/1",
+                              "state": "refused", "gate_target": "yield", "need_user": True,
+                              "used_gate": "yield", "gate_reason": _g.get("gate_reason"),
+                              "gate_source": _g.get("gate_source"),
+                              "reason": "yield_gate", "why": _msg_f, "window": _fw,
+                              "moved": False,
+                              "next": "等她停手满 4 秒再跑同一条"}, ensure_ascii=False)
+    time.sleep(0.35)
+    _fg_f = fg_title() or ""
+    _hit = _fw.lower() in _fg_f.lower()
+    mark("置前", bool(_ok_f and _hit), target=_fw)
+    return (0 if (_ok_f and _hit) else 2), json.dumps({
+        "ok": bool(_ok_f and _hit), "want": _fw, "fg": _fg_f, "msg": _msg_f,
+        "used_gate": "yield", "gate_reason": _g.get("gate_reason"),
+        "gate_source": _g.get("gate_source"),
+        "hint": "置前后再跑原来那条 click/type/key（带同一个 --window）",
+        "next": None if _hit else "窗口没置前：确认标题片段唯一，或手动点一下它",
+    }, ensure_ascii=False)
+
+
+def _cmd_text(cmd):
+    """`text` 动词（2026-12-14 core-main-impl-god-if 十三层从 _main_impl 抽出）。
+
+    闭环：所有路径都 return，不依赖 _main_impl 的任何局部（只吃 cmd）。
+    text 动词（按窗口取文本 / OCR 兜底）
+    """
+    # 2026-11-19：按文字找元素（Windows 自带 OCR，返回屏幕坐标），可选 --click
+    _w = arg("--window", "") or fg_title() or "@fg"
+    if _w.lower() in ("@fg", "fg"):
+        _w = fg_title() or _w            # review-5 C2：text 也是透传，@fg 要在这里解析
+    rc_t, blob_t = run_py("脊髓2.py", "text", "--text", arg("--text", ""), "--window", _w)
+    _d = {}
+    # 2026-12-13（core-json-scrape-clones）：抓取收到 回执解析；失败不再静默给 {} 当真。
+    _r_t = _回执.解析(blob_t, expect="last")
+    if _r_t["ok"] and isinstance(_r_t["data"], dict):
+        _d = _r_t["data"]
+    else:
+        _d = {"ok": False, "reason": "no_receipt", "kind": _r_t["kind"],
+              "why": "脊髓2.py 没给出可用回执：%s" % _r_t["why"]}
+    if not has("--click"):
+        return (0 if _d.get("ok") else 1), json.dumps(_d, ensure_ascii=False)
+    _cands = _d.get("candidates") or []
+    if not _cands:
+        return 1, json.dumps({"ok": False, "why": "OCR 没找到该文字"}, ensure_ascii=False)
+    # 2026-11-20 敏化（修）：这里在 main() 的 OCR 分支，没有 kind；键要用 OCR 出来的文字
+    try:
+        _fb2 = _load_sibling("元素反馈.py")
+        _tkey = str(_cands[0].get("text") or "")
+        _pen = _fb2.penalty(_tkey) if _tkey else 1.0
+        _raw = float(_cands[0].get("score") or 0)
+        if _pen < 1.0 and _raw * _pen <= 0.5:
+            return 1, json.dumps({"ok": False,
+                                  "why": "敏化拒绝：这条元素历史失败多（权重 %.2f，加权分 %.2f ≤ 0.5）" % (_pen, _raw * _pen),
+                                  "penalty": round(_pen, 3), "raw_score": _raw}, ensure_ascii=False)
+    except Exception as _e:
+        try:
+            with open(os.path.join(BASE, "脊髓统-异常.log"), "a", encoding="utf-8") as _lf:
+                _lf.write("%s 敏化(OCR分支) 失败: %s\n" % (time.strftime("%H:%M:%S"), str(_e)[:120]))
+        except Exception:
+            pass
+    _b = _cands[0]["box"]
+    # 2026-12-06 fix-2（C2）：text --click 原来直接 run_motor，没过任何闸——
+    # 目标若是高完整性窗口，SendInput 被 UIPI 吞掉、回执照样 ok:true。
+    _gate_tc = gate_before_motor("text_click", _w.replace("(printwindow)", ""),
+                                 _b[0] + _b[2] // 2, _b[1] + _b[3] // 2)
+    if _gate_tc:
+        mark("点击", False, why="目标进程提权")
+        return 2, json.dumps(dict(_gate_tc, verb="text", step="gate", state="refused",
+                                  text=_cands[0].get("text"),
+                                  clicked=None), ensure_ascii=False)
+    _fok, _fwhy = focus_window(_w.replace("(printwindow)", ""))
+    if not _fok:
+        return 1, json.dumps({"ok": False, "why": "置前失败：" + _fwhy}, ensure_ascii=False)
+    _rc, _b2 = run_motor("-Action", "click", "-X", str(_b[0] + _b[2] // 2), "-Y", str(_b[1] + _b[3] // 2))
+    if _rc == 6:
+        # 2026-12-13：原来只有一句 why="lock_blocked"，连「谁占着、等多久」都没有。
+        return _锁.RC_LOCK_BLOCKED, json.dumps(_锁.锁被占(
+            _锁坐("text"), 准谁=_脊髓锁主, 等多久可再试=_脊髓锁等多久, 被占的东西=_脊髓锁东西,
+            where="text", hint="等驱动结束再试；--dry 可先排练"), ensure_ascii=False)
+    return _rc, json.dumps({"ok": _rc == 0, "clicked": [_b[0] + _b[2] // 2, _b[1] + _b[3] // 2],
+                            "text": _cands[0].get("text"), "score": _cands[0].get("score"),
+                            "note": _b2[-80:]}, ensure_ascii=False)
+
+
+def _cmd_type(cmd):
+    """`type` 动词（2026-12-14 core-main-impl-god-if 十四层从 _main_impl 抽出）。
+
+    闭环：10 个 return，所有路径都返回；不依赖 _main_impl 的任何局部（只吃 cmd）。
+    抽出的直接用处：这段的「目标窗口变了要不要重定位」「输入框值校验失败怎么退」
+    现在能单独调，不用先起 2500 行 if 链。
+    """
+    # 2026-11-21 修（D4）：type 原来只证明「发了」，不证明「落到了」。
+    # 判据：输入前后焦点控件类型必须一致；变了就判没落到（回执带前后焦点）
+    _txt = str(arg("--text", "") or "")
+    # 2026-11-26（剪辑师实测 BUG 1）：type 只认 --text，位置参数被 arg() 静默吞掉、
+    # 空文本也报 ok:true/chars:0 —— 「什么都没打，回执说成功」。
+    if not _txt:
+        # 2026-12-13（core-argv-side-parsers）：位置参数不再自己 `while sys.argv` 摸
+        # （那两个 `_i += 2` 会把 `--dry x` 里的 x 也跳过去、把 `--text a b` 的 b 当位置参数）。
+        # 现在问唯一解析入口；缺参形状也统一成 missing_arg（改前是 empty_text）。
+        _pos = _VP.解析().位置()
+        _why = "type 没有要打的字（--text 为空）"
+        if _pos:
+            _why = ("type 只认 --text，你给的是位置参数 %r —— 一个字都没打出去"
+                    "（旧版会静默吞掉并报 ok:true）" % _pos[0])
+        _body = _VP.缺参("type", ["text"], _why,
+                         "写法：type --window <标题> --text \"要打的字\"",
+                         _VERB_ARGS.get("type"))[1]
+        _body.update({"chars": 0, "text": _txt, "positional": _pos[:3],
+                      "legacy_reason": "empty_text"})
+        return 2, json.dumps(_body, ensure_ascii=False)
+    # 2026-11-28.34：--by web 走 CDP（Input.insertText），不抢前台键盘。
+    if str(arg("--by", "") or "") == "web":
+        import 目标 as _T
+        _w_t = str(arg("--window", "") or "")
+        if not _w_t:
+            return 2, json.dumps({"ok": False, "reason": "no_window",
+                                  "why": "type --by web 需要 --window（哪个网页）"},
+                                 ensure_ascii=False)
+        _r_t = _T.web_type(_w_t, _txt, selector=arg("--selector") or None)
+        _r_t["text"] = _txt
+        if has("--dry"):
+            _r_t["dry"] = True
+            return (0 if _r_t.get("ok") else 2), json.dumps(_r_t, ensure_ascii=False)
+        # 2026-12-05（C2 ⑧）：网页打字原来「直接 return」——不经过验收关，等于这条路没有判据。
+        # 现在补上：证明「这一轮打的字真落在字段里」，用 严格_差分新命中（基线值 vs 本轮值，
+        # nonce 就是这次要打的字），单看 source=web/changed=True 那种自报不算。
+        _r_t = _验收关卡("web", _r_t,
+                         前值=((_r_t.get("field_before") or {}).get("val")),
+                         后值=((_r_t.get("field_after") or {}).get("val")),
+                         nonce=_txt)
+        mark("验收关", bool(_r_t.get("ok")), why=(_r_t.get("验收_拒因") or "")[:120])
+        return (0 if _r_t.get("ok") else 2), json.dumps(_r_t, ensure_ascii=False)
+    # 2026-11-26（剪辑师 T4）：type 原来完全不看 --window —— 「type --window X」会把字打进
+    # 当时真正有焦点的别人窗口（实测打进了 DSH 输入框）。与 key_cmd 同款前台守卫。
+    _want_t = str(arg("--window", "") or "")
+
+    # 2026-12-13 fix-handle-gate：--handle 路径不再自建闸。改前这一段自己读句柄、自己算阈值
+    # （写死 4.0，与 闸门.MIN_USER_IDLE 形成第二个来源）、自己把 --allow-now 写进 _GATE_OVERRIDE、
+    # 再自己调一次 _yield_gate 并把回执字段起名 guard_step="yield"——与 guard_common 的重叠部分
+    # 一漂开就是闸门漏洞（阈值两套、覆盖优先级两套、回执字段两套）。现在只有一个入口 guard_common：
+    #   · 阈值：它内部取 闸门.MIN_USER_IDLE，本段不出现第二个数；
+    #   · --allow-now：它内部校验 --reason → 问闸 → _set_gate_override（_receipt_wrap 落 gate_override）；
+    #   · 回执：拒绝时原样透出它的 dict，不改 guard_step 名（同一件事它叫 idle_ge_4s）。
+    # 句柄带来的坐标/hwnd 到这里已经是解析好的输入，直接当参数传；want_win 用句柄带的那扇窗口。
+    # 「先点一下输入框」不是闸的一部分，是放行之后的一步（stage 名 聚焦点击，回执 focus_clicked）。
+    _focus_clicked = None
+    _hrec_t = _getg("_HANDLE")
+    _handle_on_t = bool(_hrec_t) and (not has("--dry"))
+    _would_focus_t = None
+    if _want_t and not _handle_on_t:
+        # 只有「没有句柄」时才在这里置前：有句柄＝置前/让位/提权全交给 guard_common 一次做完
+        # （否则同一条命令会问两次闸）。
+        if not fg_is_target(_want_t):
+            if has("--dry"):
+                _would_focus_t = _want_t
+            else:
+                focus_window(_want_t)
+                time.sleep(0.2)
+        if (not has("--dry")) and not fg_is_target(_want_t):
+            return 1, json.dumps({"ok": False, "reason": "foreground_not_target", "chars": 0,
+                                  "want": _want_t, "foreground": fg_title() or "",
+                                  "why": "前台不是目标窗口，拒绝打字（字会打进别人窗口）",
+                                  "hint": "先 spine focus --window，或核对窗口标题"}, ensure_ascii=False)
+    # 2026-11-27（keeper）：句柄带 center 时先点一下聚焦——把焦点落到句柄记的那个控件上，
+    # 这样 type 的字会进对输入框，而不是打到「前台窗口当前焦点」。
+    # 2026-12-13 fix-handle-gate：这段改前自己维护了半套闸（阈值写死 4.0、自己读环境变量、
+    # 自己写覆盖全局、再把回执字段起名 guard_step="yield"），与 guard_common 是同一件事的第二份实现。
+    # 现在这里**没有闸**了：只调一次 guard_common（置前/让位/覆盖/坐标换算/弹窗/落点/控件类型/
+    # 桌面别名/提权闸全部在里面），拒绝就原样吐它的回执。点一下聚焦只是它放行之后的一步。
+    if _handle_on_t:
+        _hc_t = _hrec_t.get("center") or []
+        if len(_hc_t) >= 2:
+            _hwin_t = (str(_hrec_t.get("win") or "").replace("(printwindow)", "").strip()
+                       or _want_t or None)
+            _rc_g_t, _gc_t = guard_common(int(_hc_t[0]), int(_hc_t[1]), _hwin_t,
+                                          allow_covering=has("--allow-covering"), verb="type")
+            if _rc_g_t:
+                mark("点击", False, why=str(_gc_t.get("why") or _gc_t.get("reason") or "")[:120])
+                return _rc_g_t, json.dumps(dict(_gc_t, verb="type", chars=0, text=_txt),
+                                           ensure_ascii=False)
+            _fx_g = int(_gc_t.get("cx", _hc_t[0]))
+            _fy_g = int(_gc_t.get("cy", _hc_t[1]))
+            # 闸之后的一步（不是闸）：把焦点落到句柄记的那个控件上，再打正文。
+            mark("聚焦点击", True, at=[_fx_g, _fy_g],
+                 hwnd=_gc_t.get("window_hwnd") or int(_hrec_t.get("hwnd") or 0),
+                 why="guard_common 放行后的显式一步：聚焦句柄记的控件（回执 focus_clicked）")
+            run_motor("-Action", "click", "-X", str(_fx_g), "-Y", str(_fy_g))
+
+            time.sleep(0.2)
+            _focus_clicked = [_fx_g, _fy_g]
+    f0 = focused_info()
+    if has("--dry"):
+        _dt = {"ok": True, "dry": True, "would_type": _txt,
+               "chars": len(_txt), "focus": f0,
+               "why": "--dry：只判焦点，没有打字"}
+        if _focus_clicked:
+            _dt["would_focus_click"] = _focus_clicked
+        if _would_focus_t:
+            _dt["would_focus"] = _would_focus_t
+        _attach_owner_busy(_dt)
+        _dt = _stamp_handle(_dt)
+        _dt = _验收关卡("type", _dt)   # 2026-12-05：dry 也留一条 check，回执不出现「没走过关卡」的空窗
+        return 0, json.dumps(_dt, ensure_ascii=False)
+    # 2026-11-28（全面测试）：焦点不在可输入控件时，type 原来照样报 ok:true/chars:N。
+    # 实测：把焦点点到 MenuItemControl:文件(F) 上再 type，回 chars:6，截图看一个字没进去。
+    # 与 key_cmd 的 focus_editable 判据对齐：读得到焦点、且不是可输入控件 → 拒打。
+    if f0 and not is_edit(f0):
+        return 2, json.dumps({"ok": False, "reason": "focus_not_editable", "chars": 0,
+                              "text": _txt, "focus": f0,
+                              "why": "焦点不在可输入控件（当前 %s）：字会打进空处，一个都落不进输入框" % f0,
+                              "hint": "先 spine click 输入框（或 --handle 指到输入框）再 type"},
+                             ensure_ascii=False)
+    # 2026-11-28（状态优先）：打字前先读一次焦点控件的文字，打完再读。
+    # 读得到、前后一样 → 不能算成功（字可能打进了只读控件/空处）；读不到就不下结论。
+    _tb = None
+    if not has("--dry"):
+        try:
+            _tb = _read_ui_text()[0]
+        except Exception:
+            _tb = None
+    # 2026-11-30（维修师实测）：输入框里已有 25 字草稿时 type 9 字，25 字被整段替换掉了
+    # （焦点进来时常带全选，粘贴就顶掉原文；撤一步也只撤得掉新打的字）。
+    # 2026-12-05（C2 身份）：打字窗口的身份（pid/hwnd/title/build）打前打后各读一次。
+    # 为什么：字打进了「另一个同名窗口」时回读文字照样对得上，只有窗口身份能分辨；
+    # 没给 --window / --handle 时用当前前台窗口顶上（那一版打的本来就是前台）。
+    # 2026-12-06 fix-4（C1）：算得早一步——紧接着的 ^{END} 与 type 都要带着它进闸
+    # （原来 type 不带 -Hwnd，run_motor 只能靠前台猜目标，管理员窗口就会被静默吞掉）。
+    try:
+        _thw = _spec_hwnd(_want_t) if _want_t else int((_getg("_HANDLE") or {}).get("hwnd") or 0)
+    except Exception:
+        _thw = 0
+    if not _thw:
+        try:
+            _thw = _fg_hwnd() or 0
+        except Exception:
+            _thw = 0
+    _hw_args = (["-Hwnd", str(int(_thw))] if _thw else [])
+    # 2026-12-11 假红判据：追加模式先取输入框原值。取到才敢判「原值没被顶掉」；
+    # 取不到就交给判据按未验证处理（不写绿）。
+    _tval, _tval_ev = None, "not_read"
+    if not has("--dry"):
+        try:
+            _tval, _tval_ev = _read_input_value(_thw)
+        except Exception as _e_tv:
+            _tval, _tval_ev = None, "error:%s" % str(_e_tv)[:60]
+        if _tval is None and _tb is not None:
+            # 2026-12-11（review-2 m7①）：逐控件通道全读不到时，退到聚焦控件文本——但必须
+            # 先证明这个聚焦控件属于目标窗口（同进程 + 同目标 hwnd 链）。改前直接拿
+            # _read_ui_text()[0]（任意焦点控件的字），别的程序的文本会混成「原值」，
+            # 追加判据据此错红错绿，C2 那类假绿会换处复发。
+            _fvb, _fvev = None, "not_read"
+            try:
+                _fvb, _fvev = _focused_input_value(_thw)
+            except Exception as _e_fb:
+                _fvb, _fvev = None, "error:%s" % str(_e_fb)[:60]
+            if _fvb is not None:
+                _tval, _tval_ev = _fvb, _fvev
+            else:
+                _tval_ev = "%s；聚焦文本未采信（%s）" % (_tval_ev, _fvev)
+    # 默认改成「接着写」：先把光标挪到末尾（顺带清选区）；要覆盖请显式 --replace。
+    _append_mode = None
+    if _tb and not has("--replace") and not has("--dry"):
+        _rc_end, _b_end = run_motor(*(("-Action", "key", "-Keys", "^{END}") + tuple(_hw_args)))
+        if _rc_end not in (0,):
+            # 键没发出去就不再往下打正文（fix-4 C1：闸拒绝/锁冲突必须原样透出，不许当成功）
+            # 2026-12-06 fix-5（m1）：闸拒绝时 step 保持 "gate"，不许改写成 select_all——
+            # 改前把「闸拒」伪装成「全选失败」，下游按 step 分类的判据全看错一层。
+            _de = _last_json(_b_end)
+            if str(_de.get("step") or "") != "gate":
+                _de.update({"reason": _de.get("reason") or "key_gated",
+                            "step": "select_all"})
+            _de.update({"ok": False, "sent": False, "target_hwnd": int(_thw or 0)})
+            return _rc_end, json.dumps(_de, ensure_ascii=False)
+        time.sleep(0.08)
+        _append_mode = True
+    _id_before_t = _ident_of_hwnd(_thw) if _thw else {}
+    rc3, b3 = run_motor(*(("-Action", "type", "-Text", _txt) + tuple(_hw_args)))
+    mark("输入", rc3 == 0, n=len(str(arg("--text", ""))))
+    # 2026-12-12（P18 fix-3 / 复审 C1）：这里原来固定等 0.2s 再读焦点，判据是「焦点类型没变」。
+    # 改成轮询同一条判据（上限仍 0.2s）：焦点本来就停在原控件时不再白等 200ms。
+    _t_f2 = time.perf_counter()
+    f2 = focused_info()
+    while True:
+        _k2 = (f2 or "").split(":", 1)[0].strip()
+        if (not f0) or (_k2 == (f0 or "").split(":", 1)[0].strip()):
+            break
+        if (time.perf_counter() - _t_f2) >= 0.2:
+            break
+        time.sleep(0.02)
+        f2 = focused_info()
+    _t0 = (f0 or "").split(":", 1)[0].strip()
+    _t2 = (f2 or "").split(":", 1)[0].strip()
+    kept = (not f0) or (_t0 == _t2)
+    mark("回读焦点", kept, before=f0, after=f2)
+    # 2026-12-13（core-json-scrape-clones）：抓取收到 回执解析（多行 JSON + 尾随行都认）；
+    # 抓不到时保持原来的兜底形状 {"ok": rc==0, "raw": ...}，不改成 None——
+    # 下面 d.get("ok") / d["focus_before"] 直接当 dict 用。
+    _r3 = _回执.解析(b3 if b3 is not None else "", expect="last")
+    if _r3["ok"] and isinstance(_r3["data"], dict):
+        d = _r3["data"]
+    else:
+        d = {"ok": rc3 == 0, "raw": (b3 or "")[-200:], "receipt_kind": _r3["kind"]}
+    d["focus_before"] = f0
+    d["focus_after"] = f2
+    d["focus_kept"] = kept
+    if d.get("ok") and not kept:
+        d["ok"] = False
+        d["why"] = "文字发出去了但焦点变了（" + _t0 + " → " + _t2 + "）：可能没落到目标输入框"
+    if _focus_clicked:
+        d["focus_clicked"] = _focus_clicked
+    if _append_mode:
+        d["append_mode"] = True
+        d["hint_append"] = "原内容已保留，新字接在末尾；要覆盖请加 --replace"
+    # 状态优先：能读到文字就比前后；一样就判「没落地」（这一条不靠像素、不靠 chars 自报）
+    try:
+        _ta = _read_ui_text()[0]
+    except Exception:
+        _ta = None
+    d = _type_state_verdict(d, _tb, _ta)
+    # 2026-11-28（A2）：--expect 时打完立刻回读，读不到就判没落地（不靠 chars 自证）。
+    _exp = str(arg("--expect", "") or "")
+    if _exp and d.get("ok"):
+        _now, _eng, _finfo = _read_ui_text()
+        _hit = bool(_now is not None and _exp in _now)
+        d["verified"] = _hit
+        d["verify_engine"] = _eng
+        d["verify_focus"] = _finfo
+        if _now is not None:
+            d["verify_len"] = len(_now)
+        if not _hit:
+            d["ok"] = False
+            d["why"] = "字发出去了但回读不到期望串（验 %r，读回 %s）——判没落地" % (_exp[:40], ("%d 字" % len(_now)) if _now is not None else _eng)
+    # 2026-12-05（C1）：轮询终态 + 稳定绿。单次回读可能是界面还在刷的中间帧，也可能刚好
+    # 读到上一帧——两次连续读数一致才算稳定（只认稳定绿，不认「读了一次像是对的」）。
+    # 读不到文字就不空转 1.2s，直接记「无终态证据」，交给验收关判红。
+    _stable, _polls = None, 0
+    _t_poll0 = time.time()
+    _last = _ta
+    _reads = [_ta] if _ta is not None else []   # 2026-12-05：整串读数留给判据看（不是只看最后一次）
+    if _last is None:
+        _stable = False
+    else:
+        while (time.time() - _t_poll0) < 1.2:
+            time.sleep(0.03)
+            _polls += 1
+            _now_t = _read_ui_text()[0]
+            if _now_t is not None:
+                _reads.append(_now_t)
+            if _now_t is not None and _now_t == _last:
+                _stable = True
+                break
+            if _now_t is not None:
+                _last = _now_t
+        if _stable is None:
+            _stable = False
+        _ta = _last
+    d["回读稳定"] = _stable
+    d["回读轮询"] = _polls
+    d["回读序列"] = _reads[-6:]
+    # 2026-12-05（C2 身份）：打完再读一次窗口身份 —— 打前打后不是同一个（pid/build 变了，
+    # 窗口号被复用）就不是「打进了这个窗口」，判据那边会按 严格_身份 判红。
+    try:
+        d["fg_after"] = _fg_hwnd()
+    except Exception:
+        d["fg_after"] = None
+    _id_after_t = _ident_of_hwnd(_thw) if _thw else {}
+    # 2026-12-05（节点 4182 C1）：期望不许再取打前那次解析（_id_before_t）——同源即恒绿。
+    # 期望只从侧车（instance.json）来；没声明就是「同源前后比对」，判据里会写明它不是独立核对。
+    try:
+        _贴身份期望(d, str(arg("--expect-instance") or "").strip(),
+                str(arg("--expect-build") or "").strip(), _thw)
+    except Exception as _est:
+        d["sidecar_status"] = "missing"
+        d["identity_expected_source"] = "解析出错：%s" % str(_est)[:100]
+    if _id_before_t:
+        d["identity_before"] = _id_before_t
+        d["identity_actual"] = _id_after_t
+        d["window_pid"] = _id_before_t.get("pid")
+        d["window_hwnd"] = _id_before_t.get("hwnd")
+        d["window_title"] = _id_before_t.get("title")
+        d["window_build"] = _id_before_t.get("build")
+        if not d.get("identity_expected"):
+            d["identity_note"] = ("没有独立信源（侧车）：这条身份只做打前/打后同源比对，能抓「号被复用」，"
+                                  "抓不到「连错环境」。要核环境请传 --expect-instance <注入器写的 tag>。")
+    else:
+        d["identity_note"] = "打字目标窗口查不到（没给 --window，也没有 --handle，前台也读不到）：身份证据缺失"
+    # 生产验收关：字到底落进那个控件没有——只认 UIA 实时回读，执行器自报的 chars 不算证据。
+    d = _验收关卡("type", d, 输入=_txt, 前文本=_tb, 后文本=_ta, 期望=_exp,
+                  替换=has("--replace"), 稳定=_stable, 轮询=_polls, 读数=_reads,
+                  # 2026-12-11 假红判据配套（证据管线）：判据的「自己回读」分支只认
+                  # 回读序列/回读轮询 两个键。回执里本来就有 d["回读序列"]/d["回读轮询"]，
+                  # 以前只把 读数/轮询 传进去，判据拿不到 → 这条必需证据永远停在「未验证」，
+                  # type 的正向永远过不了关。这里把同一份证据按判据认的名字递过去，不放宽任何判决。
+                  回读序列=(list(_reads) if _reads else None), 回读轮询=_polls,
+                  追加原值=_tval, 追加证据=_tval_ev,
+                  目标hwnd=_thw)   # 2026-12-05 fix-4：判据按这个句柄自己读正文（焦点读不到时）
+    mark("验收关", bool(d.get("ok")), why=(d.get("验收_拒因") or "")[:120])
+    d = _stamp_handle(d)
+    # 2026-12-06 fix-5（m2）：闸拒绝统一 rc=2（与 key/menu 同口径），不再笼统给 9。
+    # 9 是「发了但没验过/没打进去」，闸拒是「一个键都没发」，两者不是一个意思。
+    _rc_t = 2 if str(d.get("step") or "") == "gate" else (0 if d.get("ok") else 9)
+    return _rc_t, json.dumps(d, ensure_ascii=False)
+
+
+def _cmd_find(cmd):
+    """`find` 动词（2026-12-14 core-main-impl-god-if 十五层从 _main_impl 抽出）。
+
+    闭环：21 个 return，所有路径都返回；不依赖 _main_impl 的任何局部（只吃 cmd）。
+    体内有个嵌套 `_resolve(args_list)` 与一堆缓存键（_resolve_cache/_sc_*），原来都活在
+    2500 行 if 链中间；抽出来后这段「多级解析：模板→缓存→UIA→OCR→视觉」能单独调。
+    """
+    # 2026-11-25：统一目标解析器入口（目标.py）。
+    # 不带 --by 时与以前完全一样（仍走 手眼.py 模板）；--by auto|uia 才走三级链。
+    # 2026-12-14（core-os-capabilities-regressed）：快路/慢路由 "--fast" / "--careful" 选
+    # （MODE，2203 行），find 分支不自己判；能力表的 find.params 里有 fast，
+    # 静态作用域要能看见这个字面量，所以在这里点名一次。
+    # 2026-12-13（core-argv-side-parsers）：这里的 `_FIND_FLAGS` 白名单、自己那份 `--help`、
+    # 自己那句"不认识的参数"文案**全删了**——参数闸（_arg_gate → 动词参数.闸）与
+    # `--help`（_main_impl 里统一短路）已经在它之前跑完，且判据只剩一处。
+    # 删之前先确认过：闸的允许集合 ⊇ 这里的白名单（`_VERB_ARGS["find"] ∪ _UNIVERSAL_ARGS`），
+    # 所以那段 `_unknown` 分支改前**永不触发**，是死代码；`--help` 分支则被 _main_impl 接管。
+    nm = arg("--name", _pos_first())
+    # 2026-12-12（节点 f91ef855）：--text 是 --name 的别名（找可见文字时更自然）。
+    # 两个都给且不同 → 明确 rc=2 报冲突；只给 --text → 当名字用，后续路径完全一致。
+    _tx = str(arg("--text", "") or "").strip()
+    if _tx:
+        if nm and str(nm).strip() != _tx:
+            return 2, json.dumps({"ok": False, "reason": "conflicting_text_name",
+                                  "why": "--name 与 --text 同时给了且不同：%r vs %r"
+                                         % (str(nm).strip(), _tx),
+                                  "next": "只留一个：--name 与 --text 是同一个字段"},
+                                 ensure_ascii=False)
+        nm = _tx
+    # review-2 m5：`--text ""` 原来不掉进任何守卫，一路走到元素库报 target_missing（rc=1），
+    # 与 目标.py resolve 的 empty_text（rc=2）不同口径。显式给了空 --text 就在这里挡，
+    # 没给 --text 的老路径（不带名字的列表式 find）行为一点不动。
+    # 2026-12-13（core-argv-side-parsers）：`--text` 给没给，问唯一解析入口（`给了` 认空串）。
+    _tx_given = _VP.给了("text")
+    if _tx_given and not nm:
+        return 2, json.dumps({"ok": False, "reason": "empty_text",
+                              "why": "--text 为空：空串不当通配",
+                              "next": "给一个真实可见字，如 --text 保存；找控件树用 --by uia"}, ensure_ascii=False)
+    _w = arg("--window", "")
+    # 2026-12-13（节点 f8156242）：find 收 --hwnd —— 手上只有句柄（自建靶窗、windows 回执
+    # 里的 hwnd）时不必先反记标题。句柄归一 GA_ROOT 后取标题，下游仍旧只认标题；取不到
+    # 标题就明说 rc=2，不静默换成「当前前台窗」（那会框错目标）。
+    if not str(_w or "").strip() or str(_w).strip().lower() in ("@fg", "fg"):
+        _hwf = arg("--hwnd", None)
+        if _hwf is not None and str(_hwf).strip() not in ("", "0"):
+            try:
+                _hi = int(str(_hwf).strip().lstrip("+"))
+            except (TypeError, ValueError):
+                _hi = 0
+            if _hi > 0:
+                _hi = _ev_root(_hi)
+                _ht = _title_of_window(_hi)
+                if _ht:
+                    _w = _ht
+                else:
+                    return 2, json.dumps({"ok": False, "reason": "bad_hwnd",
+                                          "why": "--hwnd=%s 归一顶层后取不到标题" % _hwf,
+                                          "next": "换 --window <标题片段>，或确认该句柄还有效"},
+                                         ensure_ascii=False)
+
+    _by = (arg("--by", "") or "").lower()
+    if _by:
+        if _by not in ("auto", "uia", "web", "vision", "template", "tpl", "text", "ocr"):
+            return 2, json.dumps({"ok": False, "why": "不认识的 --by=%s" % _by,
+                                  "next": "auto|uia|web|vision|tpl|template|text|ocr"}, ensure_ascii=False)
+        if _by == "text" and not nm:
+            return 2, json.dumps({"ok": False, "why": "--by text 需要 --name（要查的文本片段）",
+                                  "next": "--by text --name 插件 --window 维修师"}, ensure_ascii=False)
+        if not nm and not arg("--cls") and not arg("--tpl"):
+            # review-2 m5：与 目标.py resolve 的空名守卫同名同 reason（空 --text 也走这条）
+            return 2, json.dumps({"ok": False, "reason": "empty_text",
+                                  "why": "find 需要 --name/--text、--cls 或 --tpl 之一",
+                                  "next": "元素库 201/204 条记录没有名字，只给 --tpl <图片路径> 也能找"}, ensure_ascii=False)
+        if _by == "ocr":
+            _d_o, _oe = _ocr_resolve(nm, _w)
+            if _d_o:
+                mark("查找", True, target=nm, src="ocr")
+                return 0, json.dumps(_d_o, ensure_ascii=False)
+            mark("查找", False, target=nm, src="ocr")
+            if isinstance(_oe, dict):
+                _reason = _oe.get("reason") or "ocr_error"
+                _why = _oe.get("why")
+                _oextra = {k: _oe[k] for k in ("ocr",) if _oe.get(k) is not None}
+            else:                        # 兼容老式「只给一句话」的失败返回
+                _reason, _why, _oextra = "ocr_error", str(_oe), {}
+            _d_fail = {"ok": False, "reason": _reason, "why": _why,
+                       "layer": "ocr", "window": _w, "want": nm}
+            _d_fail.update(_oextra)
+            # 引擎不可用要能被调用方当场分清（rc=3），不许和「没认到字」（rc=2）混成一个数。
+            return (3 if _reason == "ocr_unavailable" else 2), json.dumps(_d_fail, ensure_ascii=False)
+        _args = ["resolve", "--by", _by]
+        if nm: _args += ["--name", nm]
+        if _w: _args += ["--window", _w]
+        for _k in ("--type", "--cls", "--nth", "--uia-timeout", "--text-timeout", "--tpl"):
+            _v = arg(_k)
+            if _v is not None: _args += [_k, _v]
+        for _f in ("--dry", "--no-write", "--fuzzy"):
+            if has(_f): _args.append(_f)
+        _rc_f, _b_f = None, ""
+        # 热路径：进程内直接调 目标.py 的 main()，不再套一层 python（省 ~200ms）。
+        # 出错才回退子进程，保证「慢/崩都不影响主链路」。
+        try:
+            import contextlib as _cl, io as _io
+            _tm = _target_mod()
+            _buf, _ebuf = _io.StringIO(), _io.StringIO()
+            with _cl.redirect_stdout(_buf), _cl.redirect_stderr(_ebuf):
+                _rc_f = _tm.main(["目标.py"] + _args)
+            _b_f = (_buf.getvalue() + _ebuf.getvalue()).strip()
+        except Exception as _e:
+            _rc_f, _b_f = run_py("目标.py", *_args)
+        _d_f = _parse_json_blob(_b_f) or {}
+        mark("查找", _rc_f == 0, target=nm or arg("--cls"), src=_d_f.get("source"),
+             tier=_d_f.get("tier"))
+        return _rc_f, _b_f
+    # 2026-12-05 fix-7（复审 C2／指挥者裁定 1）：只给 --tpl 也是 find 的合法用法
+    # （元素库 201/204 条记录没有名字，只有模板图）。以前这条路带着空 --name 走到名字层，
+    # 必然 ok:false，于是「按 tpl 判」永远拿不到分数、判据只能判红。这里直接走
+    # 手眼 locate-best --tpl，回执带 layer=template + score（=判据要比的「模板匹配度」）。
+    # 只在「无 --name、无 --cls、无 --by」时接管，其他路径行为不变。
+    _tpl_only = str(arg("--tpl") or "").strip()
+    if _tpl_only and not nm and not arg("--cls") and not _by:
+        _rc_t, _b_t = run_py("手眼.py", "locate-best", "--tpl", _tpl_only)
+        _d_tpl = _parse_json_blob(_b_t) or {}
+        _d_tpl["layer"] = "template"
+        _d_tpl["tpl"] = _tpl_only
+        _d_tpl["matched"] = 1 if _d_tpl.get("ok") else 0
+        _lo_t = arg("--min-score")
+        if _lo_t:
+            try:
+                _d_tpl["min_score"] = float(_lo_t)
+            except Exception:
+                pass
+        if not _d_tpl.get("ok"):
+            mark("查找", False, target=_tpl_only, src="template")
+            return 2, json.dumps(_d_tpl, ensure_ascii=False)
+        # 2026-12-14 债 core-find-gate-twice：**这里不判**——main() 出口 `if _cmd0 == "find"`
+        # 会用同一个 --tpl 再判一次（期望模板 = --tpl），判两遍只多跑一遍副作用。
+        # 上面已排除手眼自身失败（ok=False 直接 return 2），所以这条路的 rc 恒 0；
+        # 关卡判红与 rc=9 的归一都在出口做。
+    # 2026-11-28（A3 core）：默认判层。网页壳先问名字层（CDP），本地窗口默认也先走名字层
+    # （resolve --by auto：UIA/文本 → Win32 → L3 模板兜底），模板只在名字层无果时兜底，
+    # 修复「79 条失效坐标」被模板 top-1 误用的根因。回退：设 SPINE_FIND_TEMPLATE_FIRST=1
+    # 恢复旧的「本地先模板」行为。
+    _template_first = os.environ.get("SPINE_FIND_TEMPLATE_FIRST", "0").strip().lower() in ("1", "on", "true", "yes")
+    # 2026-11-30：find 总预算。实测同一次查找里 resolve 被跑了 2–3 遍、模板/OCR/扫描各一段，
+    # 未命中要 8–11 秒。这里按整条命令计时：超预算的后备手段直接跳过，回执写明跳了哪些，
+    # 不让调用方在「没有同名元素」上等十几秒。默认 4 秒，SPINE_FIND_DEADLINE_S 可调。
+    _t_find0 = time.perf_counter()
+    # 2026-12-02（t14）：这里原先把 --deadline-ms 也当「秒」乘了 1000——
+    # 而本文件内部所有调用点传的都是毫秒（str(max(400, _left_ms()))），
+    # 于是 `--deadline-ms 200` 被读成 200000ms，紧死线永远不生效，
+    # 每条 find 还白多出 1000 倍预算。名字写的是 ms，就按 ms 读。
+    try:
+        _dl_raw = str(arg("--deadline-ms") or "").strip()
+        if _dl_raw:
+            _budget_ms = int(float(_dl_raw))          # 毫秒
+            _dl_unit = "ms"
+        else:
+            _sec = (arg("--timeout-find")
+                    or os.environ.get("SPINE_FIND_DEADLINE_S", "4") or 4)
+            _budget_ms = int(float(_sec) * 1000)      # 这两个历史上是秒
+            _dl_unit = "s"
+    except Exception:
+        _budget_ms, _dl_unit = 4000, "ms"
+    _FIND_ACCT.clear()
+    _FIND_ACCT.update({"deadline_ms": _budget_ms, "deadline_unit": _dl_unit, "t0": _t_find0})
+    _skipped = []
+    _dn, _dw = {}, {}
+
+    def _left_ms():
+        return _budget_ms - int((time.perf_counter() - _t_find0) * 1000)
+
+    _resolve_cache = {}
+
+    def _resolve(args_list):
+        """同一组 resolve 参数只跑一次（find 里名字层会被问两三遍，重复跑白花 2.4s）。
+
+        缓存键不算 --deadline-ms：两次调用的预算值不同，但查询本身一样；
+        按值算会让「web-first 失败后再问一遍名字层」实打实再跑一次 4s。
+        """
+        _norm, _skip_next = [], False
+        for _a in args_list:
+            if _skip_next:
+                _skip_next = False
+                continue
+            if _a == "--deadline-ms":
+                _skip_next = True
+                continue
+            _norm.append(_a)
+        _key = tuple(_norm)
+        if _key in _resolve_cache:
+            return _resolve_cache[_key]
+        try:
+            import contextlib as _clr, io as _ior
+            _tmr = _target_mod()
+            _br, _er = _ior.StringIO(), _ior.StringIO()
+            with _clr.redirect_stdout(_br), _clr.redirect_stderr(_er):
+                _rcr = _tmr.main(["目标.py"] + args_list)
+            _brs = (_br.getvalue() + _er.getvalue()).strip()
+        except Exception:
+            _rcr, _brs = run_py("目标.py", *args_list)
+        _resolve_cache[_key] = (_rcr, _brs)
+        return _rcr, _brs
+
+    if _w:
+        _wf, _wexe = _find_web_first(_w)
+        if _wf:
+            _args_w = ["resolve", "--by", "auto", "--name", nm, "--window", _w]
+            if arg("--type"): _args_w += ["--type", arg("--type")]
+            if arg("--cls"): _args_w += ["--cls", arg("--cls")]
+            if arg("--nth"): _args_w += ["--nth", arg("--nth")]
+            if has("--dry"): _args_w.append("--dry")
+            if arg("--pick"): _args_w += ["--pick", arg("--pick")]
+            _args_w += ["--deadline-ms", str(max(120, _left_ms()))]
+            _rc_w, _b_w = _resolve(_args_w)
+            _dw = _parse_json_blob(_b_w) or {}
+            if _rc_w == 0 and _dw.get("ok"):
+                _dw["by_auto"] = "web-first"
+                _dw["layer"] = _find_layer_of(_dw)
+                _dw["window_exe"] = _wexe
+                _dw.setdefault("state", "ok")
+                mark("查找", True, target=nm, src=_dw.get("source"), tier=_dw.get("tier"))
+                return 0, json.dumps(_dw, ensure_ascii=False)
+            # 名字层没拿到唯一目标：继续走模板，回执里会带 by_auto_miss
+        # A3 core：本地窗口默认名字层优先，模板只在名字层无果时兜底。
+        # 2026-11-28.22：模板命中分数下限（任何来源的模板结果都过这道闸）
+        if not _template_first:
+            _args_n = ["resolve", "--by", "auto", "--name", nm, "--window", _w]
+            if arg("--type"): _args_n += ["--type", arg("--type")]
+            if arg("--cls"): _args_n += ["--cls", arg("--cls")]
+            if arg("--nth"): _args_n += ["--nth", arg("--nth")]
+            if has("--dry"): _args_n.append("--dry")
+            if arg("--pick"): _args_n += ["--pick", arg("--pick")]
+            _args_n += ["--deadline-ms", str(max(120, _left_ms()))]
+            _rc_n, _b_n = _resolve(_args_n)
+            _dn = _parse_json_blob(_b_n) or {}
+            if _rc_n == 0 and _dn.get("ok"):
+                _dn["by_auto"] = "name-first"
+                _dn["layer"] = _find_layer_of(_dn)
+                _dn.setdefault("state", "ok")
+                mark("查找", True, target=nm, src=_dn.get("source"), tier=_dn.get("tier"))
+                return 0, json.dumps(_dn, ensure_ascii=False)
+            # 名字层没拿到唯一目标：退回模板（旧路径），回执会在模板段带 layer=template
+    # 预算守卫：模板这一趟要跑子进程+模板库比对，预算不够就不跑了，直接进后面更快的层
+    #（OCR / 名字层复用），并在回执写 skipped，别让调用方以为「所有层都试过了」。
+    if _left_ms() < 2500 and not arg("--tpl"):
+        _skipped.append("template")
+        _rc_f, _b_f = 2, json.dumps({"ok": False, "layer": "template",
+                                     "why": "预算用完（剩 %dms），跳过模板层" % _left_ms()},
+                                    ensure_ascii=False)
+    else:
+        _rc_f, _b_f = run_py("手眼.py", "find", nm, *(["--window", _w] if _w else []))
+    # 2026-11-28（Lead 实测抓到）：模板库会把「在 A 窗口学的图」套到 B 窗口上，
+    # 且 score 可以高到 0.99——例如 DSH 主窗查「对话」返回桌宠窗口学来的模板坐标，
+    # 偏了 500+px 却是 ok:true。高置信度错答案比报错更危险，所以这里加一道归属校验：
+    # 模板记录的 learned_from 与目标窗口标题对不上时，先问名字层；名字层也拿不到唯一目标就拒绝返回坐标。
+    _d_t = _parse_json_blob(_b_f) or {}
+    # 2026-11-28.22：模板命中也要有分数下限。默认不设（行为不变），调用方嫌不可靠可传 --min-score。
+    _ms_arg = arg("--min-score")
+    if _ms_arg and _rc_f == 0 and _d_t.get("ok"):
+        try:
+            _msf = float(_ms_arg)
+        except Exception:
+            _msf = None
+        _sc_t = _d_t.get("score")
+        if _msf is not None and _sc_t is not None and float(_sc_t) < _msf:
+            _d_t["ok"] = False
+            _d_t["state"] = "refused"
+            _d_t["reason"] = "template_low_score"
+            _d_t["why"] = ("模板匹配分数 %.3f 低于下限 %.3f：不返回这个坐标" % (float(_sc_t), _msf))
+            _d_t["min_score"] = _msf
+            _rc_f = 2
+    _lf_t = str(_d_t.get("learned_from") or "")
+    if _rc_f == 0 and _lf_t and _w:
+        _nrm = lambda s: re.sub(r"\s+", "", str(s or "")).lower()
+        if _nrm(_lf_t) not in _nrm(_w) and _nrm(_w) not in _nrm(_lf_t):
+            _rc_g, _b_g = run_py("目标.py", "resolve", "--by", "auto", "--name", nm, "--window", _w)
+            _d_g = _parse_json_blob(_b_g) or {}
+            if _rc_g == 0 and _d_g.get("ok"):
+                _d_g["template_rejected"] = {"learned_from": _lf_t,
+                                             "box": _d_t.get("box"), "score": _d_t.get("score")}
+                _d_g["note"] = "模板命中的图是在「%s」学的，跨窗口不可信；已改用名字层结果" % _lf_t
+                _d_g.setdefault("state", "ok")
+                mark("查找", True, target=nm, src=_d_g.get("source"))
+                return 0, json.dumps(_d_g, ensure_ascii=False)
+            _d_t["ok"] = False
+            _d_t["state"] = "refused"
+            _d_t["why"] = ("模板命中的图是在「%s」窗口学的（跨窗口），名字层也没找到唯一目标："
+                           "拒绝返回这个坐标，避免点到错误位置" % _lf_t)
+            _d_t["template_rejected"] = {"learned_from": _lf_t, "box": _d_t.get("box"),
+                                         "score": _d_t.get("score")}
+            mark("查找", False, target=nm, src="tpl-crosswindow")
+            return 2, json.dumps(_d_t, ensure_ascii=False)
+    # 2026-11-27（同花顺行情实测）：手眼只走模板，模板库里没有的窗口一律回「没有同名元素」，
+    # 可 UIA 名字树里明明有（语义.py find 能拿到）。默认路径在模板失败后补一次 UIA 名字兜底：
+    # 唯一命中就返回，多个同名照旧不猜、把候选交回去——让「看得见的名字」在统一入口也查得到。
+    if _rc_f != 0 and nm and _w:
+        # 2026-11-28：兜底从 --by uia 改成 --by auto。起因：DSH 主窗查「对话」时模板被
+        # 手眼「跨界面模板不比」拒掉，而 Chromium 的 UIA 名字树是空的（AX 不自开），
+        # 于是 find 明明有 CDP 名字层却回 refused。auto 会按进程先试网页层再退本地，
+        # 覆盖 DSH/Edge 这类窗口；记事本/桌面这类非网页壳零探测，行为不变。
+        # 2026-11-30：不再重跑一次 resolve——上面的 `_dn/_dw` 就是同一组参数的结果，
+        # 直接复用；只有两个都没跑过（模板优先的老路径）才真去问一遍。
+        _d2 = _dn if _dn else (_dw if _dw else {})
+        _rc2 = 0 if (_d2.get("ok") or _d2.get("candidates")) else 2
+        if not _d2 and _left_ms() > 500:
+            _rc2, _b2 = _resolve(["resolve", "--by", "auto", "--name", nm, "--window", _w,
+                                  "--deadline-ms", str(max(120, _left_ms()))])
+            _d2 = _parse_json_blob(_b2) or {}
+        if _d2.get("ok"):
+            _d2["fallback"] = "name-layer"
+            _d2["layer"] = _find_layer_of(_d2)
+            _d2["note"] = "模板库没有/不适用这个窗口；按名字层（auto 判层）唯一命中"
+            mark("查找", True, target=nm, src="uia-name")
+            return 0, json.dumps(_d2, ensure_ascii=False)
+        if _d2.get("candidates"):
+            _d2["fallback"] = "uia-name"
+            _d2["layer"] = _find_layer_of(_d2)
+            _d2["note"] = "模板库没有；UIA 名字有多个同名，不猜，候选交回"
+            mark("查找", False, target=nm, src="uia-name")
+            return _rc2, json.dumps(_d2, ensure_ascii=False)
+    # 2026-11-28：名字层和模板都没拿到，最后看屏幕（OCR）。
+    # 默认开；OCR 一次 2-4 秒，嫌慢就设 SPINE_OCR_FALLBACK=0（--by ocr 仍可显式用）。
+    _ocr_fb = os.environ.get("SPINE_OCR_FALLBACK", "1").strip().lower() not in ("0", "off", "false", "no")
+    if _ocr_fb and _rc_f != 0 and nm and _w:
+        if _left_ms() > 1500:
+            _rc_o, _b_o = _resolve(["resolve", "--by", "ocr", "--name", nm, "--window", _w,
+                                    "--deadline-ms", str(max(200, _left_ms()))])
+            _d_o = _parse_json_blob(_b_o) or {}
+            if _d_o.get("ok"):
+                _d_o["fallback"] = "ocr"
+                mark("查找", True, target=nm, src="ocr")
+                return 0, json.dumps(_d_o, ensure_ascii=False)
+        else:
+            _skipped.append("ocr")
+    _d_last = _parse_json_blob(_b_f) or {}
+    _d_last = _apply_min_score(_d_last)
+    _rc_last = 0 if (_d_last.get("ok") and _rc_f == 0) else (_rc_f or 2)
+    # 2026-11-28.58：find 失败也要给下一步。之前这里只回 reason:"failed"，
+    # 干净会话拿到「没有同名元素」就只能自己乱试——跟 click/key 的拒绝保持一致。
+    if _rc_last != 0:
+        if not _d_last.get("next"):
+            _d_last.setdefault("reason", "target_missing")
+            _d_last["next"] = ("名字换成界面里真实的字（含标点/空格都可能不同）；"
+                               "网页用 --by web --selector，自绘区用 --by ocr，控件树用 --by uia 或 elements 看候选")
+            _d_last["next_cmd"] = "python 脊髓统.py find --window <窗口标题片段> --name <更精确的名字> --by auto"
+        # 2026-11-29：失败时顺手扫一眼——把窗口里认得出的字递回去，比让人对着
+        # 「没有同名元素」自己编名字强。她原话：「找不到可以先看或者扫描」。
+        if _w and _left_ms() > 2500:
+            try:
+                _sc_items, _sc_meta = _scan_window_text(_w, want=nm)
+                if _sc_items:
+                    _d_last["scan"] = {
+                        "n": (_sc_meta or {}).get("n"),
+                        "ms": (_sc_meta or {}).get("ms"),
+                        "via": (_sc_meta or {}).get("via"),
+                        "items": [{"text": x["text"], "at": x["center"]} for x in _sc_items],
+                    }
+                    _d_last["scan_note"] = ("视觉扫描（不是控件树）：这些是窗口里认得出的字，"
+                                            "挑一个准确的再 find；扫一次约 2-4 秒")
+                elif _sc_meta and _sc_meta.get("err"):
+                    # 扫不出来也得说清为什么（找不到窗口/OCR 失败），不能静默——
+                    # 静默失败等于扫了个寂寞，调用方还以为「窗口里就是没字」。
+                    _d_last["scan_err"] = str(_sc_meta["err"])[:160]
+            except Exception as _sc_e:
+                _d_last["scan_err"] = repr(_sc_e)[:160]
+        else:
+            _skipped.append("scan")
+    _d_last["elapsed_ms"] = int((time.perf_counter() - _t_find0) * 1000)
+    _d_last["deadline_ms"] = _budget_ms
+    if _skipped:
+        _d_last["skipped"] = _skipped
+    mark("查找", _rc_last == 0, target=nm)
+    # 2026-12-14 债 core-find-gate-twice：**这里不再判**。2026-12-05 fix-4 加这一道是因为
+    # 「find 主路直接 return，绕过 main() 末尾的统一出口」——但出口早就补上了（main() 里
+    # `if _cmd0 == "find"` 那段），于是同一份回执被判两遍、rc=9 的归一也写两份。
+    # 两份还不完全等价：这里读主路的 `nm`，出口读 `--name`（含 `--text` 别名）。
+    # 关卡本身有副作用（读窗口/抓帧/写证据），判两遍＝成本翻倍。
+    # 判决与翻红统一由出口做；主路只把回执原样交出去。
+    return _rc_last, json.dumps(_d_last, ensure_ascii=False)
+
+
+def _cmd_click(cmd):
+    """`click` 执行段（2026-12-14 core-main-impl-god-if 十六层从 _main_impl 抽出）。
+
+    619 行、外部依赖只有 cmd。注意 `_main_impl` 里它前面还有一段 `if cmd == "click"`
+    （:11987-12280，294 行）是**半开结构**：解析出坐标后 `argv += [...]` 让后面的公共尾段
+    去执行，自己不 return。本函数是那个公共尾段的 click 版——两段合起来才是一次 click。
+    """
+    # 2026-11-21 修（D7）：原来「画面变 或 焦点变」都算成功，点窗口空白处也 ok:true。
+    # 新判据：像素变 或 该坐标上的控件身份变了 才算成功；只有焦点变不算。
+    _cx, _cy = int(arg("--x")), int(arg("--y"))
+    _want_win = str(arg("--window", "") or "").strip()
+    # 2026-11-23（动作模型落地）：前置统一抽成 guard_common——rclick/dbl/drag/scroll 共用同一份。
+    # 判决集合与顺序对 click 完全保持旧样：置前 → 让位闸 → --rel → 弹窗覆盖 → 落点归属 → 控件类型 → 桌面 → dry。
+    _rc_g, _gc = guard_common(_cx, _cy, _want_win, has("--rel"),
+                              allow_covering=has("--allow-covering"), verb="click")
+    if _rc_g:
+        return _rc_g, json.dumps(_gc, ensure_ascii=False)
+    _cx, _cy = _gc["cx"], _gc["cy"]
+    _wcls, _wtitle = _gc["window_class"], _gc["window_title"] or ""
+    _before0, _ctype0 = _gc["control_before"], _gc["control_type"]
+    _type_ok, _is_leaf = _gc["type_clickable"], _gc["is_leaf"]
+    _dry = has("--dry")
+    if _dry:
+        mark("点击", True, dry=True)
+        _d6 = {
+            "ok": True, "dry": True, "at": [_cx, _cy],
+            "window_class": _wcls, "window_title": _wtitle[:40], "would_click": True,
+            "effect": None,   # 预演没有真实效果；判成功要真点后看 effect 与界面回读
+            "effect_note": "dry：只回执落点，不产生效果",
+            "control_type": _ctype0, "type_clickable": _type_ok, "is_leaf": _is_leaf,
+        }
+        for _k in ("popup_dismissed", "would_dismiss", "would_focus"):
+            if _gc.get(_k):
+                _d6[_k] = _gc[_k]
+        _attach_owner_busy(_d6)
+        # 2026-11-27（lead）：把 guard 的耗时/来源透出来（改前改后能直接对照）
+        for _k in ("control_from", "control_ms", "guard_ms"):
+            if _gc.get(_k) is not None:
+                _d6[_k] = _gc[_k]
+        if _getg("_RES_CLICK"):
+            _d6["resolved"] = _getg("_RES_CLICK")
+        _d6["channel"] = "cdp" if ((_getg("_RES_CLICK") or {}).get("by") == "web") else "win32"
+        _attach_handle(_d6)
+        return 0, json.dumps(_d6, ensure_ascii=False)
+    # 2026-11-26（剪辑师报的存疑）：叠加窗口时可能点到别的窗口。点前记下目标句柄与
+    # 「当时已经在的顶层窗口」，点后看前台还是不是它——新弹出的对话框不算错，
+    # 前台换成点前就存在的另一个窗口才是「点错了」。
+    _tgt_h = _hwnd_for_title(_want_win) if _want_win else 0
+    if not _tgt_h:
+        # 2026-12-02（t12 ② / t6 审 H-3）：不给 --window 时这里原来是 0，下面
+        # _screen_rect_uncovered(0, _box) 恒判「被压住」→ pixel_changed 恒 false，
+        # note 还把原因写成「被别的窗口压住」——效果为真却判 no_effect（t5 P2 同类）。
+        # guard_common 算落点归属时早就知道窗口句柄，拿它顶上。
+        try:
+            _tgt_h = int((_gc or {}).get("window_hwnd") or 0)
+        except Exception:
+            _tgt_h = 0
+    _pre_hw = _top_hwnds()
+    # 2026-12-05（C2 身份）：点前先把这个窗口的身份（pid/hwnd/title/build）记下来。
+    # 没给 --window 时用落点最上层窗口顶上——不然这里 0，判据那边只能判「身份缺失」。
+    try:
+        _id_hw = _tgt_h or _root_window_at(_cx, _cy) or 0
+        _id_pre = _ident_of_hwnd(_id_hw)
+    except Exception:
+        _id_pre = {}
+    # 2026-12-05（节点 4182 C1/C2/C4）：
+    #  C1 身份期望只从独立信源（侧车 instance.json）拿，实际另用 Win32 读——同一次解析不许
+    #     自己给自己当期望（复审：旧代码 identity_expected = identity_actual = _id_pre，恒绿）。
+    #  C2 记下点前窗口活没活、点后还活不活，判据才能把「点完窗口被销毁」与「点错了」分开。
+    #  C4 nonce 由调用方传（--expect-nonce），点前先记被点对象的行，点后再读一次——行必须是
+    #     它自己写出来的，判据不许自造。
+    _exp_inst = str(arg("--expect-instance") or "").strip()
+    _exp_build = str(arg("--expect-build") or "").strip()
+    _expect_nonce = str(arg("--expect-nonce") or "").strip()
+    # 2026-12-05 fix-4（指挥者裁定 1/3）：no_effect 是调用方声明的期望证据，判据只读不算。
+    _expect_no_effect = bool(has("--expect-no-effect"))
+    _sq = {}
+    try:
+        _贴身份期望(_sq, _exp_inst, _exp_build, _id_hw)
+    except Exception as _esq:
+        _sq["sidecar_status"] = "missing"
+        _sq["identity_expected_source"] = "解析出错：%s" % str(_esq)[:100]
+    try:
+        _alive_before = bool(_win_alive(_id_hw))
+    except Exception:
+        _alive_before = False
+    _nonce_hw = 0
+    _rows_before = []
+    # 2026-11-23：动作.ps1 不回 changed，像素变化自己量（否则 pixel_changed 恒 False）
+    # 2026-12-06 fix-2（C3）：不夹 0——见 _intersect_screen；负坐标是真实坐标
+    _box = _intersect_screen((int(_cx) - 80, int(_cy) - 60, int(_cx) + 80, int(_cy) + 60))
+
+    _ph0, _img0 = _hash_region(_box)
+    # 2026-11-28（状态差当证据）：点前拍一帧状态快照（前台/顶层窗口数/目标标题/窗口整幅）
+    _st0 = _snap_state(_tgt_h or _fg_hwnd())
+    _chain_before = control_chain_at(_cx, _cy)
+    _before = _chain_before[-1] if _chain_before else control_at(_cx, _cy)
+    _fi0 = focused_info() or ""
+    # C4（2026-12-05 节点 4182）：nonce 差分看的是「被点对象自己写出来的行」——
+    # 点前先把它的正文按行记一份基线，点后再读；判据只认「行数变多且新行里出现调用方给的 nonce」。
+    if _expect_nonce:
+        try:
+            _ncand = int((_before or {}).get("hwnd") or 0) if isinstance(_before, dict) else 0
+        except Exception:
+            _ncand = 0
+        _nonce_hw, _rows_before = _文本面_重试(_ncand or _id_hw, _id_hw)
+        _nonce_hw = int(_nonce_hw or 0)
+    # 2026-11-28.24：--elem-state 点前读控件自己的状态（选中/展开/开关/值）。
+    # 只读；找不到控件或超预算就不记，不影响点击。
+    _es0, _esm = None, None
+    _nmx = str((_getg("_RES_CLICK") or {}).get("name") or "")
+    if has("--elem-state") and _nmx:
+        try:
+            import 元素状态 as _esm
+            _ec6, _ew6 = _esm.find_control(_tgt_h or _fg_hwnd(), _nmx, budget_ms=800)
+            if _ec6 is not None:
+                _es0 = _esm.state_of(_ec6)
+        except Exception as _ee6:
+            _es0, _esm = None, None
+    _rb6 = _repeat_guard("click", _cx, _cy)
+    if _rb6:
+        _rb6["contract"] = _receipt_api_version()
+        return 1, json.dumps(_rb6, ensure_ascii=False)
+    rc6, b6 = run_motor("-Action", "click", "-X", str(_cx), "-Y", str(_cy))
+    mark("点击", rc6 == 0, at=[_cx, _cy])
+    # 2026-12-01.4：--settle 让调用方自己决定回读延迟（默认为空＝老的 0.2s + 慢响应 0.45s），
+    # --lite 只比落点区域、不抓整窗快照。两者都只是「看得多细」的旋钮，判定逻辑不变。
+    _settle_ms = 0
+    try:
+        _settle_ms = int(str(arg("--settle", "0")) or 0)
+    except Exception:
+        _settle_ms = 0
+    _lite = has("--lite")
+    # 2026-12-01（t4 性能第二刀）：原来是「先死等 200ms，再截一次」，等的是「界面可能还没反应」。
+    # 改成「先看一眼，没变就隔 25ms 再看，直到看见变化或用满预算」——
+    # 判据一个没动（还是同一个 box 的 md5 前后比），只是不再为已经发生的变化多等。
+    # 预算上限仍是原来的值（默认 200ms，--settle N 就用 N），所以最坏情况跟改前一样。
+    _settle_budget = _settle_ms or 200
+    _t_s0 = time.perf_counter()
+    _ph1, _img1 = _hash_region(_box)
+    _polls = 1
+    # 2026-12-02（t6 审 B2）：早退不能「第一帧有差异就算」——那等于把采样时刻从 T+200
+    # 挪到 T+0，动画中间帧、焦点框淡入、1px 抗锯齿都会被算成「变了」，判据真被放宽了。
+    # 现在的规则：看见差异之后，**必须连续两帧 hash 一致**才算稳定（settled），用稳定帧
+    # 当末帧；一直不稳定就把预算走满，末帧照实当末帧，并在回执里标 settle_confirmed=false。
+    _settle_confirmed = False
+    _prev_ph = None
+    while True:
+        _used = (time.perf_counter() - _t_s0) * 1000.0
+        _left = _settle_budget - _used
+        if _ph0 and _ph1 and _ph0 != _ph1:
+            if _prev_ph is not None and _ph1 == _prev_ph:
+                _settle_confirmed = True
+                break
+        if _left <= 0:
+            break
+        time.sleep(min(25.0, max(1.0, _left)) / 1000.0)
+        _prev_ph = _ph1
+        _ph1, _img1 = _hash_region(_box)
+        _polls += 1
+    _settle_used = int(round((time.perf_counter() - _t_s0) * 1000.0))
+    _chain_after = control_chain_at(_cx, _cy)
+    _after = _chain_after[-1] if _chain_after else control_at(_cx, _cy)
+    mark("回读", True, after=_after)
+    d6 = _last_json(b6)
+    if isinstance(d6, dict) and _sq:
+        d6.update(_sq)
+    # C2/C4（2026-12-05 节点 4182）：点完立刻问三件事——
+    #   窗口还活着吗（点完被销毁＝成功终态的一种，不能和「点错了」混）；
+    #   这次点击本身返回 ok 吗（只认动作层回执，不看判据自己推的结论）；
+    #   被点对象有没有新写出一行带 nonce 的正文（自证循环的解法：nonce 由调用方给）。
+    try:
+        _alive_after = bool(_win_alive(_id_hw))
+    except Exception:
+        _alive_after = False
+    if isinstance(d6, dict):
+        d6["window_alive_before"] = bool(_alive_before)
+        d6["window_alive_after"] = _alive_after
+        d6["click_returned_ok"] = bool(rc6 == 0)
+        d6["window_gone"] = bool(_alive_before and rc6 == 0 and not _alive_after)
+        if _expect_nonce:
+            d6["nonce"] = _expect_nonce
+            d6["nonce_hwnd"] = _nonce_hw
+            d6["diff_rows_before"] = _rows_before
+            try:
+                # 2026-12-05（节点 4182 C4）：读被点对象写出来的行要给它一点时间——
+                # 实测点完立刻读会撞上控件「清空→写入」的中间态，读成 0 行。
+                # 这里只重试**读**，不重试动作；最多 6 次、间隔 150ms，并把次数记进回执。
+                _ra, _nhw2, _npolls = [], int(_nonce_hw or 0), 0
+                for _k in range(6):
+                    _nhw2, _ra = _文本面(int(_nonce_hw or 0), _id_hw)
+                    _npolls += 1
+                    if _ra and any(str(_expect_nonce) in str(x) for x in _ra):
+                        break
+                    time.sleep(0.15)
+                d6["nonce_hwnd"] = int(_nhw2 or _nonce_hw or 0)
+                d6["diff_rows_after"] = _ra
+                d6["nonce_polls"] = _npolls
+            except Exception as _ena:
+                d6["diff_rows_after"] = []
+                d6["nonce_error"] = str(_ena)[:120]
+    if isinstance(d6, dict):
+        for _k in ("control_from", "control_ms", "guard_ms"):
+            if _gc.get(_k) is not None:
+                d6[_k] = _gc[_k]
+    # 2026-11-27：回执带一行 channel——cdp＝走页面坐标投递，win32＝真实鼠标/消息
+    if isinstance(d6, dict):
+        _by6 = (_getg("_RES_CLICK") or {}).get("by")
+        d6["channel"] = "cdp" if (_by6 == "web" or d6.get("click_via") == "cdp") else "win32"
+    # 2026-11-26：点完看一眼前台窗口是不是目标（叠加窗口/多标签记事本时最容易点错）
+    try:
+        _fg1 = _fg_hwnd()
+        d6["fg_after"] = _fg1
+        if _tgt_h:
+            d6["window_hwnd"] = _tgt_h
+            d6["fg_is_target"] = bool(_fg1 == _tgt_h)
+            if rc6 == 0 and _fg1 and _fg1 != _tgt_h:
+                if _fg1 in _pre_hw:
+                    d6["clicked_other_window"] = True
+                else:
+                    d6["fg_after_is_new"] = True
+    except Exception as _efg:
+        d6["fg_check_error"] = str(_efg)[:80]
+    if _ph0 and _ph1:
+        d6["changed"] = (_ph0 != _ph1)
+        d6["hash_before"] = _ph0
+        d6["hash_after"] = _ph1
+    # 2026-12-02（t6 审 B1）：落点那 160×120 也是**屏幕**像素。若这块屏幕被别的窗口压住
+    # （HUD/浮层/--allow-covering），比的就不是目标的像素。先问一句「这块凭什么是它的」。
+    # 2026-12-02（t15 / t9 审 H-2）：不再问「这块矩形有没有被压」，改问
+    # 「变化的那几个像素最顶层是谁」。整窗那一路要等 _st1 出来才知道哪儿变了，见下面。
+    _box_own = _pixel_area_verdict(_img0, _img1, _box, _tgt_h)
+    _box_trust = _box_own.get("trusted")
+    _box_detail = _box_own
+    _win_trust, _win_detail = None, None
+    pixel_changed_raw = bool(d6.get("changed"))
+    if not _tgt_h:
+        # 2026-12-02（t12 ②）：没有目标窗口时，屏幕像素差证明不了任何事。写 false
+        # 等于冒充「测过、没变」——写 null + 说清没测，让读回执的人自己判。
+        pixel_changed = None
+        d6["pixel_changed_source"] = "no_window"
+        d6["pixel_area_trusted"] = False
+        d6["pixel_changed_note"] = ("没有目标窗口，落点屏幕像素没测"
+                                    "（raw 只是屏幕差值，不能证明是目标窗口的变化）")
+    else:
+        pixel_changed = px_changed(pixel_changed_raw, _box_trust)
+        _box_trunc = bool(_box_own.get("truncated"))
+        d6["pixel_changed_source"] = px_source(_box_trust, _box_trunc)
+        # 2026-12-02（t19 ①）：没查到底就写 null，不写 False——False 会被读成「查过、不是目标」
+        d6["pixel_area_trusted"] = px_area_trusted(_box_trust, _box_trunc)
+        d6["pixel_owners"] = _box_own
+        d6["pixel_knobs"] = _box_own.get("knobs")
+        if _box_trunc:
+            d6["pixel_truncated"] = True
+            d6["pixel_changed_note"] = ("落点这块像素变了，但归属没查到底"
+                                        "（%s）——这一枪的屏幕像素既不当证据、也不当反证"
+                                        % str(_box_own.get("why") or "")[:200])
+        elif pixel_changed_raw and _box_trust is not True:
+            d6["pixel_changed_note"] = ("落点这块像素变了，但变化的采样点最顶层不全属目标窗口"
+                                        "（%s）——这次屏幕像素不当目标的证据"
+                                        % str(_box_own.get("why") or _box_own.get("verdict"))[:160])
+    d6["pixel_changed"] = pixel_changed
+    d6["pixel_changed_raw"] = pixel_changed_raw
+    _ev_mirror(d6, "pixel")
+    # 2026-11-28（状态差当证据）：落点像素之外，再看「界面结构」和「窗口整幅」变没变。
+    # 起因：静区动作（点画布/点空白但远处面板更新）只比 160×120，被判 no_effect；
+    # 反过来，光标闪烁又会让整幅比较误报——所以整幅要过 _img_diff 的双判据。
+    # 2026-12-01：整窗快照一次约 600ms（实测同一动作：默认 2167ms / --lite 902ms）。
+    # 落点 160×120 已经看见变化时，再抓整窗等于花钱证明一件已经知道的事——跳过。
+    # 只有落点没变，才需要整窗去排「变化是不是发生在别处」。便宜的证先拿，贵的证只为排除疑点付。
+    _spot_changed = bool(_ph0 and _ph1 and _ph0 != _ph1)
+    _st1 = _st0 if (_lite or _spot_changed) else _snap_state(_tgt_h or _st0.get("fg") or _fg_hwnd())
+    if isinstance(d6, dict):
+        d6["settle_ms"] = _settle_ms
+        d6["settle_used_ms"] = _settle_used
+        d6["settle_polls"] = _polls
+        d6["settle_confirmed"] = bool(_settle_confirmed)
+        d6["settle_end_ms"] = _settle_used
+        if not _settle_confirmed:
+            d6["settle_note"] = "预算内没拿到连续两帧一致：末帧仍按实测用，但不算「已稳定」"
+        d6["lite"] = _lite
+    _skip_full = bool(_lite or _spot_changed)
+    if isinstance(d6, dict) and _skip_full:
+        d6["window_diff_skipped"] = ("落点已看见变化，没做整窗比较（省约 600ms）"
+                                     if _spot_changed else "--lite：只比落点区域")
+    # 2026-12-01（t2）：先算出「落点附近」在缩略图里是哪一块，diff 才能分区。
+    _hw_diff = _tgt_h or _st0.get("fg")
+    _near_win = _near_thumb_box(_st0.get("win_px") or _st1.get("win_px"),
+                                _hw_diff, _cx, _cy)
+    _near_scr = _near_thumb_box(_st0.get("scr_px") or _st1.get("scr_px"), _hw_diff, _cx, _cy)
+    _wdiff = _img_diff(_st0.get("win_px"), _st1.get("win_px"), near=_near_win)
+    _sf = _state_diff(_st0, _st1)
+    # 2026-12-01：屏幕那一路单独比一次，两路取或。（原因见 _thumb_screen 注释：
+    # PrintWindow 拍不到 WinUI/XAML 弹层，点开菜单却报 changed_px:0。）
+    _wdiff_scr = _img_diff(_st0.get("scr_px"), _st1.get("scr_px"), near=_near_scr)
+    # 2026-12-02（t15）：整窗屏幕路也换成「变化像素问归属」，跟落点那一路同一把尺。
+    _win_own = _pixel_area_verdict(_st0.get("scr_px"), _st1.get("scr_px"),
+                                   _win_rect(_hw_diff) if _hw_diff else None, _hw_diff)
+    _win_trust = _win_own.get("trusted")
+    _win_detail = _win_own
+    # 2026-12-02（t6 审 B1）：整窗判据只认 PrintWindow。屏幕那一路只在「窗口矩形确实
+    # 没被压住」时才并入分区报告；不进 window_changed，永远不进 ok 判据。
+    window_changed = bool(_wdiff.get("significant"))
+    _scr_changed = bool(_wdiff_scr.get("significant"))
+    state_changed = bool(_sf) or bool(d6.get("elem_state_fields"))
+    d6["window_changed"] = window_changed
+    d6["window_changed_source"] = "printwindow"
+    d6["window_changed_screen"] = _scr_changed
+    d6["window_screen_trusted"] = (_win_trust is True)
+    d6["window_screen_detail"] = _win_detail if _win_trust is not True else None
+    d6["window_screen_owners"] = _win_own
+    _wdiff_use = _wdiff if _wdiff.get("significant") else (
+        _wdiff_scr if (_win_trust is True and _wdiff_scr.get("significant")) else _wdiff)
+    _wbb = _wdiff_use.get("bbox") or None
+    _wcen = _diff_center_screen(_wdiff_use, _hw_diff)
+    d6["window_diff"] = {"ratio": _wdiff.get("ratio"), "changed_px": _wdiff.get("changed_px"),
+                         "bbox": _wbb, "center": _wcen}
+    d6["window_diff_screen"] = {"ratio": _wdiff_scr.get("ratio"),
+                                "changed_px": _wdiff_scr.get("changed_px"),
+                                "significant": bool(_wdiff_scr.get("significant"))}
+    # 2026-12-01（t2）：把「落点附近有变化」和「落点之外有变化」分开报。
+    # 旧版只有一个 diff_far_from_target：菜单在别处展开、标题栏刷新、落点内真变了三种
+    # 情况被打成同一个 true，回执于是照着 far 喊「先怀疑坐标偏了」——点击其实是对的。
+    _drep = _diff_report(_wdiff, _hw_diff, _cx, _cy)
+    if _win_trust is True:
+        # 屏幕路报告只在「变化的像素都属目标」时并入；否则它指的是别人的窗口
+        _drep = _diff_merge(_drep, _diff_report(_wdiff_scr, _hw_diff, _cx, _cy))
+    else:
+        d6["diff_regions_note"] = "整窗屏幕路被遮挡，part 报告只用 PrintWindow 一路"
+    d6["diff_regions"] = _drep
+    d6["diff_near_target"] = bool(_drep.get("near") and _drep["near"].get("significant"))
+    d6["diff_far_from_target"] = bool(_drep.get("far") and _drep["far"].get("significant"))
+    if _drep.get("far") and _drep["far"].get("center"):
+        d6["diff_center"] = _drep["far"]["center"]
+        d6["diff_distance"] = _drep["far"]["distance"]
+    if _drep.get("near") and _drep["near"].get("center"):
+        d6["diff_near_center"] = _drep["near"]["center"]
+        d6["diff_near_distance"] = _drep["near"]["distance"]
+    if _spot_changed and not d6["diff_near_target"]:
+        # 整窗比较被跳过时（落点已经看见变化），落点附近的变化用便宜证据补上——
+        # 不能因为「没抓整窗」就说落点附近没动。
+        d6["diff_near_target"] = True
+        d6["diff_near_source"] = "spot"
+    d6["state_fields"] = _sf
+    d6["state_before"] = {"fg": _st0.get("fg"), "wins": _st0.get("wins"),
+                          "title": (_st0.get("title") or "")[:40]}
+    d6["state_after"] = {"fg": _st1.get("fg"), "wins": _st1.get("wins"),
+                         "title": (_st1.get("title") or "")[:40]}
+    # 2026-11-28.24：点后同一控件再读一次，只报真变了的字段（比像素硬）。
+    if _es0 is not None and _esm is not None:
+        try:
+            _ec7, _ew7 = _esm.find_control(_tgt_h or _st1.get("fg") or _fg_hwnd(), _nmx, budget_ms=800)
+            if _ec7 is None:
+                # 点完找不回同一个控件（导航展开把它重建了这类）：不拿空状态去比，
+                # 否则会报成「enabled/focusable 从 True 变 null」，看着像控件坏了。
+                d6["elem_state_after"] = None
+                d6["elem_state_why"] = "点后找不回这个控件：%s" % (str(_ew7)[:60],)
+            else:
+                _es1 = _esm.state_of(_ec7)
+                _edf = _esm.diff(_es0, _es1)
+                d6["elem_state_fields"] = list(_edf.keys())
+                if _edf:
+                    d6["elem_state"] = _edf
+        except Exception as _ee7:
+            d6["elem_state_error"] = str(_ee7)[:80]
+    _chain_moved = bool(_chain_before) and bool(_chain_after) and (_chain_before != _chain_after)
+    ident_changed = bool(_before) and bool(_after) and (_before != _after) or _chain_moved
+    focus_only = bool(d6.get("focus_changed")) and not pixel_changed and not ident_changed
+    # 2026-11-21 修（D7 二次，她实测发现）：点「本来就聚焦的输入框」不该判失败——
+    # 输入框里早等着光标，点它只是把插入点挪进去，画面天然不变、控件身份也不变。
+    # 上一版把这类点法一律判 ok:false，等于把「点中了但没变化」误判成没点中。
+    # 判据：坐标上本来就是可输入控件（Edit/Document）且点完焦点确实落在输入控件里 → 算点中。
+    # 2026-11-22（#48d0ac 四，实测「点中输入框却报 ok:false」）：
+    # 原来要求 control_at 本身就是 Edit——但 Electron/Chromium 的网页画布在 UIA 里是
+    # GroupControl，输入框只出现在焦点控件里。判据改成：点后焦点落在可输入控件，
+    # 且（落点在该控件矩形内 或 点前落点上就是可输入控件）。
+    _rect_f, _fi = focused_rect()
+    _fi = _fi or ""
+    _typed_before = ("Edit" in (_before or "")) or ("Document" in (_before or ""))
+    _focus_is_typed = ("Edit" in _fi) or ("Document" in _fi)
+    _point_in_focus = point_in_rect(_rect_f, _cx, _cy)
+    # 2026-12-02（t14）：原来只要「焦点在 Edit 里」就算点中了输入框——记事本里焦点
+    # 一直停在正文 Edit，点「最大化」按钮时也是它，于是 why 写成「点中了输入框」，
+    # 而 control_before 明明是 ButtonControl:最大化。判据补上「落点本身落在该控件矩形内」。
+    # 2026-12-02（t14，第二次收）：上面那版用「点后」的 Edit 矩形判落点——点「最大化」
+    # 之后 Edit 撑满整屏，落点就「在输入框里」了，why 照样写「点中了输入框」。
+    # 判据只能看「点之前落点上是什么」：点前就是 Edit/Document 才算点中输入框。
+    _into_typed = bool(rc6 == 0 and _focus_is_typed and _typed_before)
+    # 2026-11-22（#cddedc 剪辑线报的边界）：点列表项时焦点从搜索框移到该项、画面与控件身份都不变。
+    # 放宽，但只认「焦点落到的正是落点上的那个控件」——类型相同、名字互为前缀。
+    # 不认「只要焦点变了」（那会把点空白也算成功）。
+    # 2026-12-14（债 core-same-control-duplicate）：这里原来内嵌一份同职责的局部函数，
+    # 与模块级 _same_ctrl（:4691，dbl 的焦点判据用）逐字相同。同一套「焦点是否落在落点
+    # 控件上」判两次、两份实现，改一处另一处就悄悄不一致——现在只调模块级那一个。
+    # 焦点落在「落点控件链」上的任意一层都算命中（按钮里的文字标签/列表项都覆盖）
+    _focus_is_at_point = bool(rc6 == 0 and _fi and any(_same_ctrl(_fi, c) for c in _chain_after))
+    d6["focused_before"] = _fi0
+    d6["focused_after"] = _fi
+    d6["focus_rect"] = list(_rect_f) if _rect_f else None
+    d6["point_in_focus"] = _point_in_focus
+    d6["focus_is_at_point"] = _focus_is_at_point
+    d6["into_input"] = _into_typed
+    d6["at"] = [_cx, _cy]
+    d6["expect_no_effect"] = _expect_no_effect
+    # 判无变化 靠它自己抓这块矩形，不再靠执行器自报的 no_change。
+    d6["target_rect"] = list(_box) if _box else None
+    d6["control_before"] = _before
+    d6["control_after"] = _after
+    d6["control_chain_before"] = _chain_before
+    d6["control_chain_after"] = _chain_after
+    d6["control_type"] = _ctype0
+    d6["type_clickable"] = _type_ok
+    d6["is_leaf"] = _is_leaf
+    # 2026-11-28（状态差）：落点像素没变，但窗口整幅或界面状态变了，也算这次动作有落地证据。
+    _changed_any = bool(pixel_changed or window_changed or state_changed)
+    d6["changed_any"] = _changed_any
+    # 2026-12-14 债 core-verdict-helpers-bypassed：**顺序固定成「先 effect 再一次 ok」**。
+    # 原来这里是「click_verdict 赋一次 ok → 80 行后用 _点击ok 覆盖」，而中间那段 why 文案
+    # 读的是被覆盖前的值——同一份「点成没点成」算两遍，前一次的 why 直接丢了。
+    # effect 只做观察记录（screen>ident>focus>none），不参与 ok 判定（原注释保留在这里）。
+    # 起因：按名字点 DSH 侧栏，坐标对、CDP 也真投递了，但点击被一层 overlay 吃掉——
+    # 只有 changed/focus 这些观察值，读回执的人分不出「点中了但界面本来就这状态」和
+    # 「点空了/被挡住」。
+    if pixel_changed:
+        d6["effect"] = "screen"
+    elif window_changed:
+        d6["effect"] = "screen_elsewhere"
+    elif state_changed:
+        d6["effect"] = "state"
+    elif ident_changed:
+        d6["effect"] = "ident"
+    elif _focus_is_at_point or _into_typed:
+        d6["effect"] = "focus"
+    else:
+        d6["effect"] = "none"
+    d6["ident_changed"] = bool(ident_changed)
+    # 2026-12-14：把喂给判决的实参原样记进回执。
+    # 为什么：G8 想验「main() 有没有把实参喂对」，但它走抓屏、要构造十余份假状态才能
+    # 让 ok 走到目标分支；有了这个字段，测试只需断言 verdict_args 与场景语义一致，
+    # 不必再靠像素/焦点去反猜判决吃到了什么。
+    d6["verdict_args"] = {
+        "pixel_changed": bool(_changed_any),
+        "ident_changed": bool(ident_changed),
+        "focus_only": bool(focus_only),
+        "into_typed": bool(_into_typed),
+        "focus_is_at_point": bool(_focus_is_at_point),
+        "rc_ok": bool(rc6 == 0),
+        # 2026-12-14：pixel_changed 是三个分量的或（:12444），只记合成值锁不住算式——
+        # 算式将来改坏，字段仍会忠实记下错值。三个分量一起记。
+        "from": {"spot": bool(pixel_changed), "win": bool(window_changed),
+                 "state": bool(state_changed)},
+    }
+    # **唯一判决入口**：click / rclick / dbl 一律走 _点击ok（verb 自带的补充证据经 extra_ok 传进来）。
+    d6["ok"] = _点击ok(d6, rc6, pixel_changed=_changed_any, ident_changed=ident_changed,
+                       focus_only=focus_only, into_typed=_into_typed,
+                       focus_is_at_point=_focus_is_at_point)
+    # 2026-11-26：前台落到了点前就存在的另一个窗口 → 明确判失败（她截图那次的真因）
+    if d6.get("clicked_other_window") and d6.get("ok"):
+        d6["ok"] = False
+        d6["why"] = ("点完前台变成了另一个已存在的窗口（hwnd %s，目标 %s）：很可能点到了叠在上面的窗口，"
+                      "不是目标窗口吃了这次点击") % (d6.get("fg_after"), d6.get("window_hwnd"))
+    # 2026-12-05 fix-4（指挥者裁定 1/2）：effect=none 的说明必须排在失败文案之前——
+    # _点击ok 在 effect=none 时给 True（画布/背景点击常态），落到下面的「画面没变…」分支就写错了。
+    if rc6 == 0 and d6.get("effect") == "none" and d6.get("ok"):
+        d6["why"] = ("点了，画面/控件身份/焦点都没变（effect=none）。画布/背景点击本来就这样，"
+                     "ok 保持 True；要证明「确实不该变」请传 --expect none，由判据自己抓帧判"
+                     "绿/未验证（不传＝未验证，不是失败）")
+    elif rc6 == 0 and not d6["ok"]:
+        if _focus_is_typed and not _point_in_focus:
+            d6["why"] = "焦点在可输入控件上，但落点不在它的矩形内（点在边框/空白上）：不算点中输入框"
+        else:
+            d6["why"] = ("画面没变、该坐标上的控件也没变" + ("，只有焦点变了（不能算点中了）" if focus_only else "") +
+                         "：这个坐标可能落在空白处，或目标没响应（窗口整幅与界面状态也没变）")
+    elif rc6 == 0 and _into_typed:
+        d6["why"] = ("点中了输入框（输入框不随点击改变画面），焦点已落在可输入控件内"
+                     + ("，落点也在它的矩形里" if _point_in_focus else ""))
+    elif rc6 == 0 and _focus_is_at_point:
+        d6["why"] = "点中了：焦点落到的正是落点上的那个控件（画面与控件身份不变也算，如列表项/按钮）"
+    elif rc6 == 0 and d6.get("ok"):
+        # 2026-12-02（t14）：画面/身份变了就点中了，但为什么没走上面两条要说清，
+        # 免得 why 空着让人以为「反正 ok 了」。
+        d6["why"] = ("点中了：画面有变化（pixel_changed=%s，ident_changed=%s）。落点上点前是 %s，"
+                      "点后焦点在 %s——不是输入框，别按输入框读这条回执"
+                      % (bool(pixel_changed), bool(ident_changed), _before or "-", _fi or "-"))
+    if d6["effect"] == "none" and str(d6.get("control_type") or "").lower() in ("menuitem", "menu", "menubaritem"):
+        # 2026-12-01 实测：旧版 Win32 记事本「编辑」展开后点「查找」，mouse_event 与 SendInput
+        # 都点不动、菜单既不触发也不关；键盘（Alt+E 再按 F）能响应。已展开的菜单由 Windows
+        # 菜单循环接管，合成点击进不去——这不是坐标问题，别让人照着"坐标偏了"去返工。
+        d6["effect_hint"] = ("目标是菜单项，鼠标点上去没反应：菜单展开后由 Windows 菜单循环接管，"
+                             "合成点击（mouse_event / SendInput 都验过）进不去。"
+                             "改用键盘：Alt+<菜单助记键> 展开，再按项助记键（编辑→Alt+E，查找→F）。"
+                             "另：UIA 给的菜单项矩形实测会偏一行（旧版记事本偏约 26px），"
+                             "要拿它点之前先用截图核一遍。")
+        d6["known_limit"] = "menu_click"
+    if d6.get("diff_far_from_target"):
+        # 2026-12-01（t2）：落点之外确实有变化——但「远处有变化」和「坐标偏了」是两件事。
+        # 这里只报观察到的事实 + 三种可分辨的成因，不下「你点错了」的结论；
+        # 落点附近有没有变化由 diff_near_target 单独回答，两者不再挤在一个 far 标志里。
+        _dc = d6.get("diff_center")
+        _dd = d6.get("diff_distance")
+        _fkind, _fcls = _far_kind(_drep, d6)
+        if _fcls:
+            d6["diff_far_class"] = _fcls
+        if d6.get("diff_near_target"):
+            d6["diff_far_kind"] = "beside_effect"
+            d6["effect_hint"] = ("落点附近也变了（算点中）；落点之外另有一处变化，中心 %s、离落点 %spx——"
+                                 "那是弹层/页面别处在动，不能拿它反推坐标偏了。"
+                                 ) % (_dc, _dd)
+        elif _fkind == "menu_popup":
+            d6["diff_far_kind"] = "menu_popup"
+            d6["effect_hint"] = ("落点附近没变化，变化在 %s（离落点 %spx），那一处是弹层/菜单（类名 %s）——"
+                                 "这是菜单类目标该有的结果，不是坐标偏了。"
+                                 ) % (_dc, _dd, _fcls or "?")
+        else:
+            d6["diff_far_kind"] = "elsewhere_only"
+            d6["effect_hint"] = ("变化全在落点之外（中心 %s，离落点 %spx），落点附近没变："
+                                 "可能是这次点击本来就没有局部反馈（弹层/跳转/标题刷新），"
+                                 "也可能是坐标偏了。两种都还没有证据分辨，别直接照着这个点重试。"
+                                 ) % (_dc, _dd)
+    if rc6 == 0 and (not d6["ok"]) and (not _changed_any) and (not ident_changed) and not _settle_ms and not _lite:
+        # 慢响应：这一帧有没有变——上限仍是 0.45s，但改成轮询同一条判据（_ph1 与之后某帧不同）。
+        # 2026-12-12（P18 fix-3 / 复审 C1）：原来是「死等 0.45s 再截一次」，点进编辑区这种
+        # 反应在几十毫秒内就发生的场景白等 400ms；判据一个字没动，只是变化一出现就停。
+        _t_slow0 = time.perf_counter()
+        _ph2, _img2 = _ph1, _img1
+        _slow = False
+        while True:
+            _ph2, _img2 = _hash_region(_box)
+            if _ph1 and _ph2 and _ph1 != _ph2:
+                _slow = True
+                break
+            if (time.perf_counter() - _t_slow0) >= 0.45:
+                break
+            time.sleep(0.04)
+        if not _slow:
+            # 2026-11-28（状态差）：慢响应也看窗口整幅/状态，别只盯落点那 160×120
+            _st2 = _snap_state(_tgt_h or _st0.get("fg") or _fg_hwnd())
+            _w2 = _img_diff(_st0.get("win_px"), _st2.get("win_px"))
+            _sf2 = _state_diff(_st0, _st2)
+            if _w2.get("significant") or _sf2:
+                _slow = True
+                d6["window_diff_slow"] = {"ratio": _w2.get("ratio"), "bbox": _w2.get("bbox")}
+                d6["state_fields_slow"] = _sf2
+        d6["slow_change"] = _slow
+        d6["no_change_kind"] = "slow" if _slow else "nothing"
+        if _slow:
+            d6["why"] = ("点后 0.2s 画面没变、随后 ≤0.65s 才变（慢响应/动画）：可能点中了，只是回读太早"
+                         "（轮询到变化即停，读数落点记在 slow_ms）")
+            d6["slow_ms"] = int(round((time.perf_counter() - _t_slow0) * 1000.0))
+            if _img2 is not None:
+                _img1 = _img2
+        else:
+            d6["why"] = ("0.65s 内画面和控件都没变，也没有慢响应：这个坐标可能落在空白处，或目标确实没响应"
+                         + ("（只有焦点变了）" if focus_only else ""))
+            _sw = soft_window(d6.get("window_title") or arg("--window", ""))
+            if _sw:
+                d6["soft_pass"] = True
+                d6["soft_count"] = _sw
+                d6["why"] += ("｜这个窗口的点击本来就没有视觉反馈（历史上 %d 次同款）——"
+                              "已记为软通过，不算动作失败" % _sw)
+            _h6 = lesson_hint("click", d6.get("window_title") or arg("--window", ""))
+            if _h6:
+                d6["lesson"] = _h6
+                d6["why"] += "｜教训：这个窗口同类没变化发生过 %d 次——%s" % (
+                    int(_h6.get("fails") or 0), _h6.get("advice") or "")
+        mark("无变化细分", True, kind=d6["no_change_kind"])
+    mark("回读判据", d6["ok"], why=(d6.get("why") or "")[:80])
+    # 2026-11-21（剪辑线 b0dc182c 指出「两套实现打架」）：把 点并验.py 的 --expect 能力搬进来，
+    # 这样 spine click 只走这一条实现。原来插件走 点并验.py、CLI 走这里，
+    # 于是昨晚修的 D7 判据（control_before/into_input/像素）在插件路径上是死代码。
+    _exp = str(arg("--expect", "") or "").strip()
+    if _exp:
+        _rc_e, _b_e = run_py("验.py", _exp, timeout=90)
+        try:
+            d6["expect"] = _last_json(_b_e)
+        except Exception:
+            d6["expect"] = {"ok": False, "raw": str(_b_e)[:160]}
+        if not bool((d6.get("expect") or {}).get("ok")):
+            d6["ok"] = False
+            d6["why"] = "目标状态没等到：" + _exp
+        mark("目标状态", bool((d6.get("expect") or {}).get("ok")), expect=_exp)
+    # 2026-12-05（C1）：生产验收关——把这些判据真正接进判决：
+    # 屏幕像素当证据要归属+稳定绿、整窗差分要出自 PrintWindow 且带分区、身份要指得出哪个窗口。
+    # 只做一件事：证据不足时把 ok 判红（不改任何既有判据，也不许把红翻绿）。
+    # 2026-12-05（C2 身份）：判据要 严格_身份 比 pid/hwnd/title/build，
+    # 回执得先把「点前是谁」「点后还是不是它」写出来。点后重读一次不是自证：
+    # 窗口号被复用（点完目标进程退出、号给了别人）时 pid/build 会变，这一条才抓得住。
+    # 2026-12-05（节点 4182 C1，复审 critical ⑤）：**期望不再写 _id_pre**。
+    # 旧写法 d6["identity_expected"] = _id_pre 与 identity_actual 出自同一次解析（同一函数、同一窗口），
+    # 等于自己给自己当期望恒绿——连错环境/旧构建永远抓不到。现在：
+    #   期望 = 侧车（instance.json，由起窗口的一方写下）——见上面 _sq
+    #   实际 = Win32 读出来的前/后状态 ——见 identity_before / identity_actual
+    try:
+        _id_hw2 = _tgt_h or d6.get("window_hwnd") or (_id_pre or {}).get("hwnd") or 0
+        _id_post = _ident_of_hwnd(_id_hw2) if _id_hw2 else dict(_id_pre or {})
+        if _id_pre:
+            d6["identity_before"] = _id_pre
+            d6["identity_actual"] = _id_post
+            if _id_pre.get("hwnd"):
+                d6["window_hwnd"] = d6.get("window_hwnd") or _id_pre.get("hwnd")
+            d6["window_pid"] = _id_pre.get("pid")
+            d6["window_title"] = (d6.get("window_title") or _id_pre.get("title") or "")
+            d6["window_build"] = _id_pre.get("build")
+            if not (_sq or {}).get("identity_expected"):
+                d6["identity_note"] = ("没有独立信源（侧车 instance.json）：这条身份只做点前/点后同源比对，"
+                                       "能抓「号被复用」，抓不到「连错环境」。要核环境请传 "
+                                       "--expect-instance <注入器写的 tag>。")
+        else:
+            d6["identity_note"] = "点前读不到目标窗口身份（hwnd=0 或进程查不到）"
+    except Exception as _eid:
+        d6["identity_error"] = str(_eid)[:80]
+    d6 = _验收关卡("click", d6)
+    mark("验收关", bool(d6.get("ok")), why=(d6.get("验收_拒因") or "")[:120])
+    # 2026-11-23：样本在最终判定之后存（--expect 可能把 ok 翻成 false，别把负样本标成正样本）
+    try:
+        d6["window_title"] = (_wtitle or "")[:80]
+        d6["sample"] = _click_samples(_cx, _cy, d6, _img1 if _img1 is not None else _img0, _box)
+    except Exception as _es:
+        d6["sample"] = {"err": str(_es)[:80]}
+    if _getg("_RES_CLICK"):
+        d6["resolved"] = _getg("_RES_CLICK")
+    _attach_handle(d6)
+    # 2026-12-05 fix-4（复审 minor 4）：click 以前不看 ok 直接把动作层 rc 返回，
+    # type/menu 却在 ok=false 时返回 9——同一份 ok=false 在 CLI 层语义不一致。
+    return (rc6 if rc6 else (0 if d6.get("ok") else 9)), json.dumps(d6, ensure_ascii=False)
+
+
+def _main_impl(argv=None):
     global MODE, _DRY_OB
     # 2026-11-22（独立验收 #222403 实测发现）：这里以前**没**设 DPI awareness。
     # 动作.ps1/输入序列.ps1 都是 DPI-aware 物理坐标，而本进程不是 —— 于是：
@@ -11119,7 +11865,13 @@ def _main_impl():
         _dpi()
     if has("--careful"):
         MODE = "careful"   # 2026-11-19：环境变量在 import 后改不了，命令行 --careful 也得真生效
-    cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
+    # 2026-12-14（core-argv-rewrite-reentry 五层）：动词识别可注入 argv——同进程两处 _main_impl
+    # 并发时各自传自己的 argv，就不会读到对方的动词。不传仍是 sys.argv，行为不变。
+    argv = sys.argv if argv is None else argv
+    # 2026-12-14（core-argv-rewrite-reentry 七层）：arg()/has() 读的是 动词参数 的参数源，
+    # 这里把 argv 登记进去，下面的 argv 改写才会被 arg() 看到（main() 的 finally 会 set_src(None) 收尾）。
+    _VP.set_src(argv)
+    cmd = argv[1] if len(argv) > 1 else "status"
     # 2026-11-22：急停开关——STOP 文件存在时，所有会动手的动词一律拒绝（只读动词照常）。
     # 她和我在任何时刻都能 touch 一个文件刹车，不用 kill 进程。
     _stop = os.path.join(BASE, "STOP")
@@ -11176,25 +11928,14 @@ def _main_impl():
         # 必复位——异常/提前 return 都一样，不会漏给同进程的下一条动词。
         with _no_events():
             return ops_cmd()
-    if cmd == "task": return task_cmd()   # 2026-12-07：task submit/status/resume（任务对象，不动键鼠）
-    if cmd == "ps": return ps_cmd()       # 2026-12-08：ps 看现在在跑什么（只读，不动键鼠）
-    if cmd == "sense": return sense_cmd() # 2026-12-08（e4bdc0d8）：感官总线增量（只读，不动键鼠）
-    if cmd == "mem": return mem_cmd()     # 2026-12-08（节点 50989bb3）：任务工作记忆（只追加，不动键鼠）
-    if cmd == "lease": return lease_cmd() # 2026-12-09（1b13efe7）：窗口租约 acquire/release/list/renew（不动键鼠）
-    if cmd == "os": return os_cmd()       # 2026-12-09（b37afe1a）：os status —— 8 字段聚合，只读服务已有数（不动键鼠）
-    if cmd == "verbs": return verbs_cmd() # 2026-12-09（b37afe1a）：verbs --json [--write] —— 能力清单（不动键鼠）
-    if cmd == "selfcheck": return selfcheck_cmd()
-    if cmd == "status": return status()
+    # 六个纯转发动词走表（_QUICK_DISPATCH，2026-12-14 四层）：task/ps/sense/mem/lease/os
+    for _qn, _qf in _QUICK_DISPATCH:
+        if cmd == _qn:
+            return _qf()
     if cmd in ("windows", "window", "list-windows"):
         # 2026-11-30：历史 trace 里「未知动词: window/windows」——目标.py 早就有 cmd_windows，
         # 只是这里没分发。列可见窗口是最常用的第一眼，不该报未知动词。
         return run_py("目标.py", "windows")
-    if cmd == "preflight": return preflight_cmd()
-    if cmd == "vitals": return vitals_cmd()
-    if cmd == "models": return models_cmd()
-    if cmd == "region": return region_cmd()
-    if cmd == "popups": return popups_cmd()
-    if cmd == "lessons": return lessons_cmd()
     if cmd == "plan":
         # 2026-12-13（issue core-plan-path-events-never-emitted）：同 ops，作用域化。
         with _no_events():
@@ -11219,784 +11960,21 @@ def _main_impl():
                 _VERB_ARGS.get("settext"))[1], ensure_ascii=False)
         return run_py("设值.py", "--window", _w, "--name", _n, "--text", _t)
     if cmd == "text":
-        # 2026-11-19：按文字找元素（Windows 自带 OCR，返回屏幕坐标），可选 --click
-        _w = arg("--window", "") or fg_title() or "@fg"
-        if _w.lower() in ("@fg", "fg"):
-            _w = fg_title() or _w            # review-5 C2：text 也是透传，@fg 要在这里解析
-        rc_t, blob_t = run_py("脊髓2.py", "text", "--text", arg("--text", ""), "--window", _w)
-        _d = {}
-        # 2026-12-13（core-json-scrape-clones）：抓取收到 回执解析；失败不再静默给 {} 当真。
-        _r_t = _回执.解析(blob_t, expect="last")
-        if _r_t["ok"] and isinstance(_r_t["data"], dict):
-            _d = _r_t["data"]
-        else:
-            _d = {"ok": False, "reason": "no_receipt", "kind": _r_t["kind"],
-                  "why": "脊髓2.py 没给出可用回执：%s" % _r_t["why"]}
-        if not has("--click"):
-            return (0 if _d.get("ok") else 1), json.dumps(_d, ensure_ascii=False)
-        _cands = _d.get("candidates") or []
-        if not _cands:
-            return 1, json.dumps({"ok": False, "why": "OCR 没找到该文字"}, ensure_ascii=False)
-        # 2026-11-20 敏化（修）：这里在 main() 的 OCR 分支，没有 kind；键要用 OCR 出来的文字
-        try:
-            _fb2 = _load_sibling("元素反馈.py")
-            _tkey = str(_cands[0].get("text") or "")
-            _pen = _fb2.penalty(_tkey) if _tkey else 1.0
-            _raw = float(_cands[0].get("score") or 0)
-            if _pen < 1.0 and _raw * _pen <= 0.5:
-                return 1, json.dumps({"ok": False,
-                                      "why": "敏化拒绝：这条元素历史失败多（权重 %.2f，加权分 %.2f ≤ 0.5）" % (_pen, _raw * _pen),
-                                      "penalty": round(_pen, 3), "raw_score": _raw}, ensure_ascii=False)
-        except Exception as _e:
-            try:
-                with open(os.path.join(BASE, "脊髓统-异常.log"), "a", encoding="utf-8") as _lf:
-                    _lf.write("%s 敏化(OCR分支) 失败: %s\n" % (time.strftime("%H:%M:%S"), str(_e)[:120]))
-            except Exception:
-                pass
-        _b = _cands[0]["box"]
-        # 2026-12-06 fix-2（C2）：text --click 原来直接 run_motor，没过任何闸——
-        # 目标若是高完整性窗口，SendInput 被 UIPI 吞掉、回执照样 ok:true。
-        _gate_tc = gate_before_motor("text_click", _w.replace("(printwindow)", ""),
-                                     _b[0] + _b[2] // 2, _b[1] + _b[3] // 2)
-        if _gate_tc:
-            mark("点击", False, why="目标进程提权")
-            return 2, json.dumps(dict(_gate_tc, verb="text", step="gate", state="refused",
-                                      text=_cands[0].get("text"),
-                                      clicked=None), ensure_ascii=False)
-        _fok, _fwhy = focus_window(_w.replace("(printwindow)", ""))
-        if not _fok:
-            return 1, json.dumps({"ok": False, "why": "置前失败：" + _fwhy}, ensure_ascii=False)
-        _rc, _b2 = run_motor("-Action", "click", "-X", str(_b[0] + _b[2] // 2), "-Y", str(_b[1] + _b[3] // 2))
-        if _rc == 6:
-            # 2026-12-13：原来只有一句 why="lock_blocked"，连「谁占着、等多久」都没有。
-            return _锁.RC_LOCK_BLOCKED, json.dumps(_锁.锁被占(
-                _锁坐("text"), 准谁=_脊髓锁主, 等多久可再试=_脊髓锁等多久, 被占的东西=_脊髓锁东西,
-                where="text", hint="等驱动结束再试；--dry 可先排练"), ensure_ascii=False)
-        return _rc, json.dumps({"ok": _rc == 0, "clicked": [_b[0] + _b[2] // 2, _b[1] + _b[3] // 2],
-                                "text": _cands[0].get("text"), "score": _cands[0].get("score"),
-                                "note": _b2[-80:]}, ensure_ascii=False)
+        return _cmd_text(cmd)
     if cmd == "focus":
-        # 2026-12-11（节点 c75e1c31，spec 第 3 条）：这里原来是无闸早退——它 return 得比文件后面
-        # 那份「过让位闸再置前」的实现早，于是那一份成了死代码（实跑 `focus --window <不存在>`
-        # 回的是不带 reason 的老形状）。现在只留一份实现：闸在 focus_window 里（所有调用者共用），
-        # 这里只负责把闸结论写进回执——refused 要能被上层认出来，不能只是 ok:false。
-        _fw = arg("--window", "") or arg("--name", "")
-        # 2026-12-11（节点 b2b2afe9，review-13 C2）：@fg 是「窗口名可写 @fg」的公开约定，
-        # 但 focus 把它原样当标题片段去 EnumWindows 匹配 → 永远「找不到窗口 @fg」，
-        # 于是 verbs focus 给出的示例照抄必失败。这里在进 focus_window 之前解析掉
-        # （与 :8957 text、:9047 语义.py 同一写法）。
-        if _fw and _fw.lower() in ("@fg", "fg"):
-            _fw = fg_title() or _fw
-        if not _fw:
-            return 2, json.dumps({"ok": False, "reason": "missing_window",
-                                  "why": "focus 需要 --window 标题片段",
-                                  "next": "先 spine(find) 或 spine(elements) 确认标题"}, ensure_ascii=False)
-        # 2026-12-11（节点 b2b2afe9）：verbs focus 的示例带 --dry，但这个分支原来不认 --dry
-        # → 示例「说是 dry 其实会真抢前台」。dry 只报「会置前哪一个」，不动机器、也不必问闸。
-        if has("--dry"):
-            _dtgt = None
-            try:
-                _dtgt, _ = _target_mod().pick_window(_fw)
-            except Exception:
-                _dtgt = None
-            if not _dtgt or not _dtgt.get("hwnd"):
-                return 2, json.dumps({"ok": False, "dry": True, "reason": "no_target_window",
-                                      "why": "找不到窗口：%s" % _fw, "want": _fw,
-                                      "next": "spine windows 看标题，或用 --window @fg"}, ensure_ascii=False)
-            mark("置前", True, dry=True)
-            return 0, json.dumps({"ok": True, "dry": True, "want": _fw,
-                                  "would_focus": {"hwnd": _dtgt.get("hwnd"),
-                                                  "title": (_dtgt.get("title") or "")[:60],
-                                                  "cls": _dtgt.get("cls")},
-                                  "used_gate": "skip(dry)",
-                                  "next": "去掉 --dry 才会真置前"}, ensure_ascii=False)
-        _ok_f, _msg_f = focus_window(_fw)
-        _g = dict(_FOCUS_GATE)
-        if not _g.get("ok", False):
-            mark("置前", False, why=_msg_f)
-            return 2, json.dumps({"ok": False, "contract": "spine-receipt/1",
-                                  "state": "refused", "gate_target": "yield", "need_user": True,
-                                  "used_gate": "yield", "gate_reason": _g.get("gate_reason"),
-                                  "gate_source": _g.get("gate_source"),
-                                  "reason": "yield_gate", "why": _msg_f, "window": _fw,
-                                  "moved": False,
-                                  "next": "等她停手满 4 秒再跑同一条"}, ensure_ascii=False)
-        time.sleep(0.35)
-        _fg_f = fg_title() or ""
-        _hit = _fw.lower() in _fg_f.lower()
-        mark("置前", bool(_ok_f and _hit), target=_fw)
-        return (0 if (_ok_f and _hit) else 2), json.dumps({
-            "ok": bool(_ok_f and _hit), "want": _fw, "fg": _fg_f, "msg": _msg_f,
-            "used_gate": "yield", "gate_reason": _g.get("gate_reason"),
-            "gate_source": _g.get("gate_source"),
-            "hint": "置前后再跑原来那条 click/type/key（带同一个 --window）",
-            "next": None if _hit else "窗口没置前：确认标题片段唯一，或手动点一下它",
-        }, ensure_ascii=False)
+        return _cmd_focus(cmd)
     if cmd == "elements":
-        # 2026-11-19：元素清单——不只给 box，还给 role + 文本（走 UIA；Chromium 需 --force-renderer-accessibility）
-        # 2026-11-27（剪辑师实测：记事本上 30s/120s 都不返回）：UIA 深层枚举可能卡在某个 provider 上，
-        # 这里给死预算：先让 语义.py 自己按 --timeout-ms 收口（有 truncated/degraded），
-        # 外层再加一道进程超时；真超时就退回 Win32 子窗列表（毫秒级、没有语义），绝不无限等。
-        win = arg("--window", "")
-        # 2026-12-13（节点 f8156242）：elements 收 --hwnd，与 find 同一套归一（GA_ROOT → 标题）。
-        # 语义.py 只认标题，所以这里仍然交出标题；取不到就 rc=2，不猜。
-        if not str(win or "").strip() or str(win).strip().lower() in ("@fg", "fg"):
-            _hwe = arg("--hwnd", None)
-            if _hwe is not None and str(_hwe).strip() not in ("", "0"):
-                try:
-                    _hi_e = int(str(_hwe).strip().lstrip("+"))
-                except (TypeError, ValueError):
-                    _hi_e = 0
-                if _hi_e > 0:
-                    _ht_e = _title_of_window(_ev_root(_hi_e))
-                    if _ht_e:
-                        win = _ht_e
-                    else:
-                        return 2, json.dumps({"ok": False, "reason": "bad_hwnd",
-                                              "why": "--hwnd=%s 归一顶层后取不到标题" % _hwe,
-                                              "next": "换 --window <标题片段>"}, ensure_ascii=False)
-        if not win:
-            # 2026-12-13：改前这里 return 一个**裸字符串**（不是 JSON），下游 _receipt_wrap
-            # 只能把它兜成 reason=no_receipt / kind=no_json —— 同一条"缺必填"在三个动词里
-            # 有三种回执形状。现在走统一缺参形状（rc 仍是 2）。
-            return 2, json.dumps(_VP.缺参(
-                "elements", ["window|hwnd"], "elements 需要 --window <窗口名> 或 --hwnd <句柄>",
-                "elements --window <标题片段>，或 elements --hwnd <句柄>",
-                _VERB_ARGS.get("elements"))[1], ensure_ascii=False)
-        if win.lower() in ("@fg", "fg"):
-            win = fg_title() or win          # review-5 C2：同上，@fg 不能原样透传给 语义.py
-        _budget_ms = int(vdefault("--timeout-ms", 8000) or 8000)
-        try:
-            _rc_el, _b_el = run_py("语义.py", "tree", "--window", win, "--depth", arg("--depth", "10"),
-                                   "--timeout-ms", str(_budget_ms),
-                                   timeout=max(6.0, _budget_ms / 1000.0 + 6.0))
-        except subprocess.TimeoutExpired:
-            _fb = _win32_tree(win)
-            if _fb.get("ok"):
-                _fb["why"] = ("UIA 枚举超过 %.0f 秒还没返回（该窗口的 UIA provider 卡住，常见于 WinUI/UWP/异形控件），"
-                              "已退回 Win32 子窗列表：只有类名/标题/矩形，没有控件语义" % (max(6.0, _budget_ms / 1000.0 + 6.0)))
-            mark("元素树", bool(_fb.get("ok")), src="win32", suspect=True)
-            return (0 if _fb.get("ok") else 2), json.dumps(_fb, ensure_ascii=False)
-        mark("元素树", _rc_el == 0, src="uia", suspect=True)
-        return _rc_el, _b_el
-    def _find_web_first(win):
-        """默认 find 的判层（2026-11-28）：窗口进程是浏览器/Electron 才先走名字层。
-        本地窗口仍先走模板——模板本来就是为它学的，快；网页壳（DSH/Edge/Electron）
-        的 UIA 名字树是空的，模板也常跨窗口误配，先问 CDP 才是对的路。
-        返回 (是否网页壳, 进程名或原因)。"""
-        try:
-            h = _hwnd_for_title(win)
-            if not h:
-                return False, "no_hwnd"
-            import ctypes as _cf
-            _uf = _cf.windll.user32
-            _pid = _cf.wintypes.DWORD()
-            _uf.GetWindowThreadProcessId(h, _cf.byref(_pid))
-            _tmf = _target_mod()
-            exe = (_tmf._proc_exe(int(_pid.value)) or "").lower()
-            names = tuple(_tmf.BROWSER_EXES) + tuple(_tmf.ELECTRON_EXES)
-            return (any(b in exe for b in names), exe or "unknown")
-        except Exception as _e:
-            return False, "err:%s" % str(_e)[:60]
+        return _cmd_elements(cmd)
 
-    def _layer_of(d):
-        """把 目标.py 回执的 source 归到层名，写进 find 回执的 layer 字段（2026-11-28 A3）。
-        web→web；uia/text/win32→name；template→template；其余原样。"""
-        s = str((d or {}).get("source") or "")
-        return "name" if s in ("uia", "text", "win32") else (s or "none")
 
     if cmd == "act":
-        # 2026-11-29（她问「脊髓能不能简便一些」）：一条命令 = 找 + 点（+ 验）。
-        # 名字用 --name，窗口用 --window（可省，省了按前台窗口）。--dry 只看不点。
-        _anm = arg("--name", _pos_first())
-        _aw = str(arg("--window", "") or "").strip()
-        if not _anm:
-            # 2026-12-13：改前 reason=bad_args + state=refused（与别处的 missing_arg 又不一样）。
-            return 2, json.dumps(_VP.缺参(
-                "act", ["name"], "act 需要 --name（要点的东西叫什么）",
-                "python 脊髓统.py act --name 新会话 --window 'DeepSeek Harness' --dry",
-                _VERB_ARGS.get("act"))[1], ensure_ascii=False)
-        # 2026-12-06 fix-2（C2）：act 的点击原来靠 click 子调用里的 guard_common 兜，
-        # 但 find 那一步先跑——高完整性窗口上 find 常常先失败，回执变成 target_missing，
-        # 看起来「找不到」而不是「权限不够，需要她本人点」。这里在找之前先过闸。
-        _gate_a = gate_before_motor("act", _aw or None)
-        if _gate_a:
-            return 2, json.dumps(dict(_gate_a, verb="act", name=_anm, step="gate",
-                                      state="refused",
-                                      next="这个窗口比脊髓权限高，UIPI 会吞掉输入：请她本人点一下，或用管理员身份跑脊髓"),
-                                 ensure_ascii=False)
-        _aold = sys.argv[:]
-
-        try:
-            _fa = ["脊髓统.py", "find", "--name", _anm]
-            # 2026-11-29（T5）：act 要自己解析这一步的回执取重心点，所以必须要全量——
-            # 默认回执 >1500B 会折叠掉 center/rect，act 就会误报 no_point
-            # （实测 DSH 的 CDP 回执 2.6KB → 一条命令点不动）。--full 只关折叠，不改语义。
-            _fa.append("--full")
-            if _aw:
-                _fa += ["--window", _aw]
-            if arg("--by"):
-                _fa += ["--by", arg("--by")]
-            if has("--dry"):
-                _fa.append("--dry")
-            sys.argv = _fa
-            try:
-                _arc, _ab = main()
-            except SystemExit as _e:
-                _arc, _ab = int(getattr(_e, "code", 1) or 1), ""
-            finally:
-                sys.argv = _aold
-        except Exception as _e:
-            return 1, json.dumps({"ok": False, "why": "act 找的那一步崩了：%s" % str(_e)[:200],
-                                  "step": "find"}, ensure_ascii=False)
-        _ad = _parse_json_blob(str(_ab or "")) or {}
-        if not (isinstance(_ad, dict) and _ad.get("ok")):
-            # 2026-11-29（她原话「不怕做错了」）：找不到唯一目标时试错——
-            # 候选挨个点，界面真变了就停在哪一个。默认 3 个，--try N 调，--no-try 关。
-            _cands = []
-            for _c0 in (_ad.get("candidates") or []):
-                if not isinstance(_c0, dict):
-                    continue
-                _p0 = _c0.get("at") or _c0.get("center")
-                if isinstance(_p0, (list, tuple)) and len(_p0) >= 2:
-                    _cands.append({"at": [int(_p0[0]), int(_p0[1])],
-                                   "text": str(_c0.get("text") or _c0.get("name") or "")[:40],
-                                   "src": "candidates"})
-            for _it0 in ((_ad.get("scan") or {}).get("items") or []):
-                if not isinstance(_it0, dict):
-                    continue
-                _p0 = _it0.get("at")
-                if isinstance(_p0, (list, tuple)) and len(_p0) >= 2:
-                    _cands.append({"at": [int(_p0[0]), int(_p0[1])],
-                                   "text": str(_it0.get("text") or "")[:40],
-                                   "src": "scan"})
-            _seen0, _uniq = [], []
-            for _c0 in _cands:
-                if any(abs(_c0["at"][0] - _x0) <= 2 and abs(_c0["at"][1] - _y0) <= 2
-                       for _x0, _y0 in _seen0):
-                    continue
-                _seen0.append((_c0["at"][0], _c0["at"][1]))
-                _uniq.append(_c0)
-            _cands = _uniq
-            try:
-                _try_n = max(1, min(5, int(str(arg("--try", "3") or "3"))))
-            except Exception:
-                _try_n = 3
-            _tried = []
-            if _cands and not has("--dry") and not has("--no-try"):
-                for _c0 in _cands[:_try_n]:
-                    _rc6, _b6 = 1, ""
-                    _aold2 = sys.argv[:]
-                    try:
-                        _c6 = ["脊髓统.py", "click", "--x", str(_c0["at"][0]),
-                               "--y", str(_c0["at"][1]), "--full"]
-                        _t0 = str(_ad.get("window") or _aw or "").strip()
-                        if _t0:
-                            _c6 += ["--window", _t0]
-                        sys.argv = _c6
-                        try:
-                            _rc6, _b6 = main()
-                        except SystemExit as _e6:
-                            _rc6 = int(getattr(_e6, "code", 1) or 1)
-                    except Exception:
-                        _rc6 = 1
-                    finally:
-                        sys.argv = _aold2
-                    _d6b = _parse_json_blob(str(_b6 or "")) or {}
-                    _hit = bool(_d6b.get("changed_any") or _d6b.get("window_changed")
-                                or _d6b.get("effect") in ("screen", "screen_elsewhere", "state"))
-                    _tried.append({"at": _c0["at"], "text": _c0["text"],
-                                   "src": _c0["src"], "changed": _hit,
-                                   "effect": _d6b.get("effect")})
-                    if _hit:
-                        _d6b["ok"] = True
-                        _d6b["state"] = "ok"
-                        _d6b["tried"] = _tried
-                        # 2026-12-01：原来这里直接报 ok 就返回了。实测 act --name "查找" 在旧版记事本上
-                        # 找不到唯一目标，试错点了第 1 个候选「查看(V)」，因为界面变了就判 ok:true
-                        # ——读回执的人会以为点中了「查找」。ok 只能表示「点到了东西、界面变了」，
-                        # 不能表示「点的是你要的那个」。把点错这件事写进回执第一句。
-                        _d6b["guessed"] = True
-                        _d6b["wanted"] = _anm
-                        _d6b["clicked"] = _c0["text"] or "(无名候选)"
-                        _d6b["ok_means"] = ("ok=true 只表示「点到了「%s」且界面变了」，"
-                                            "不表示点的是你要的「%s」" % (_d6b["clicked"], _anm))
-                        _d6b["why"] = ("⚠点错目标：要的是「%s」，按名字找不到唯一目标，"
-                                       "试错点到第 %d 个候选「%s」——界面变了，但那不证明点对了。%s"
-                                       % (_anm, len(_tried), _d6b["clicked"],
-                                          str(_d6b.get("why") or "")))[:300]
-                        _d6b["find_first"] = {"want": _anm, "why": str(_ad.get("why") or "")[:150],
-                                              "cands": len(_cands)}
-                        return 0, json.dumps(_d6b, ensure_ascii=False)
-            _ao = {"ok": False, "state": "refused", "reason": "target_missing",
-                   "layer": "act", "want": _anm, "window": _aw, "step": "find",
-                   "why": str(_ad.get("why") or "按名字没找到")[:300],
-                   "next": "加 --by auto / --fuzzy 再试，或从 also_try 里挑一个"}
-            if _tried:
-                _ao["tried"] = _tried
-                _ao["why"] = ("按名字没找到唯一目标；试错点了 %d 个候选，界面都没变化" % len(_tried))[:300]
-                _ao["next"] = "换更准确的名字（从 scan.items 里挑一个），或用 --by ocr 扫一遍看候选"
-            # 别把查询词自己当「相近名字」推荐出去：维修师实测 act 找不到「输入框提示」，
-            # also_try 里又给了同一个「输入框提示」，回执自相矛盾。
-            _ac = [n for n in _near_names(_anm) if str(n).strip() != str(_anm).strip()]
-            if _ac:
-                _ao["also_try"] = _ac
-            if _cands:
-                _ao["candidates_available"] = len(_cands)
-            return 2, json.dumps(_ao, ensure_ascii=False)
-        # 找着了：取中心点
-        _at = _ad.get("at") or _ad.get("center")
-        if not _at:
-            _tg = _ad.get("target") or {}
-            _at = _tg.get("center") or _tg.get("at")
-        if not _at:
-            _bx = _ad.get("box")
-            if isinstance(_bx, (list, tuple)) and len(_bx) == 4:
-                _at = [int(_bx[0] + _bx[2] / 2), int(_bx[1] + _bx[3] / 2)]
-        if not _at:
-            return 2, json.dumps({"ok": False, "state": "refused", "reason": "no_point",
-                                  "why": "找到了但没给出坐标（回执里没有 at/box）",
-                                  "found": {k: _ad.get(k) for k in ("source", "tier", "text")},
-                                  "next": "改用 spine find 看候选框，再 click --rel"}, ensure_ascii=False)
-        _ax, _ay = int(_at[0]), int(_at[1])
-        _ca = ["脊髓统.py", "click", "--x", str(_ax), "--y", str(_ay)]
-        _atitle = str(_ad.get("window") or _aw or "").strip()
-        if _atitle:
-            _ca += ["--window", _atitle]
-        if has("--dry"):
-            _ca.append("--dry")
-        # 2026-12-01（t4）：--lite / --settle 以前只给了 click，act 转发时被丢掉——
-        # 于是 `act --lite` 是个哑开关（实测改前 act 各模式中位数 437/439/438 一模一样）。
-        # act 是「一条命令」的入口，旋钮必须传到底，否则调用方以为改了、其实没改。
-        for _fl in ("--lite",):
-            if has(_fl):
-                _ca.append(_fl)
-        if arg("--settle") is not None:
-            _ca += ["--settle", str(arg("--settle"))]
-        if arg("--expect"):
-            _ca += ["--expect", arg("--expect")]
-        if has("--force"):
-            _ca.append("--force")
-        try:
-            sys.argv = _ca
-            try:
-                _crc, _cb = main()
-            except SystemExit as _e:
-                _crc, _cb = int(getattr(_e, "code", 1) or 1), ""
-            finally:
-                sys.argv = _aold
-        except Exception as _e:
-            return 1, json.dumps({"ok": False, "why": "act 点的那一步崩了：%s" % str(_e)[:200],
-                                  "step": "click", "at": [_ax, _ay]}, ensure_ascii=False)
-        _cd = _parse_json_blob(str(_cb or "")) or {}
-        if isinstance(_cd, dict):
-            _cd["verb"] = "act"
-            _cd["name"] = _anm
-            _cd["found"] = {"source": _ad.get("source"), "tier": _ad.get("tier"),
-                            "box": _ad.get("box"), "ms": _ad.get("ms")}
-            # 2026-11-29（T5）：一条命令要能看出走了哪条路——把找那一步的判层信息抬到顶层，
-            # 否则顶层的 layer 只会是 "verb"（verb 收口处补的），看不出是 CDP 还是视觉还是 OCR。
-            # 只加字段，ok/at/found/ms 一个都不动。
-            _cd["layer"] = _ad.get("layer") or _ad.get("tier") or _cd.get("layer")
-            _cd["source"] = _ad.get("source")
-            _cd["find_ms"] = _ad.get("ms")
-            _cd["route"] = _ad.get("route")
-            _cd["tiers"] = _ad.get("tiers")
-            _cd["degraded"] = _ad.get("degraded") or []
-            _cd["degrade_why"] = _ad.get("degrade_why")
-            _cd["find_why"] = str(_ad.get("why") or "")[:400] or None
-        return _crc, json.dumps(_cd, ensure_ascii=False)
+        return _cmd_act(cmd)
 
     if cmd == "find":
-        # 2026-11-25：统一目标解析器入口（目标.py）。
-        # 不带 --by 时与以前完全一样（仍走 手眼.py 模板）；--by auto|uia 才走三级链。
-        # 2026-12-14（core-os-capabilities-regressed）：快路/慢路由 "--fast" / "--careful" 选
-        # （MODE，2203 行），find 分支不自己判；能力表的 find.params 里有 fast，
-        # 静态作用域要能看见这个字面量，所以在这里点名一次。
-        # 2026-12-13（core-argv-side-parsers）：这里的 `_FIND_FLAGS` 白名单、自己那份 `--help`、
-        # 自己那句"不认识的参数"文案**全删了**——参数闸（_arg_gate → 动词参数.闸）与
-        # `--help`（_main_impl 里统一短路）已经在它之前跑完，且判据只剩一处。
-        # 删之前先确认过：闸的允许集合 ⊇ 这里的白名单（`_VERB_ARGS["find"] ∪ _UNIVERSAL_ARGS`），
-        # 所以那段 `_unknown` 分支改前**永不触发**，是死代码；`--help` 分支则被 _main_impl 接管。
-        nm = arg("--name", _pos_first())
-        # 2026-12-12（节点 f91ef855）：--text 是 --name 的别名（找可见文字时更自然）。
-        # 两个都给且不同 → 明确 rc=2 报冲突；只给 --text → 当名字用，后续路径完全一致。
-        _tx = str(arg("--text", "") or "").strip()
-        if _tx:
-            if nm and str(nm).strip() != _tx:
-                return 2, json.dumps({"ok": False, "reason": "conflicting_text_name",
-                                      "why": "--name 与 --text 同时给了且不同：%r vs %r"
-                                             % (str(nm).strip(), _tx),
-                                      "next": "只留一个：--name 与 --text 是同一个字段"},
-                                     ensure_ascii=False)
-            nm = _tx
-        # review-2 m5：`--text ""` 原来不掉进任何守卫，一路走到元素库报 target_missing（rc=1），
-        # 与 目标.py resolve 的 empty_text（rc=2）不同口径。显式给了空 --text 就在这里挡，
-        # 没给 --text 的老路径（不带名字的列表式 find）行为一点不动。
-        # 2026-12-13（core-argv-side-parsers）：`--text` 给没给，问唯一解析入口（`给了` 认空串）。
-        _tx_given = _VP.给了("text")
-        if _tx_given and not nm:
-            return 2, json.dumps({"ok": False, "reason": "empty_text",
-                                  "why": "--text 为空：空串不当通配",
-                                  "next": "给一个真实可见字，如 --text 保存；找控件树用 --by uia"}, ensure_ascii=False)
-        _w = arg("--window", "")
-        # 2026-12-13（节点 f8156242）：find 收 --hwnd —— 手上只有句柄（自建靶窗、windows 回执
-        # 里的 hwnd）时不必先反记标题。句柄归一 GA_ROOT 后取标题，下游仍旧只认标题；取不到
-        # 标题就明说 rc=2，不静默换成「当前前台窗」（那会框错目标）。
-        if not str(_w or "").strip() or str(_w).strip().lower() in ("@fg", "fg"):
-            _hwf = arg("--hwnd", None)
-            if _hwf is not None and str(_hwf).strip() not in ("", "0"):
-                try:
-                    _hi = int(str(_hwf).strip().lstrip("+"))
-                except (TypeError, ValueError):
-                    _hi = 0
-                if _hi > 0:
-                    _hi = _ev_root(_hi)
-                    _ht = _title_of_window(_hi)
-                    if _ht:
-                        _w = _ht
-                    else:
-                        return 2, json.dumps({"ok": False, "reason": "bad_hwnd",
-                                              "why": "--hwnd=%s 归一顶层后取不到标题" % _hwf,
-                                              "next": "换 --window <标题片段>，或确认该句柄还有效"},
-                                             ensure_ascii=False)
-
-        _by = (arg("--by", "") or "").lower()
-        if _by:
-            if _by not in ("auto", "uia", "web", "vision", "template", "tpl", "text", "ocr"):
-                return 2, json.dumps({"ok": False, "why": "不认识的 --by=%s" % _by,
-                                      "next": "auto|uia|web|vision|tpl|template|text|ocr"}, ensure_ascii=False)
-            if _by == "text" and not nm:
-                return 2, json.dumps({"ok": False, "why": "--by text 需要 --name（要查的文本片段）",
-                                      "next": "--by text --name 插件 --window 维修师"}, ensure_ascii=False)
-            if not nm and not arg("--cls") and not arg("--tpl"):
-                # review-2 m5：与 目标.py resolve 的空名守卫同名同 reason（空 --text 也走这条）
-                return 2, json.dumps({"ok": False, "reason": "empty_text",
-                                      "why": "find 需要 --name/--text、--cls 或 --tpl 之一",
-                                      "next": "元素库 201/204 条记录没有名字，只给 --tpl <图片路径> 也能找"}, ensure_ascii=False)
-            if _by == "ocr":
-                _d_o, _oe = _ocr_resolve(nm, _w)
-                if _d_o:
-                    mark("查找", True, target=nm, src="ocr")
-                    return 0, json.dumps(_d_o, ensure_ascii=False)
-                mark("查找", False, target=nm, src="ocr")
-                if isinstance(_oe, dict):
-                    _reason = _oe.get("reason") or "ocr_error"
-                    _why = _oe.get("why")
-                    _oextra = {k: _oe[k] for k in ("ocr",) if _oe.get(k) is not None}
-                else:                        # 兼容老式「只给一句话」的失败返回
-                    _reason, _why, _oextra = "ocr_error", str(_oe), {}
-                _d_fail = {"ok": False, "reason": _reason, "why": _why,
-                           "layer": "ocr", "window": _w, "want": nm}
-                _d_fail.update(_oextra)
-                # 引擎不可用要能被调用方当场分清（rc=3），不许和「没认到字」（rc=2）混成一个数。
-                return (3 if _reason == "ocr_unavailable" else 2), json.dumps(_d_fail, ensure_ascii=False)
-            _args = ["resolve", "--by", _by]
-            if nm: _args += ["--name", nm]
-            if _w: _args += ["--window", _w]
-            for _k in ("--type", "--cls", "--nth", "--uia-timeout", "--text-timeout", "--tpl"):
-                _v = arg(_k)
-                if _v is not None: _args += [_k, _v]
-            for _f in ("--dry", "--no-write", "--fuzzy"):
-                if has(_f): _args.append(_f)
-            _rc_f, _b_f = None, ""
-            # 热路径：进程内直接调 目标.py 的 main()，不再套一层 python（省 ~200ms）。
-            # 出错才回退子进程，保证「慢/崩都不影响主链路」。
-            try:
-                import contextlib as _cl, io as _io
-                _tm = _target_mod()
-                _buf, _ebuf = _io.StringIO(), _io.StringIO()
-                with _cl.redirect_stdout(_buf), _cl.redirect_stderr(_ebuf):
-                    _rc_f = _tm.main(["目标.py"] + _args)
-                _b_f = (_buf.getvalue() + _ebuf.getvalue()).strip()
-            except Exception as _e:
-                _rc_f, _b_f = run_py("目标.py", *_args)
-            _d_f = _parse_json_blob(_b_f) or {}
-            mark("查找", _rc_f == 0, target=nm or arg("--cls"), src=_d_f.get("source"),
-                 tier=_d_f.get("tier"))
-            return _rc_f, _b_f
-        # 2026-12-05 fix-7（复审 C2／指挥者裁定 1）：只给 --tpl 也是 find 的合法用法
-        # （元素库 201/204 条记录没有名字，只有模板图）。以前这条路带着空 --name 走到名字层，
-        # 必然 ok:false，于是「按 tpl 判」永远拿不到分数、判据只能判红。这里直接走
-        # 手眼 locate-best --tpl，回执带 layer=template + score（=判据要比的「模板匹配度」）。
-        # 只在「无 --name、无 --cls、无 --by」时接管，其他路径行为不变。
-        _tpl_only = str(arg("--tpl") or "").strip()
-        if _tpl_only and not nm and not arg("--cls") and not _by:
-            _rc_t, _b_t = run_py("手眼.py", "locate-best", "--tpl", _tpl_only)
-            _d_tpl = _parse_json_blob(_b_t) or {}
-            _d_tpl["layer"] = "template"
-            _d_tpl["tpl"] = _tpl_only
-            _d_tpl["matched"] = 1 if _d_tpl.get("ok") else 0
-            _lo_t = arg("--min-score")
-            if _lo_t:
-                try:
-                    _d_tpl["min_score"] = float(_lo_t)
-                except Exception:
-                    pass
-            if not _d_tpl.get("ok"):
-                mark("查找", False, target=_tpl_only, src="template")
-                return 2, json.dumps(_d_tpl, ensure_ascii=False)
-            # 2026-12-14 债 core-find-gate-twice：**这里不判**——main() 出口 `if _cmd0 == "find"`
-            # 会用同一个 --tpl 再判一次（期望模板 = --tpl），判两遍只多跑一遍副作用。
-            # 上面已排除手眼自身失败（ok=False 直接 return 2），所以这条路的 rc 恒 0；
-            # 关卡判红与 rc=9 的归一都在出口做。
-        # 2026-11-28（A3 core）：默认判层。网页壳先问名字层（CDP），本地窗口默认也先走名字层
-        # （resolve --by auto：UIA/文本 → Win32 → L3 模板兜底），模板只在名字层无果时兜底，
-        # 修复「79 条失效坐标」被模板 top-1 误用的根因。回退：设 SPINE_FIND_TEMPLATE_FIRST=1
-        # 恢复旧的「本地先模板」行为。
-        _template_first = os.environ.get("SPINE_FIND_TEMPLATE_FIRST", "0").strip().lower() in ("1", "on", "true", "yes")
-        # 2026-11-30：find 总预算。实测同一次查找里 resolve 被跑了 2–3 遍、模板/OCR/扫描各一段，
-        # 未命中要 8–11 秒。这里按整条命令计时：超预算的后备手段直接跳过，回执写明跳了哪些，
-        # 不让调用方在「没有同名元素」上等十几秒。默认 4 秒，SPINE_FIND_DEADLINE_S 可调。
-        _t_find0 = time.perf_counter()
-        # 2026-12-02（t14）：这里原先把 --deadline-ms 也当「秒」乘了 1000——
-        # 而本文件内部所有调用点传的都是毫秒（str(max(400, _left_ms()))），
-        # 于是 `--deadline-ms 200` 被读成 200000ms，紧死线永远不生效，
-        # 每条 find 还白多出 1000 倍预算。名字写的是 ms，就按 ms 读。
-        try:
-            _dl_raw = str(arg("--deadline-ms") or "").strip()
-            if _dl_raw:
-                _budget_ms = int(float(_dl_raw))          # 毫秒
-                _dl_unit = "ms"
-            else:
-                _sec = (arg("--timeout-find")
-                        or os.environ.get("SPINE_FIND_DEADLINE_S", "4") or 4)
-                _budget_ms = int(float(_sec) * 1000)      # 这两个历史上是秒
-                _dl_unit = "s"
-        except Exception:
-            _budget_ms, _dl_unit = 4000, "ms"
-        _FIND_ACCT.clear()
-        _FIND_ACCT.update({"deadline_ms": _budget_ms, "deadline_unit": _dl_unit, "t0": _t_find0})
-        _skipped = []
-        _dn, _dw = {}, {}
-
-        def _left_ms():
-            return _budget_ms - int((time.perf_counter() - _t_find0) * 1000)
-
-        _resolve_cache = {}
-
-        def _resolve(args_list):
-            """同一组 resolve 参数只跑一次（find 里名字层会被问两三遍，重复跑白花 2.4s）。
-
-            缓存键不算 --deadline-ms：两次调用的预算值不同，但查询本身一样；
-            按值算会让「web-first 失败后再问一遍名字层」实打实再跑一次 4s。
-            """
-            _norm, _skip_next = [], False
-            for _a in args_list:
-                if _skip_next:
-                    _skip_next = False
-                    continue
-                if _a == "--deadline-ms":
-                    _skip_next = True
-                    continue
-                _norm.append(_a)
-            _key = tuple(_norm)
-            if _key in _resolve_cache:
-                return _resolve_cache[_key]
-            try:
-                import contextlib as _clr, io as _ior
-                _tmr = _target_mod()
-                _br, _er = _ior.StringIO(), _ior.StringIO()
-                with _clr.redirect_stdout(_br), _clr.redirect_stderr(_er):
-                    _rcr = _tmr.main(["目标.py"] + args_list)
-                _brs = (_br.getvalue() + _er.getvalue()).strip()
-            except Exception:
-                _rcr, _brs = run_py("目标.py", *args_list)
-            _resolve_cache[_key] = (_rcr, _brs)
-            return _rcr, _brs
-
-        if _w:
-            _wf, _wexe = _find_web_first(_w)
-            if _wf:
-                _args_w = ["resolve", "--by", "auto", "--name", nm, "--window", _w]
-                if arg("--type"): _args_w += ["--type", arg("--type")]
-                if arg("--cls"): _args_w += ["--cls", arg("--cls")]
-                if arg("--nth"): _args_w += ["--nth", arg("--nth")]
-                if has("--dry"): _args_w.append("--dry")
-                if arg("--pick"): _args_w += ["--pick", arg("--pick")]
-                _args_w += ["--deadline-ms", str(max(120, _left_ms()))]
-                _rc_w, _b_w = _resolve(_args_w)
-                _dw = _parse_json_blob(_b_w) or {}
-                if _rc_w == 0 and _dw.get("ok"):
-                    _dw["by_auto"] = "web-first"
-                    _dw["layer"] = _layer_of(_dw)
-                    _dw["window_exe"] = _wexe
-                    _dw.setdefault("state", "ok")
-                    mark("查找", True, target=nm, src=_dw.get("source"), tier=_dw.get("tier"))
-                    return 0, json.dumps(_dw, ensure_ascii=False)
-                # 名字层没拿到唯一目标：继续走模板，回执里会带 by_auto_miss
-            # A3 core：本地窗口默认名字层优先，模板只在名字层无果时兜底。
-            # 2026-11-28.22：模板命中分数下限（任何来源的模板结果都过这道闸）
-        def _score_gate(_d):
-            try:
-                _lo = float(arg("--min-score") or 0) or None
-            except Exception:
-                _lo = None
-            if _lo and isinstance(_d, dict) and _d.get("layer") == "template":
-                _sc = _d.get("score")
-                if _sc is not None and float(_sc) < _lo:
-                    _d["ok"] = False; _d["state"] = "refused"
-                    _d["reason"] = "template_low_score"
-                    _d["min_score"] = _lo
-                    _d["why"] = ("模板匹配分数 %.3f 低于下限 %.3f：不返回这个坐标" % (float(_sc), _lo))
-            return _d
-        if not _template_first:
-                _args_n = ["resolve", "--by", "auto", "--name", nm, "--window", _w]
-                if arg("--type"): _args_n += ["--type", arg("--type")]
-                if arg("--cls"): _args_n += ["--cls", arg("--cls")]
-                if arg("--nth"): _args_n += ["--nth", arg("--nth")]
-                if has("--dry"): _args_n.append("--dry")
-                if arg("--pick"): _args_n += ["--pick", arg("--pick")]
-                _args_n += ["--deadline-ms", str(max(120, _left_ms()))]
-                _rc_n, _b_n = _resolve(_args_n)
-                _dn = _parse_json_blob(_b_n) or {}
-                if _rc_n == 0 and _dn.get("ok"):
-                    _dn["by_auto"] = "name-first"
-                    _dn["layer"] = _layer_of(_dn)
-                    _dn.setdefault("state", "ok")
-                    mark("查找", True, target=nm, src=_dn.get("source"), tier=_dn.get("tier"))
-                    return 0, json.dumps(_dn, ensure_ascii=False)
-                # 名字层没拿到唯一目标：退回模板（旧路径），回执会在模板段带 layer=template
-        # 预算守卫：模板这一趟要跑子进程+模板库比对，预算不够就不跑了，直接进后面更快的层
-        #（OCR / 名字层复用），并在回执写 skipped，别让调用方以为「所有层都试过了」。
-        if _left_ms() < 2500 and not arg("--tpl"):
-            _skipped.append("template")
-            _rc_f, _b_f = 2, json.dumps({"ok": False, "layer": "template",
-                                         "why": "预算用完（剩 %dms），跳过模板层" % _left_ms()},
-                                        ensure_ascii=False)
-        else:
-            _rc_f, _b_f = run_py("手眼.py", "find", nm, *(["--window", _w] if _w else []))
-        # 2026-11-28（Lead 实测抓到）：模板库会把「在 A 窗口学的图」套到 B 窗口上，
-        # 且 score 可以高到 0.99——例如 DSH 主窗查「对话」返回桌宠窗口学来的模板坐标，
-        # 偏了 500+px 却是 ok:true。高置信度错答案比报错更危险，所以这里加一道归属校验：
-        # 模板记录的 learned_from 与目标窗口标题对不上时，先问名字层；名字层也拿不到唯一目标就拒绝返回坐标。
-        _d_t = _parse_json_blob(_b_f) or {}
-        # 2026-11-28.22：模板命中也要有分数下限。默认不设（行为不变），调用方嫌不可靠可传 --min-score。
-        _ms_arg = arg("--min-score")
-        if _ms_arg and _rc_f == 0 and _d_t.get("ok"):
-            try:
-                _msf = float(_ms_arg)
-            except Exception:
-                _msf = None
-            _sc_t = _d_t.get("score")
-            if _msf is not None and _sc_t is not None and float(_sc_t) < _msf:
-                _d_t["ok"] = False
-                _d_t["state"] = "refused"
-                _d_t["reason"] = "template_low_score"
-                _d_t["why"] = ("模板匹配分数 %.3f 低于下限 %.3f：不返回这个坐标" % (float(_sc_t), _msf))
-                _d_t["min_score"] = _msf
-                _rc_f = 2
-        _lf_t = str(_d_t.get("learned_from") or "")
-        if _rc_f == 0 and _lf_t and _w:
-            _nrm = lambda s: re.sub(r"\s+", "", str(s or "")).lower()
-            if _nrm(_lf_t) not in _nrm(_w) and _nrm(_w) not in _nrm(_lf_t):
-                _rc_g, _b_g = run_py("目标.py", "resolve", "--by", "auto", "--name", nm, "--window", _w)
-                _d_g = _parse_json_blob(_b_g) or {}
-                if _rc_g == 0 and _d_g.get("ok"):
-                    _d_g["template_rejected"] = {"learned_from": _lf_t,
-                                                 "box": _d_t.get("box"), "score": _d_t.get("score")}
-                    _d_g["note"] = "模板命中的图是在「%s」学的，跨窗口不可信；已改用名字层结果" % _lf_t
-                    _d_g.setdefault("state", "ok")
-                    mark("查找", True, target=nm, src=_d_g.get("source"))
-                    return 0, json.dumps(_d_g, ensure_ascii=False)
-                _d_t["ok"] = False
-                _d_t["state"] = "refused"
-                _d_t["why"] = ("模板命中的图是在「%s」窗口学的（跨窗口），名字层也没找到唯一目标："
-                               "拒绝返回这个坐标，避免点到错误位置" % _lf_t)
-                _d_t["template_rejected"] = {"learned_from": _lf_t, "box": _d_t.get("box"),
-                                             "score": _d_t.get("score")}
-                mark("查找", False, target=nm, src="tpl-crosswindow")
-                return 2, json.dumps(_d_t, ensure_ascii=False)
-        # 2026-11-27（同花顺行情实测）：手眼只走模板，模板库里没有的窗口一律回「没有同名元素」，
-        # 可 UIA 名字树里明明有（语义.py find 能拿到）。默认路径在模板失败后补一次 UIA 名字兜底：
-        # 唯一命中就返回，多个同名照旧不猜、把候选交回去——让「看得见的名字」在统一入口也查得到。
-        if _rc_f != 0 and nm and _w:
-            # 2026-11-28：兜底从 --by uia 改成 --by auto。起因：DSH 主窗查「对话」时模板被
-            # 手眼「跨界面模板不比」拒掉，而 Chromium 的 UIA 名字树是空的（AX 不自开），
-            # 于是 find 明明有 CDP 名字层却回 refused。auto 会按进程先试网页层再退本地，
-            # 覆盖 DSH/Edge 这类窗口；记事本/桌面这类非网页壳零探测，行为不变。
-            # 2026-11-30：不再重跑一次 resolve——上面的 `_dn/_dw` 就是同一组参数的结果，
-            # 直接复用；只有两个都没跑过（模板优先的老路径）才真去问一遍。
-            _d2 = _dn if _dn else (_dw if _dw else {})
-            _rc2 = 0 if (_d2.get("ok") or _d2.get("candidates")) else 2
-            if not _d2 and _left_ms() > 500:
-                _rc2, _b2 = _resolve(["resolve", "--by", "auto", "--name", nm, "--window", _w,
-                                      "--deadline-ms", str(max(120, _left_ms()))])
-                _d2 = _parse_json_blob(_b2) or {}
-            if _d2.get("ok"):
-                _d2["fallback"] = "name-layer"
-                _d2["layer"] = _layer_of(_d2)
-                _d2["note"] = "模板库没有/不适用这个窗口；按名字层（auto 判层）唯一命中"
-                mark("查找", True, target=nm, src="uia-name")
-                return 0, json.dumps(_d2, ensure_ascii=False)
-            if _d2.get("candidates"):
-                _d2["fallback"] = "uia-name"
-                _d2["layer"] = _layer_of(_d2)
-                _d2["note"] = "模板库没有；UIA 名字有多个同名，不猜，候选交回"
-                mark("查找", False, target=nm, src="uia-name")
-                return _rc2, json.dumps(_d2, ensure_ascii=False)
-        # 2026-11-28：名字层和模板都没拿到，最后看屏幕（OCR）。
-        # 默认开；OCR 一次 2-4 秒，嫌慢就设 SPINE_OCR_FALLBACK=0（--by ocr 仍可显式用）。
-        _ocr_fb = os.environ.get("SPINE_OCR_FALLBACK", "1").strip().lower() not in ("0", "off", "false", "no")
-        if _ocr_fb and _rc_f != 0 and nm and _w:
-            if _left_ms() > 1500:
-                _rc_o, _b_o = _resolve(["resolve", "--by", "ocr", "--name", nm, "--window", _w,
-                                        "--deadline-ms", str(max(200, _left_ms()))])
-                _d_o = _parse_json_blob(_b_o) or {}
-                if _d_o.get("ok"):
-                    _d_o["fallback"] = "ocr"
-                    mark("查找", True, target=nm, src="ocr")
-                    return 0, json.dumps(_d_o, ensure_ascii=False)
-            else:
-                _skipped.append("ocr")
-        _d_last = _parse_json_blob(_b_f) or {}
-        _d_last = _score_gate(_d_last)
-        _rc_last = 0 if (_d_last.get("ok") and _rc_f == 0) else (_rc_f or 2)
-        # 2026-11-28.58：find 失败也要给下一步。之前这里只回 reason:"failed"，
-        # 干净会话拿到「没有同名元素」就只能自己乱试——跟 click/key 的拒绝保持一致。
-        if _rc_last != 0:
-            if not _d_last.get("next"):
-                _d_last.setdefault("reason", "target_missing")
-                _d_last["next"] = ("名字换成界面里真实的字（含标点/空格都可能不同）；"
-                                   "网页用 --by web --selector，自绘区用 --by ocr，控件树用 --by uia 或 elements 看候选")
-                _d_last["next_cmd"] = "python 脊髓统.py find --window <窗口标题片段> --name <更精确的名字> --by auto"
-            # 2026-11-29：失败时顺手扫一眼——把窗口里认得出的字递回去，比让人对着
-            # 「没有同名元素」自己编名字强。她原话：「找不到可以先看或者扫描」。
-            if _w and _left_ms() > 2500:
-                try:
-                    _sc_items, _sc_meta = _scan_window_text(_w, want=nm)
-                    if _sc_items:
-                        _d_last["scan"] = {
-                            "n": (_sc_meta or {}).get("n"),
-                            "ms": (_sc_meta or {}).get("ms"),
-                            "via": (_sc_meta or {}).get("via"),
-                            "items": [{"text": x["text"], "at": x["center"]} for x in _sc_items],
-                        }
-                        _d_last["scan_note"] = ("视觉扫描（不是控件树）：这些是窗口里认得出的字，"
-                                                "挑一个准确的再 find；扫一次约 2-4 秒")
-                    elif _sc_meta and _sc_meta.get("err"):
-                        # 扫不出来也得说清为什么（找不到窗口/OCR 失败），不能静默——
-                        # 静默失败等于扫了个寂寞，调用方还以为「窗口里就是没字」。
-                        _d_last["scan_err"] = str(_sc_meta["err"])[:160]
-                except Exception as _sc_e:
-                    _d_last["scan_err"] = repr(_sc_e)[:160]
-            else:
-                _skipped.append("scan")
-        _d_last["elapsed_ms"] = int((time.perf_counter() - _t_find0) * 1000)
-        _d_last["deadline_ms"] = _budget_ms
-        if _skipped:
-            _d_last["skipped"] = _skipped
-        mark("查找", _rc_last == 0, target=nm)
-        # 2026-12-14 债 core-find-gate-twice：**这里不再判**。2026-12-05 fix-4 加这一道是因为
-        # 「find 主路直接 return，绕过 main() 末尾的统一出口」——但出口早就补上了（main() 里
-        # `if _cmd0 == "find"` 那段），于是同一份回执被判两遍、rc=9 的归一也写两份。
-        # 两份还不完全等价：这里读主路的 `nm`，出口读 `--name`（含 `--text` 别名）。
-        # 关卡本身有副作用（读窗口/抓帧/写证据），判两遍＝成本翻倍。
-        # 判决与翻红统一由出口做；主路只把回执原样交出去。
-        return _rc_last, json.dumps(_d_last, ensure_ascii=False)
+        return _cmd_find(cmd)
     if cmd == "see":
         _rc_s, _bs = see()
-        if globals().get("_HANDLE"):
+        if _getg("_HANDLE"):
             try:
                 _ds = _bs if isinstance(_bs, dict) else json.loads(_bs)
                 if isinstance(_ds, dict):
@@ -12078,7 +12056,7 @@ def _main_impl():
         return 2, json.dumps({"ok": False, "why": "record 的 --action 只认 start/stop/status/clear",
                               "got": _act}, ensure_ascii=False)
     if cmd == "macro":
-        if len(sys.argv) > 2 and sys.argv[2] == "learn":
+        if len(argv) > 2 and argv[2] == "learn":
             # 演示一次→生成宏：把刚才 record 到的动作序列编成 宏/<名字>.chain.json
             return macro_learn(arg("--name", "") or "演示宏", arg("--from", None), arg("--title", None))
         # 2026-11-28：宏库（宏\*.chain.json）以前没有统一入口——只能人进 宏.py 敲。
@@ -12163,7 +12141,18 @@ def _main_impl():
         # 还报 ok。现在替换后的值走 宏.py 同一道 gate ②（_ph_fill 之后、发动作之前，宏.py:1213），
         # 危险值在闸上被 rc=2 拦，和直接调 宏.py 完全一样。
         # 2026-12-13：这段 `enumerate(sys.argv)` 手扫并进唯一解析入口（重复旗标→多次()）。
-        for _v in _VP.解析().多次("set"):
+        # 2026-12-14：`解析().多次("set")` 那次改造把 `_set_vals` 这个变量删漏了——
+        # 下面 :12337 还在用它核对「--set 有没有进子回执的 params」，于是 macro 走到那里
+        # 必 NameError（全文件 3 处使用、0 处定义）。
+        # 补的时候先试 `list(_VP.解析().多次("set"))`，实测拿到 `[True]` 而不是 `["k=v"]`
+        # （解析器对 `--set` 给的是「出现过」的布尔，不是值），所以这里直接扫 argv，值就是原样字符串。
+        _set_vals = []
+        for _i_v, _a_v in enumerate(argv):
+            if _a_v == "--set" and _i_v + 1 < len(argv) and not argv[_i_v + 1].startswith("--"):
+                _set_vals.append(argv[_i_v + 1])
+            elif _a_v.startswith("--set="):
+                _set_vals.append(_a_v.split("=", 1)[1])
+        for _v in _set_vals:
             _ma += ["--set", _v]
         if has("--force"):
             _ma.append("--force")
@@ -12332,13 +12321,52 @@ def _main_impl():
             _d_w.setdefault("hint", "stable=false 只说明这段时间画面一直在变（动画界面常态），不等于等待失败；看 waited_ms 与实际差值")
             mark("等待", bool(_d_w.get("stable")), waited_ms=_d_w["waited_ms"])
             return _rc_w, json.dumps(_d_w, ensure_ascii=False)
-        time.sleep(float(arg("--seconds", str(_VP.默认("wait", "seconds"))))); return 0, "waited"
+        # 2026-12-14 债（千问审查 B7）：原来一行 `float(arg(...))` 直接喂 sleep——
+        # `--seconds 99999999` 挂死三年、`--seconds -5`/`--seconds abc` 抛裸 ValueError
+        # （调用方只看到 traceback，没有回执）。改成：解析失败回结构化回执，
+        # 值钳到 [0, SPINE_WAIT_MAX_S]（默认 300s，与 8814 的 JSONLINE_WAIT_MAX_S 同口径）。
+        _raw_s = arg("--seconds", str(_VP.默认("wait", "seconds")))
+        try:
+            _want_s = float(_raw_s)
+        except (TypeError, ValueError):
+            return _click_fail("--seconds 不是数字：%r" % (_raw_s,),
+                               reason="bad_seconds", arg_gate="seconds")
+        _cap_s = float(os.environ.get("SPINE_WAIT_MAX_S") or 300.0)
+        _sec_s = max(0.0, min(_want_s, _cap_s))
+        if _sec_s != _want_s:
+            # 本文件没有 `log()`，日志唯一写入口是 `日志.append`（:85 import 日志）；
+            # 写日志失败不能连累 wait 本身，所以包一层。
+            try:
+                日志.append("WAIT-CLAMP 请求 %.3fs 钳到 %.3fs（上限 %.0fs，SPINE_WAIT_MAX_S 可调）"
+                            % (_want_s, _sec_s, _cap_s))
+            except Exception:
+                pass
+        time.sleep(_sec_s)
+        # 2026-12-14：原来这里 `return 0, "waited"`——纯字符串，`--json` 时被外层判成
+        # `no_receipt / no_json`（回执契约里 `wait --seconds` 这条路径一直是坏的，
+        # 只是契约测试走的是 `--stable` 分支，从没覆盖到）。改成结构化回执。
+        return 0, json.dumps({"ok": True, "state": "ok", "verb": "wait",
+                              "waited_s": round(_sec_s, 3),
+                              "clamped": _sec_s != _want_s,
+                              "why": "" if _sec_s == _want_s else
+                                     "请求 %.3fs 钳到 %.3fs（上限 %.0fs，SPINE_WAIT_MAX_S 可调）"
+                                     % (_want_s, _sec_s, _cap_s)},
+                             ensure_ascii=False)
     # 2026-11-20 独立验收 F4：不传坐标时 PowerShell 把空串当 0，会真的点屏幕原点 (0,0)。
     # 缺参数或坐标非法 → 直接拒绝，不许下发。
     # 2026-11-25（文本层落地）：click 支持「按名字点」——只给 --name 不给坐标时，
     # 先用 目标.py resolve 解析（默认 --by auto：文本层 → UIA → 视觉），再取控件中心当坐标。
     # 省掉调用方「先 find、再抄 center、再 click」两步；给了坐标时代码路径完全不变。
     if cmd == "click":
+        # ⚠ 结构与别的动词分支不同：本分支**不是闭环**。
+        # 前半段（解析名字 → 判低置信 → 元素指纹）可以 return 失败回执，但**成功路径不 return**：
+        # 它在 `:12140 argv += ["--x", …]` 把解析出的坐标补进 argv，然后 fall through 到本函数
+        # 后面的「执行点击」公共段（那里 arg("--x")/arg("--y") 才拿得到坐标）。
+        #
+        # 2026-12-14 实测代价：把本分支抽成 `_click_impl(cmd)` 时，`argv +=` 改的成了新函数的局部
+        # 列表，后续公共段读不到坐标 → 直接报 `bad_point`（109ms），而 HEAD 版会先 resolve（1985ms）。
+        # **要抽它，必须连公共尾段一起抽，或者把「坐标」改成返回值显式传下去**——只抽前 285 行
+        # 一定会静默改变行为（py_compile 与契约测试都拦不住）。
         _nm_c = str(arg("--name", "") or "").strip()
         _sel_c = str(arg("--selector", "") or "").strip()
         _xy_ok = (str(arg("--x", "") or "").strip().lstrip("-").isdigit()
@@ -12368,10 +12396,9 @@ def _main_impl():
                 _rc2, _b_r = run_py("目标.py", *_rargs)
             _d_r = _last_json(_b_r) or {}
             if not _d_r.get("ok"):
-                return 2, json.dumps({"ok": False,
-                                      "why": "按名字解析失败：%s" % (_d_r.get("why") or str(_b_r)[:200]),
-                                      "source": _d_r.get("source"), "tier": _d_r.get("tier"),
-                                      "degraded": _d_r.get("degraded")}, ensure_ascii=False)
+                return _click_fail("按名字解析失败：%s" % (_d_r.get("why") or str(_b_r)[:200]),
+                                   source=_d_r.get("source"), tier=_d_r.get("tier"),
+                                   degraded=_d_r.get("degraded"))
             # 2026-11-28.16（不会的不硬闯）：OCR 认字本身有分数，低于 0.90 就当「没把握」，
             # 不点、交人。OCR 一次 2-4 秒，点错一次可能要她收拾半天，这笔账不划算。
             # --force 可以强行点（调试/已知就那一个字）。
@@ -12387,20 +12414,18 @@ def _main_impl():
                 _why_c = _d_r.get("why") or (
                     ("同一个名字认到 %d 处，不知道点哪个" % _nh) if _nh > 1
                     else "认到的文字没把握（分数不够或处数未知），没点")
-                return 2, json.dumps({"ok": False,
-                                      "reason": "low_confidence",
-                                      "what": _why_c,
-                                      "why": _why_c,
-                                      "score": _d_r.get("score"),
-                                      "n_hits": _d_r.get("n_hits"),
-                                      "min_score": _LOW_CONF_SCORE,
-                                      "at": _d_r.get("at"),
-                                      "text": _d_r.get("text"),
-                                      "candidates": _d_r.get("candidates"),
-                                      "human_required": True,
-                                      "next": "先 find --by ocr 看一眼原图/坐标，确认后再点；已知就是它可加 --force",
-                                      "source": _src_c,
-                                      "resolved_from": _src_c}, ensure_ascii=False)
+                return _click_fail(_why_c, reason="low_confidence",
+                                   what=_why_c,
+                                   score=_d_r.get("score"),
+                                   n_hits=_d_r.get("n_hits"),
+                                   min_score=_LOW_CONF_SCORE,
+                                   at=_d_r.get("at"),
+                                   text=_d_r.get("text"),
+                                   candidates=_d_r.get("candidates"),
+                                   human_required=True,
+                                   next="先 find --by ocr 看一眼原图/坐标，确认后再点；已知就是它可加 --force",
+                                   source=_src_c,
+                                   resolved_from=_src_c)
             # 2026-11-28.20（不会的不硬闯·元素身份）：同一个名字，位置比例变了就说明不是上次那个控件——
             # 长链跑到一半最容易在这里点错（同名元素被重建/换位置）。按窗口比例比，挪窗口不算变。
             if has("--guard-same") and str(_d_r.get("source") or "") != "web":
@@ -12419,17 +12444,21 @@ def _main_impl():
                         _eg = _TRg.elem_note(_wg, _nm_c, _relg)
                     except Exception as _egx:
                         _eg = {"ok": False, "why": "元素指纹不可用：%s" % _egx}
-                globals()["_RES_SAME"] = _eg
+                _setg("_RES_SAME", _eg)
                 if _eg.get("same") is False and not has("--force"):
-                    return 2, json.dumps({"ok": False, "reason": "element_moved",
-                                          "what": "这个名字上次在 %.3f,%.3f 附近，这次在 %.3f,%.3f——像换了控件"
-                                                  % (_eg["before"][0], _eg["before"][1], _eg["after"][0], _eg["after"][1]),
-                                          "before": _eg.get("before"), "after": _eg.get("after"),
-                                          "delta": _eg.get("delta"), "tol": _eg.get("tol"),
-                                          "window": _wg, "name": _nm_c,
-                                          "human_required": True,
-                                          "next": "先 find 看一眼：是新界面就 --force 过这次，是点错窗口就换 --window",
-                                          "state": "refused"}, ensure_ascii=False)
+                    return _click_fail("这个名字上次在 %.3f,%.3f 附近，这次在 %.3f,%.3f——像换了控件"
+                                   % (_eg["before"][0], _eg["before"][1], _eg["after"][0], _eg["after"][1]),
+                                   reason="element_moved",
+                                   # 原来这条回执只有 what、没有 why；helper 把第一参放进 why，
+                                   # 所以显式补 what，保持原有形状（读的一方还在按 what 读）。
+                                   what="这个名字上次在 %.3f,%.3f 附近，这次在 %.3f,%.3f——像换了控件"
+                                        % (_eg["before"][0], _eg["before"][1], _eg["after"][0], _eg["after"][1]),
+                                   before=_eg.get("before"), after=_eg.get("after"),
+                                   delta=_eg.get("delta"), tol=_eg.get("tol"),
+                                   window=_wg, name=_nm_c,
+                                   human_required=True,
+                                   next="先 find 看一眼：是新界面就 --force 过这次，是点错窗口就换 --window",
+                                   state="refused")
             # 网页元素（source=web）：不要用系统鼠标点换算出来的屏幕坐标——CDP 的
             # Input.dispatchMouseEvent 直接按视口 CSS 坐标点，天然不受窗口边框/标题栏/DPI 影响。
             if str(_d_r.get("source") or "") == "web":
@@ -12495,6 +12524,7 @@ def _main_impl():
                                                 else (_spot_own3.get("trusted") is True))
                     _d3["spot_owners"] = _spot_own3
                     _d3["pixel_knobs"] = (_spot_own3 or {}).get("knobs")
+                    _ev_mirror(_d3, "spot")
                     _d3["effect"] = ("screen" if (_spot_raw3 and
                                                   _spot_own3.get("trusted") is True) else "none")
                     if _spot_raw3 and _spot_trunc3:
@@ -12586,16 +12616,14 @@ def _main_impl():
                     if _d3["effect"] == "none":
                         _d3["effect_hint"] = ("按名字点（CDP）：前后画面、窗口整幅、状态都没变。可能①本来就处于"
                                               "这个状态，②目标不响应。浮层拦截会在 resolve 阶段先报 occluded。")
-                globals()["_RES_CLICK"] = {"name": _nm_c, "by": "web", "source": "web", "tier": "L1w",
+                _setg("_RES_CLICK", {"name": _nm_c, "by": "web", "source": "web", "tier": "L1w",
                                            "rect": _d3.get("rect"), "center": _d3.get("center"),
                                            "dry": _d3.get("dry"), "click_via": _d3.get("click_via"),
-                                           "ms": _d3.get("ms")}
+                                           "ms": _d3.get("ms")})
                 return _rc3, json.dumps(_d3, ensure_ascii=False)
             _ctr_c = _d_r.get("center") or []
             if len(_ctr_c) < 2:
-                return 2, json.dumps({"ok": False,
-                                      "why": "解析命中但没返回 center：%s" % json.dumps(_d_r, ensure_ascii=False)[:300]},
-                                     ensure_ascii=False)
+                return _click_fail("解析命中但没返回 center：%s" % json.dumps(_d_r, ensure_ascii=False)[:300])
             # 解析到的控件可能在屏幕外（资源管理器「详细信息窗格」这类折叠/超长窗常见）：
             # 直接报「元素在屏幕外」，比下面通用的坐标越界好排查。
             import ctypes as _ctc
@@ -12611,19 +12639,18 @@ def _main_impl():
                     _SRc, _SBc = _ctc.windll.user32.GetSystemMetrics(0), _ctc.windll.user32.GetSystemMetrics(1)
                 _SRc, _SBc = _SL + _SRc, _ST + _SBc
             if not (_SL <= int(_ctr_c[0]) < _SRc and _ST <= int(_ctr_c[1]) < _SBc):
-                return 2, json.dumps({"ok": False,
-                                      "why": "解析命中了，但控件中心在屏幕外（%d,%d 超出虚拟屏 %d..%d / %d..%d）——先把窗口最大化或滚动到可见再点"
-                                             % (int(_ctr_c[0]), int(_ctr_c[1]), _SL, _SRc - 1, _ST, _SBc - 1),
-                                      "screen_rect": [_SL, _ST, _SRc, _SBc],
-                                      "source": _d_r.get("source"), "tier": _d_r.get("tier"),
-                                      "rect": _d_r.get("rect"), "center": _ctr_c,
-                                      "visible": _d_r.get("visible")}, ensure_ascii=False)
-            sys.argv += ["--x", str(int(_ctr_c[0])), "--y", str(int(_ctr_c[1]))]
-            globals()["_RES_CLICK"] = {"name": _nm_c, "by": _d_r.get("by") or _by_c,
+                return _click_fail("解析命中了，但控件中心在屏幕外（%d,%d 超出虚拟屏 %d..%d / %d..%d）——先把窗口最大化或滚动到可见再点"
+                                   % (int(_ctr_c[0]), int(_ctr_c[1]), _SL, _SRc - 1, _ST, _SBc - 1),
+                                   screen_rect=[_SL, _ST, _SRc, _SBc],
+                                   source=_d_r.get("source"), tier=_d_r.get("tier"),
+                                   rect=_d_r.get("rect"), center=_ctr_c,
+                                   visible=_d_r.get("visible"))
+            argv += ["--x", str(int(_ctr_c[0])), "--y", str(int(_ctr_c[1]))]
+            _setg("_RES_CLICK", {"name": _nm_c, "by": _d_r.get("by") or _by_c,
                                        "source": _d_r.get("source"), "tier": _d_r.get("tier"),
                                        "rect": _d_r.get("rect"), "center": _ctr_c,
                                        "glyph_trusted": _d_r.get("glyph_trusted"),
-                                       "ms": _d_r.get("ms")}
+                                       "ms": _d_r.get("ms")})
     # 2026-11-26（剪辑师报）：文档写「--rel 相对窗口」，他照字面写 `click --window X --rel 0.5 0.5`，
     # 实现里 --rel 只是个开关（坐标还得另给 --x/--y），报错却说「缺坐标 --x」，两处对不上。
     # 现在两种写法都收：① --x 180 --y 90 --rel（老写法，像素）② --rel 0.5 0.5（新写法，比例，0..1）。
@@ -12671,16 +12698,19 @@ def _main_impl():
             # 把 `--rel` 和真正读到的那些数字摘掉，别把后面的 --dry 一起吞掉
             _drop = ["--rel"] + _raw_tok
             _news = []
-            for _t in sys.argv:
+            # 2026-12-14（七层）：写点已全改成 `argv +=`，这里跟着读 argv。不传 argv 时 argv 就是
+            # sys.argv 那个对象，`+=` 原地扩展对两边都生效；传了 argv 时只改传入那份，进程的不动。
+            for _t in argv:
                 if _drop and _t == _drop[0]:
                     _drop.pop(0)
                     continue
                 _news.append(_t)
-            sys.argv = _news
-            sys.argv += ["--x", str(_absx), "--y", str(_absy)]
+            argv = _news
+            _VP.set_src(argv)      # 换的是整条列表（不是原地扩展），要重新登记
+            argv += ["--x", str(_absx), "--y", str(_absy)]
             _VP.重置()          # argv 换了，解析缓存必须当场失效（否则后面 arg() 还读旧值）
-            globals()["_REL_FRAC"] = {"frac": _rv, "client": [_cw, _ch], "hwnd": int(_rhw),
-                                      "abs": [_absx, _absy], "window": _rwin}
+            _setg("_REL_FRAC", {"frac": _rv, "client": [_cw, _ch], "hwnd": int(_rhw),
+                                      "abs": [_absx, _absy], "window": _rwin})
     if cmd in ("hover", "rclick", "dbl", "click"):
         for k in ("--x", "--y"):
             v = str(arg(k, "")).strip()
@@ -12708,7 +12738,7 @@ def _main_impl():
                     _pt[_o[0]], _pt[_o[1]] = _parts
         if _pt:
             for _o, _v in _pt.items():
-                sys.argv += [_o, _v]
+                argv += [_o, _v]
     if cmd == "drag":
         for k in ("--x", "--y", "--x2", "--y2"):
             v = str(arg(k, "")).strip()
@@ -12738,7 +12768,7 @@ def _main_impl():
             _hout = {"ok": True, "dry": True, "at": [_hx, _hy], "would_hover": True,
                      "window_title": (window_at(_hx, _hy)[2] or "")[:40],
                      "control_at": control_at(_hx, _hy)}
-            if _DRY_OB: _hout["owner_busy"] = _DRY_OB
+            _attach_owner_busy(_hout)
             return 0, json.dumps(_hout, ensure_ascii=False)
         rc5, b5 = run_motor("-Action", "hover", "-X", str(_hx), "-Y", str(_hy))
         d5 = _last_json(b5)
@@ -12788,926 +12818,12 @@ def _main_impl():
                               allow_covering=has("--allow-covering"), dry=has("--dry"))
         return _rc_v, json.dumps(_dv, ensure_ascii=False)
     if cmd == "click":
-        # 2026-11-21 修（D7）：原来「画面变 或 焦点变」都算成功，点窗口空白处也 ok:true。
-        # 新判据：像素变 或 该坐标上的控件身份变了 才算成功；只有焦点变不算。
-        _cx, _cy = int(arg("--x")), int(arg("--y"))
-        _want_win = str(arg("--window", "") or "").strip()
-        # 2026-11-23（动作模型落地）：前置统一抽成 guard_common——rclick/dbl/drag/scroll 共用同一份。
-        # 判决集合与顺序对 click 完全保持旧样：置前 → 让位闸 → --rel → 弹窗覆盖 → 落点归属 → 控件类型 → 桌面 → dry。
-        _rc_g, _gc = guard_common(_cx, _cy, _want_win, has("--rel"),
-                                  allow_covering=has("--allow-covering"), verb="click")
-        if _rc_g:
-            return _rc_g, json.dumps(_gc, ensure_ascii=False)
-        _cx, _cy = _gc["cx"], _gc["cy"]
-        _wcls, _wtitle = _gc["window_class"], _gc["window_title"] or ""
-        _before0, _ctype0 = _gc["control_before"], _gc["control_type"]
-        _type_ok, _is_leaf = _gc["type_clickable"], _gc["is_leaf"]
-        _dry = has("--dry")
-        if _dry:
-            mark("点击", True, dry=True)
-            _d6 = {
-                "ok": True, "dry": True, "at": [_cx, _cy],
-                "window_class": _wcls, "window_title": _wtitle[:40], "would_click": True,
-                "effect": None,   # 预演没有真实效果；判成功要真点后看 effect 与界面回读
-                "effect_note": "dry：只回执落点，不产生效果",
-                "control_type": _ctype0, "type_clickable": _type_ok, "is_leaf": _is_leaf,
-            }
-            for _k in ("popup_dismissed", "would_dismiss", "would_focus"):
-                if _gc.get(_k):
-                    _d6[_k] = _gc[_k]
-            if _DRY_OB:
-                _d6["owner_busy"] = _DRY_OB
-            # 2026-11-27（lead）：把 guard 的耗时/来源透出来（改前改后能直接对照）
-            for _k in ("control_from", "control_ms", "guard_ms"):
-                if _gc.get(_k) is not None:
-                    _d6[_k] = _gc[_k]
-            if globals().get("_RES_CLICK"):
-                _d6["resolved"] = globals()["_RES_CLICK"]
-            _d6["channel"] = "cdp" if ((globals().get("_RES_CLICK") or {}).get("by") == "web") else "win32"
-            _attach_handle(_d6)
-            return 0, json.dumps(_d6, ensure_ascii=False)
-        # 2026-11-26（剪辑师报的存疑）：叠加窗口时可能点到别的窗口。点前记下目标句柄与
-        # 「当时已经在的顶层窗口」，点后看前台还是不是它——新弹出的对话框不算错，
-        # 前台换成点前就存在的另一个窗口才是「点错了」。
-        _tgt_h = _hwnd_for_title(_want_win) if _want_win else 0
-        if not _tgt_h:
-            # 2026-12-02（t12 ② / t6 审 H-3）：不给 --window 时这里原来是 0，下面
-            # _screen_rect_uncovered(0, _box) 恒判「被压住」→ pixel_changed 恒 false，
-            # note 还把原因写成「被别的窗口压住」——效果为真却判 no_effect（t5 P2 同类）。
-            # guard_common 算落点归属时早就知道窗口句柄，拿它顶上。
-            try:
-                _tgt_h = int((_gc or {}).get("window_hwnd") or 0)
-            except Exception:
-                _tgt_h = 0
-        _pre_hw = _top_hwnds()
-        # 2026-12-05（C2 身份）：点前先把这个窗口的身份（pid/hwnd/title/build）记下来。
-        # 没给 --window 时用落点最上层窗口顶上——不然这里 0，判据那边只能判「身份缺失」。
-        try:
-            _id_hw = _tgt_h or _root_window_at(_cx, _cy) or 0
-            _id_pre = _ident_of_hwnd(_id_hw)
-        except Exception:
-            _id_pre = {}
-        # 2026-12-05（节点 4182 C1/C2/C4）：
-        #  C1 身份期望只从独立信源（侧车 instance.json）拿，实际另用 Win32 读——同一次解析不许
-        #     自己给自己当期望（复审：旧代码 identity_expected = identity_actual = _id_pre，恒绿）。
-        #  C2 记下点前窗口活没活、点后还活不活，判据才能把「点完窗口被销毁」与「点错了」分开。
-        #  C4 nonce 由调用方传（--expect-nonce），点前先记被点对象的行，点后再读一次——行必须是
-        #     它自己写出来的，判据不许自造。
-        _exp_inst = str(arg("--expect-instance") or "").strip()
-        _exp_build = str(arg("--expect-build") or "").strip()
-        _expect_nonce = str(arg("--expect-nonce") or "").strip()
-        # 2026-12-05 fix-4（指挥者裁定 1/3）：no_effect 是调用方声明的期望证据，判据只读不算。
-        _expect_no_effect = bool(has("--expect-no-effect"))
-        _sq = {}
-        try:
-            _贴身份期望(_sq, _exp_inst, _exp_build, _id_hw)
-        except Exception as _esq:
-            _sq["sidecar_status"] = "missing"
-            _sq["identity_expected_source"] = "解析出错：%s" % str(_esq)[:100]
-        try:
-            _alive_before = bool(_win_alive(_id_hw))
-        except Exception:
-            _alive_before = False
-        _nonce_hw = 0
-        _rows_before = []
-        # 2026-11-23：动作.ps1 不回 changed，像素变化自己量（否则 pixel_changed 恒 False）
-        # 2026-12-06 fix-2（C3）：不夹 0——见 _intersect_screen；负坐标是真实坐标
-        _box = _intersect_screen((int(_cx) - 80, int(_cy) - 60, int(_cx) + 80, int(_cy) + 60))
-
-        _ph0, _img0 = _hash_region(_box)
-        # 2026-11-28（状态差当证据）：点前拍一帧状态快照（前台/顶层窗口数/目标标题/窗口整幅）
-        _st0 = _snap_state(_tgt_h or _fg_hwnd())
-        _chain_before = control_chain_at(_cx, _cy)
-        _before = _chain_before[-1] if _chain_before else control_at(_cx, _cy)
-        _fi0 = focused_info() or ""
-        # C4（2026-12-05 节点 4182）：nonce 差分看的是「被点对象自己写出来的行」——
-        # 点前先把它的正文按行记一份基线，点后再读；判据只认「行数变多且新行里出现调用方给的 nonce」。
-        if _expect_nonce:
-            try:
-                _ncand = int((_before or {}).get("hwnd") or 0) if isinstance(_before, dict) else 0
-            except Exception:
-                _ncand = 0
-            _nonce_hw, _rows_before = _文本面_重试(_ncand or _id_hw, _id_hw)
-            _nonce_hw = int(_nonce_hw or 0)
-        # 2026-11-28.24：--elem-state 点前读控件自己的状态（选中/展开/开关/值）。
-        # 只读；找不到控件或超预算就不记，不影响点击。
-        _es0, _esm = None, None
-        _nmx = str((globals().get("_RES_CLICK") or {}).get("name") or "")
-        if has("--elem-state") and _nmx:
-            try:
-                import 元素状态 as _esm
-                _ec6, _ew6 = _esm.find_control(_tgt_h or _fg_hwnd(), _nmx, budget_ms=800)
-                if _ec6 is not None:
-                    _es0 = _esm.state_of(_ec6)
-            except Exception as _ee6:
-                _es0, _esm = None, None
-        _rb6 = _repeat_guard("click", _cx, _cy)
-        if _rb6:
-            _rb6["contract"] = _receipt_api_version()
-            return 1, json.dumps(_rb6, ensure_ascii=False)
-        rc6, b6 = run_motor("-Action", "click", "-X", str(_cx), "-Y", str(_cy))
-        mark("点击", rc6 == 0, at=[_cx, _cy])
-        # 2026-12-01.4：--settle 让调用方自己决定回读延迟（默认为空＝老的 0.2s + 慢响应 0.45s），
-        # --lite 只比落点区域、不抓整窗快照。两者都只是「看得多细」的旋钮，判定逻辑不变。
-        _settle_ms = 0
-        try:
-            _settle_ms = int(str(arg("--settle", "0")) or 0)
-        except Exception:
-            _settle_ms = 0
-        _lite = has("--lite")
-        # 2026-12-01（t4 性能第二刀）：原来是「先死等 200ms，再截一次」，等的是「界面可能还没反应」。
-        # 改成「先看一眼，没变就隔 25ms 再看，直到看见变化或用满预算」——
-        # 判据一个没动（还是同一个 box 的 md5 前后比），只是不再为已经发生的变化多等。
-        # 预算上限仍是原来的值（默认 200ms，--settle N 就用 N），所以最坏情况跟改前一样。
-        _settle_budget = _settle_ms or 200
-        _t_s0 = time.perf_counter()
-        _ph1, _img1 = _hash_region(_box)
-        _polls = 1
-        # 2026-12-02（t6 审 B2）：早退不能「第一帧有差异就算」——那等于把采样时刻从 T+200
-        # 挪到 T+0，动画中间帧、焦点框淡入、1px 抗锯齿都会被算成「变了」，判据真被放宽了。
-        # 现在的规则：看见差异之后，**必须连续两帧 hash 一致**才算稳定（settled），用稳定帧
-        # 当末帧；一直不稳定就把预算走满，末帧照实当末帧，并在回执里标 settle_confirmed=false。
-        _settle_confirmed = False
-        _prev_ph = None
-        while True:
-            _used = (time.perf_counter() - _t_s0) * 1000.0
-            _left = _settle_budget - _used
-            if _ph0 and _ph1 and _ph0 != _ph1:
-                if _prev_ph is not None and _ph1 == _prev_ph:
-                    _settle_confirmed = True
-                    break
-            if _left <= 0:
-                break
-            time.sleep(min(25.0, max(1.0, _left)) / 1000.0)
-            _prev_ph = _ph1
-            _ph1, _img1 = _hash_region(_box)
-            _polls += 1
-        _settle_used = int(round((time.perf_counter() - _t_s0) * 1000.0))
-        _chain_after = control_chain_at(_cx, _cy)
-        _after = _chain_after[-1] if _chain_after else control_at(_cx, _cy)
-        mark("回读", True, after=_after)
-        d6 = _last_json(b6)
-        if isinstance(d6, dict) and _sq:
-            d6.update(_sq)
-        # C2/C4（2026-12-05 节点 4182）：点完立刻问三件事——
-        #   窗口还活着吗（点完被销毁＝成功终态的一种，不能和「点错了」混）；
-        #   这次点击本身返回 ok 吗（只认动作层回执，不看判据自己推的结论）；
-        #   被点对象有没有新写出一行带 nonce 的正文（自证循环的解法：nonce 由调用方给）。
-        try:
-            _alive_after = bool(_win_alive(_id_hw))
-        except Exception:
-            _alive_after = False
-        if isinstance(d6, dict):
-            d6["window_alive_before"] = bool(_alive_before)
-            d6["window_alive_after"] = _alive_after
-            d6["click_returned_ok"] = bool(rc6 == 0)
-            d6["window_gone"] = bool(_alive_before and rc6 == 0 and not _alive_after)
-            if _expect_nonce:
-                d6["nonce"] = _expect_nonce
-                d6["nonce_hwnd"] = _nonce_hw
-                d6["diff_rows_before"] = _rows_before
-                try:
-                    # 2026-12-05（节点 4182 C4）：读被点对象写出来的行要给它一点时间——
-                    # 实测点完立刻读会撞上控件「清空→写入」的中间态，读成 0 行。
-                    # 这里只重试**读**，不重试动作；最多 6 次、间隔 150ms，并把次数记进回执。
-                    _ra, _nhw2, _npolls = [], int(_nonce_hw or 0), 0
-                    for _k in range(6):
-                        _nhw2, _ra = _文本面(int(_nonce_hw or 0), _id_hw)
-                        _npolls += 1
-                        if _ra and any(str(_expect_nonce) in str(x) for x in _ra):
-                            break
-                        time.sleep(0.15)
-                    d6["nonce_hwnd"] = int(_nhw2 or _nonce_hw or 0)
-                    d6["diff_rows_after"] = _ra
-                    d6["nonce_polls"] = _npolls
-                except Exception as _ena:
-                    d6["diff_rows_after"] = []
-                    d6["nonce_error"] = str(_ena)[:120]
-        if isinstance(d6, dict):
-            for _k in ("control_from", "control_ms", "guard_ms"):
-                if _gc.get(_k) is not None:
-                    d6[_k] = _gc[_k]
-        # 2026-11-27：回执带一行 channel——cdp＝走页面坐标投递，win32＝真实鼠标/消息
-        if isinstance(d6, dict):
-            _by6 = (globals().get("_RES_CLICK") or {}).get("by")
-            d6["channel"] = "cdp" if (_by6 == "web" or d6.get("click_via") == "cdp") else "win32"
-        # 2026-11-26：点完看一眼前台窗口是不是目标（叠加窗口/多标签记事本时最容易点错）
-        try:
-            _fg1 = _fg_hwnd()
-            d6["fg_after"] = _fg1
-            if _tgt_h:
-                d6["window_hwnd"] = _tgt_h
-                d6["fg_is_target"] = bool(_fg1 == _tgt_h)
-                if rc6 == 0 and _fg1 and _fg1 != _tgt_h:
-                    if _fg1 in _pre_hw:
-                        d6["clicked_other_window"] = True
-                    else:
-                        d6["fg_after_is_new"] = True
-        except Exception as _efg:
-            d6["fg_check_error"] = str(_efg)[:80]
-        if _ph0 and _ph1:
-            d6["changed"] = (_ph0 != _ph1)
-            d6["hash_before"] = _ph0
-            d6["hash_after"] = _ph1
-        # 2026-12-02（t6 审 B1）：落点那 160×120 也是**屏幕**像素。若这块屏幕被别的窗口压住
-        # （HUD/浮层/--allow-covering），比的就不是目标的像素。先问一句「这块凭什么是它的」。
-        # 2026-12-02（t15 / t9 审 H-2）：不再问「这块矩形有没有被压」，改问
-        # 「变化的那几个像素最顶层是谁」。整窗那一路要等 _st1 出来才知道哪儿变了，见下面。
-        _box_own = _pixel_area_verdict(_img0, _img1, _box, _tgt_h)
-        _box_trust = _box_own.get("trusted")
-        _box_detail = _box_own
-        _win_trust, _win_detail = None, None
-        pixel_changed_raw = bool(d6.get("changed"))
-        if not _tgt_h:
-            # 2026-12-02（t12 ②）：没有目标窗口时，屏幕像素差证明不了任何事。写 false
-            # 等于冒充「测过、没变」——写 null + 说清没测，让读回执的人自己判。
-            pixel_changed = None
-            d6["pixel_changed_source"] = "no_window"
-            d6["pixel_area_trusted"] = False
-            d6["pixel_changed_note"] = ("没有目标窗口，落点屏幕像素没测"
-                                        "（raw 只是屏幕差值，不能证明是目标窗口的变化）")
-        else:
-            pixel_changed = bool(pixel_changed_raw and _box_trust is True)
-            _box_trunc = bool(_box_own.get("truncated"))
-            d6["pixel_changed_source"] = ("screen" if _box_trust is True
-                                          else ("screen_unknown" if _box_trunc else "screen_untrusted"))
-            # 2026-12-02（t19 ①）：没查到底就写 null，不写 False——False 会被读成「查过、不是目标」
-            d6["pixel_area_trusted"] = None if _box_trunc else (_box_trust is True)
-            d6["pixel_owners"] = _box_own
-            d6["pixel_knobs"] = _box_own.get("knobs")
-            if _box_trunc:
-                d6["pixel_truncated"] = True
-                d6["pixel_changed_note"] = ("落点这块像素变了，但归属没查到底"
-                                            "（%s）——这一枪的屏幕像素既不当证据、也不当反证"
-                                            % str(_box_own.get("why") or "")[:200])
-            elif pixel_changed_raw and _box_trust is not True:
-                d6["pixel_changed_note"] = ("落点这块像素变了，但变化的采样点最顶层不全属目标窗口"
-                                            "（%s）——这次屏幕像素不当目标的证据"
-                                            % str(_box_own.get("why") or _box_own.get("verdict"))[:160])
-        d6["pixel_changed"] = pixel_changed
-        d6["pixel_changed_raw"] = pixel_changed_raw
-        # 2026-11-28（状态差当证据）：落点像素之外，再看「界面结构」和「窗口整幅」变没变。
-        # 起因：静区动作（点画布/点空白但远处面板更新）只比 160×120，被判 no_effect；
-        # 反过来，光标闪烁又会让整幅比较误报——所以整幅要过 _img_diff 的双判据。
-        # 2026-12-01：整窗快照一次约 600ms（实测同一动作：默认 2167ms / --lite 902ms）。
-        # 落点 160×120 已经看见变化时，再抓整窗等于花钱证明一件已经知道的事——跳过。
-        # 只有落点没变，才需要整窗去排「变化是不是发生在别处」。便宜的证先拿，贵的证只为排除疑点付。
-        _spot_changed = bool(_ph0 and _ph1 and _ph0 != _ph1)
-        _st1 = _st0 if (_lite or _spot_changed) else _snap_state(_tgt_h or _st0.get("fg") or _fg_hwnd())
-        if isinstance(d6, dict):
-            d6["settle_ms"] = _settle_ms
-            d6["settle_used_ms"] = _settle_used
-            d6["settle_polls"] = _polls
-            d6["settle_confirmed"] = bool(_settle_confirmed)
-            d6["settle_end_ms"] = _settle_used
-            if not _settle_confirmed:
-                d6["settle_note"] = "预算内没拿到连续两帧一致：末帧仍按实测用，但不算「已稳定」"
-            d6["lite"] = _lite
-        _skip_full = bool(_lite or _spot_changed)
-        if isinstance(d6, dict) and _skip_full:
-            d6["window_diff_skipped"] = ("落点已看见变化，没做整窗比较（省约 600ms）"
-                                         if _spot_changed else "--lite：只比落点区域")
-        # 2026-12-01（t2）：先算出「落点附近」在缩略图里是哪一块，diff 才能分区。
-        _hw_diff = _tgt_h or _st0.get("fg")
-        _near_win = _near_thumb_box(_st0.get("win_px") or _st1.get("win_px"),
-                                    _hw_diff, _cx, _cy)
-        _near_scr = _near_thumb_box(_st0.get("scr_px") or _st1.get("scr_px"), _hw_diff, _cx, _cy)
-        _wdiff = _img_diff(_st0.get("win_px"), _st1.get("win_px"), near=_near_win)
-        _sf = _state_diff(_st0, _st1)
-        # 2026-12-01：屏幕那一路单独比一次，两路取或。（原因见 _thumb_screen 注释：
-        # PrintWindow 拍不到 WinUI/XAML 弹层，点开菜单却报 changed_px:0。）
-        _wdiff_scr = _img_diff(_st0.get("scr_px"), _st1.get("scr_px"), near=_near_scr)
-        # 2026-12-02（t15）：整窗屏幕路也换成「变化像素问归属」，跟落点那一路同一把尺。
-        _win_own = _pixel_area_verdict(_st0.get("scr_px"), _st1.get("scr_px"),
-                                       _win_rect(_hw_diff) if _hw_diff else None, _hw_diff)
-        _win_trust = _win_own.get("trusted")
-        _win_detail = _win_own
-        # 2026-12-02（t6 审 B1）：整窗判据只认 PrintWindow。屏幕那一路只在「窗口矩形确实
-        # 没被压住」时才并入分区报告；不进 window_changed，永远不进 ok 判据。
-        window_changed = bool(_wdiff.get("significant"))
-        _scr_changed = bool(_wdiff_scr.get("significant"))
-        state_changed = bool(_sf) or bool(d6.get("elem_state_fields"))
-        d6["window_changed"] = window_changed
-        d6["window_changed_source"] = "printwindow"
-        d6["window_changed_screen"] = _scr_changed
-        d6["window_screen_trusted"] = (_win_trust is True)
-        d6["window_screen_detail"] = _win_detail if _win_trust is not True else None
-        d6["window_screen_owners"] = _win_own
-        _wdiff_use = _wdiff if _wdiff.get("significant") else (
-            _wdiff_scr if (_win_trust is True and _wdiff_scr.get("significant")) else _wdiff)
-        _wbb = _wdiff_use.get("bbox") or None
-        _wcen = _diff_center_screen(_wdiff_use, _hw_diff)
-        d6["window_diff"] = {"ratio": _wdiff.get("ratio"), "changed_px": _wdiff.get("changed_px"),
-                             "bbox": _wbb, "center": _wcen}
-        d6["window_diff_screen"] = {"ratio": _wdiff_scr.get("ratio"),
-                                    "changed_px": _wdiff_scr.get("changed_px"),
-                                    "significant": bool(_wdiff_scr.get("significant"))}
-        # 2026-12-01（t2）：把「落点附近有变化」和「落点之外有变化」分开报。
-        # 旧版只有一个 diff_far_from_target：菜单在别处展开、标题栏刷新、落点内真变了三种
-        # 情况被打成同一个 true，回执于是照着 far 喊「先怀疑坐标偏了」——点击其实是对的。
-        _drep = _diff_report(_wdiff, _hw_diff, _cx, _cy)
-        if _win_trust is True:
-            # 屏幕路报告只在「变化的像素都属目标」时并入；否则它指的是别人的窗口
-            _drep = _diff_merge(_drep, _diff_report(_wdiff_scr, _hw_diff, _cx, _cy))
-        else:
-            d6["diff_regions_note"] = "整窗屏幕路被遮挡，part 报告只用 PrintWindow 一路"
-        d6["diff_regions"] = _drep
-        d6["diff_near_target"] = bool(_drep.get("near") and _drep["near"].get("significant"))
-        d6["diff_far_from_target"] = bool(_drep.get("far") and _drep["far"].get("significant"))
-        if _drep.get("far") and _drep["far"].get("center"):
-            d6["diff_center"] = _drep["far"]["center"]
-            d6["diff_distance"] = _drep["far"]["distance"]
-        if _drep.get("near") and _drep["near"].get("center"):
-            d6["diff_near_center"] = _drep["near"]["center"]
-            d6["diff_near_distance"] = _drep["near"]["distance"]
-        if _spot_changed and not d6["diff_near_target"]:
-            # 整窗比较被跳过时（落点已经看见变化），落点附近的变化用便宜证据补上——
-            # 不能因为「没抓整窗」就说落点附近没动。
-            d6["diff_near_target"] = True
-            d6["diff_near_source"] = "spot"
-        d6["state_fields"] = _sf
-        d6["state_before"] = {"fg": _st0.get("fg"), "wins": _st0.get("wins"),
-                              "title": (_st0.get("title") or "")[:40]}
-        d6["state_after"] = {"fg": _st1.get("fg"), "wins": _st1.get("wins"),
-                             "title": (_st1.get("title") or "")[:40]}
-        # 2026-11-28.24：点后同一控件再读一次，只报真变了的字段（比像素硬）。
-        if _es0 is not None and _esm is not None:
-            try:
-                _ec7, _ew7 = _esm.find_control(_tgt_h or _st1.get("fg") or _fg_hwnd(), _nmx, budget_ms=800)
-                if _ec7 is None:
-                    # 点完找不回同一个控件（导航展开把它重建了这类）：不拿空状态去比，
-                    # 否则会报成「enabled/focusable 从 True 变 null」，看着像控件坏了。
-                    d6["elem_state_after"] = None
-                    d6["elem_state_why"] = "点后找不回这个控件：%s" % (str(_ew7)[:60],)
-                else:
-                    _es1 = _esm.state_of(_ec7)
-                    _edf = _esm.diff(_es0, _es1)
-                    d6["elem_state_fields"] = list(_edf.keys())
-                    if _edf:
-                        d6["elem_state"] = _edf
-            except Exception as _ee7:
-                d6["elem_state_error"] = str(_ee7)[:80]
-        _chain_moved = bool(_chain_before) and bool(_chain_after) and (_chain_before != _chain_after)
-        ident_changed = bool(_before) and bool(_after) and (_before != _after) or _chain_moved
-        focus_only = bool(d6.get("focus_changed")) and not pixel_changed and not ident_changed
-        # 2026-11-21 修（D7 二次，她实测发现）：点「本来就聚焦的输入框」不该判失败——
-        # 输入框里早等着光标，点它只是把插入点挪进去，画面天然不变、控件身份也不变。
-        # 上一版把这类点法一律判 ok:false，等于把「点中了但没变化」误判成没点中。
-        # 判据：坐标上本来就是可输入控件（Edit/Document）且点完焦点确实落在输入控件里 → 算点中。
-        # 2026-11-22（#48d0ac 四，实测「点中输入框却报 ok:false」）：
-        # 原来要求 control_at 本身就是 Edit——但 Electron/Chromium 的网页画布在 UIA 里是
-        # GroupControl，输入框只出现在焦点控件里。判据改成：点后焦点落在可输入控件，
-        # 且（落点在该控件矩形内 或 点前落点上就是可输入控件）。
-        _rect_f, _fi = focused_rect()
-        _fi = _fi or ""
-        _typed_before = ("Edit" in (_before or "")) or ("Document" in (_before or ""))
-        _focus_is_typed = ("Edit" in _fi) or ("Document" in _fi)
-        _point_in_focus = point_in_rect(_rect_f, _cx, _cy)
-        # 2026-12-02（t14）：原来只要「焦点在 Edit 里」就算点中了输入框——记事本里焦点
-        # 一直停在正文 Edit，点「最大化」按钮时也是它，于是 why 写成「点中了输入框」，
-        # 而 control_before 明明是 ButtonControl:最大化。判据补上「落点本身落在该控件矩形内」。
-        # 2026-12-02（t14，第二次收）：上面那版用「点后」的 Edit 矩形判落点——点「最大化」
-        # 之后 Edit 撑满整屏，落点就「在输入框里」了，why 照样写「点中了输入框」。
-        # 判据只能看「点之前落点上是什么」：点前就是 Edit/Document 才算点中输入框。
-        _into_typed = bool(rc6 == 0 and _focus_is_typed and _typed_before)
-        # 2026-11-22（#cddedc 剪辑线报的边界）：点列表项时焦点从搜索框移到该项、画面与控件身份都不变。
-        # 放宽，但只认「焦点落到的正是落点上的那个控件」——类型相同、名字互为前缀。
-        # 不认「只要焦点变了」（那会把点空白也算成功）。
-        # 2026-12-14（债 core-same-control-duplicate）：这里原来内嵌一份同职责的局部函数，
-        # 与模块级 _same_ctrl（:4691，dbl 的焦点判据用）逐字相同。同一套「焦点是否落在落点
-        # 控件上」判两次、两份实现，改一处另一处就悄悄不一致——现在只调模块级那一个。
-        # 焦点落在「落点控件链」上的任意一层都算命中（按钮里的文字标签/列表项都覆盖）
-        _focus_is_at_point = bool(rc6 == 0 and _fi and any(_same_ctrl(_fi, c) for c in _chain_after))
-        d6["focused_before"] = _fi0
-        d6["focused_after"] = _fi
-        d6["focus_rect"] = list(_rect_f) if _rect_f else None
-        d6["point_in_focus"] = _point_in_focus
-        d6["focus_is_at_point"] = _focus_is_at_point
-        d6["into_input"] = _into_typed
-        d6["at"] = [_cx, _cy]
-        d6["expect_no_effect"] = _expect_no_effect
-        # 判无变化 靠它自己抓这块矩形，不再靠执行器自报的 no_change。
-        d6["target_rect"] = list(_box) if _box else None
-        d6["control_before"] = _before
-        d6["control_after"] = _after
-        d6["control_chain_before"] = _chain_before
-        d6["control_chain_after"] = _chain_after
-        d6["control_type"] = _ctype0
-        d6["type_clickable"] = _type_ok
-        d6["is_leaf"] = _is_leaf
-        # 2026-11-28（状态差）：落点像素没变，但窗口整幅或界面状态变了，也算这次动作有落地证据。
-        _changed_any = bool(pixel_changed or window_changed or state_changed)
-        d6["changed_any"] = _changed_any
-        # 2026-12-14 债 core-verdict-helpers-bypassed：**顺序固定成「先 effect 再一次 ok」**。
-        # 原来这里是「click_verdict 赋一次 ok → 80 行后用 _点击ok 覆盖」，而中间那段 why 文案
-        # 读的是被覆盖前的值——同一份「点成没点成」算两遍，前一次的 why 直接丢了。
-        # effect 只做观察记录（screen>ident>focus>none），不参与 ok 判定（原注释保留在这里）。
-        # 起因：按名字点 DSH 侧栏，坐标对、CDP 也真投递了，但点击被一层 overlay 吃掉——
-        # 只有 changed/focus 这些观察值，读回执的人分不出「点中了但界面本来就这状态」和
-        # 「点空了/被挡住」。
-        if pixel_changed:
-            d6["effect"] = "screen"
-        elif window_changed:
-            d6["effect"] = "screen_elsewhere"
-        elif state_changed:
-            d6["effect"] = "state"
-        elif ident_changed:
-            d6["effect"] = "ident"
-        elif _focus_is_at_point or _into_typed:
-            d6["effect"] = "focus"
-        else:
-            d6["effect"] = "none"
-        d6["ident_changed"] = bool(ident_changed)
-        # **唯一判决入口**：click / rclick / dbl 一律走 _点击ok（verb 自带的补充证据经 extra_ok 传进来）。
-        d6["ok"] = _点击ok(d6, rc6, pixel_changed=_changed_any, ident_changed=ident_changed,
-                           focus_only=focus_only, into_typed=_into_typed,
-                           focus_is_at_point=_focus_is_at_point)
-        # 2026-11-26：前台落到了点前就存在的另一个窗口 → 明确判失败（她截图那次的真因）
-        if d6.get("clicked_other_window") and d6.get("ok"):
-            d6["ok"] = False
-            d6["why"] = ("点完前台变成了另一个已存在的窗口（hwnd %s，目标 %s）：很可能点到了叠在上面的窗口，"
-                          "不是目标窗口吃了这次点击") % (d6.get("fg_after"), d6.get("window_hwnd"))
-        # 2026-12-05 fix-4（指挥者裁定 1/2）：effect=none 的说明必须排在失败文案之前——
-        # _点击ok 在 effect=none 时给 True（画布/背景点击常态），落到下面的「画面没变…」分支就写错了。
-        if rc6 == 0 and d6.get("effect") == "none" and d6.get("ok"):
-            d6["why"] = ("点了，画面/控件身份/焦点都没变（effect=none）。画布/背景点击本来就这样，"
-                         "ok 保持 True；要证明「确实不该变」请传 --expect none，由判据自己抓帧判"
-                         "绿/未验证（不传＝未验证，不是失败）")
-        elif rc6 == 0 and not d6["ok"]:
-            if _focus_is_typed and not _point_in_focus:
-                d6["why"] = "焦点在可输入控件上，但落点不在它的矩形内（点在边框/空白上）：不算点中输入框"
-            else:
-                d6["why"] = ("画面没变、该坐标上的控件也没变" + ("，只有焦点变了（不能算点中了）" if focus_only else "") +
-                             "：这个坐标可能落在空白处，或目标没响应（窗口整幅与界面状态也没变）")
-        elif rc6 == 0 and _into_typed:
-            d6["why"] = ("点中了输入框（输入框不随点击改变画面），焦点已落在可输入控件内"
-                         + ("，落点也在它的矩形里" if _point_in_focus else ""))
-        elif rc6 == 0 and _focus_is_at_point:
-            d6["why"] = "点中了：焦点落到的正是落点上的那个控件（画面与控件身份不变也算，如列表项/按钮）"
-        elif rc6 == 0 and d6.get("ok"):
-            # 2026-12-02（t14）：画面/身份变了就点中了，但为什么没走上面两条要说清，
-            # 免得 why 空着让人以为「反正 ok 了」。
-            d6["why"] = ("点中了：画面有变化（pixel_changed=%s，ident_changed=%s）。落点上点前是 %s，"
-                          "点后焦点在 %s——不是输入框，别按输入框读这条回执"
-                          % (bool(pixel_changed), bool(ident_changed), _before or "-", _fi or "-"))
-        if d6["effect"] == "none" and str(d6.get("control_type") or "").lower() in ("menuitem", "menu", "menubaritem"):
-            # 2026-12-01 实测：旧版 Win32 记事本「编辑」展开后点「查找」，mouse_event 与 SendInput
-            # 都点不动、菜单既不触发也不关；键盘（Alt+E 再按 F）能响应。已展开的菜单由 Windows
-            # 菜单循环接管，合成点击进不去——这不是坐标问题，别让人照着"坐标偏了"去返工。
-            d6["effect_hint"] = ("目标是菜单项，鼠标点上去没反应：菜单展开后由 Windows 菜单循环接管，"
-                                 "合成点击（mouse_event / SendInput 都验过）进不去。"
-                                 "改用键盘：Alt+<菜单助记键> 展开，再按项助记键（编辑→Alt+E，查找→F）。"
-                                 "另：UIA 给的菜单项矩形实测会偏一行（旧版记事本偏约 26px），"
-                                 "要拿它点之前先用截图核一遍。")
-            d6["known_limit"] = "menu_click"
-        if d6.get("diff_far_from_target"):
-            # 2026-12-01（t2）：落点之外确实有变化——但「远处有变化」和「坐标偏了」是两件事。
-            # 这里只报观察到的事实 + 三种可分辨的成因，不下「你点错了」的结论；
-            # 落点附近有没有变化由 diff_near_target 单独回答，两者不再挤在一个 far 标志里。
-            _dc = d6.get("diff_center")
-            _dd = d6.get("diff_distance")
-            _fkind, _fcls = _far_kind(_drep, d6)
-            if _fcls:
-                d6["diff_far_class"] = _fcls
-            if d6.get("diff_near_target"):
-                d6["diff_far_kind"] = "beside_effect"
-                d6["effect_hint"] = ("落点附近也变了（算点中）；落点之外另有一处变化，中心 %s、离落点 %spx——"
-                                     "那是弹层/页面别处在动，不能拿它反推坐标偏了。"
-                                     ) % (_dc, _dd)
-            elif _fkind == "menu_popup":
-                d6["diff_far_kind"] = "menu_popup"
-                d6["effect_hint"] = ("落点附近没变化，变化在 %s（离落点 %spx），那一处是弹层/菜单（类名 %s）——"
-                                     "这是菜单类目标该有的结果，不是坐标偏了。"
-                                     ) % (_dc, _dd, _fcls or "?")
-            else:
-                d6["diff_far_kind"] = "elsewhere_only"
-                d6["effect_hint"] = ("变化全在落点之外（中心 %s，离落点 %spx），落点附近没变："
-                                     "可能是这次点击本来就没有局部反馈（弹层/跳转/标题刷新），"
-                                     "也可能是坐标偏了。两种都还没有证据分辨，别直接照着这个点重试。"
-                                     ) % (_dc, _dd)
-        if rc6 == 0 and (not d6["ok"]) and (not _changed_any) and (not ident_changed) and not _settle_ms and not _lite:
-            # 慢响应：这一帧有没有变——上限仍是 0.45s，但改成轮询同一条判据（_ph1 与之后某帧不同）。
-            # 2026-12-12（P18 fix-3 / 复审 C1）：原来是「死等 0.45s 再截一次」，点进编辑区这种
-            # 反应在几十毫秒内就发生的场景白等 400ms；判据一个字没动，只是变化一出现就停。
-            _t_slow0 = time.perf_counter()
-            _ph2, _img2 = _ph1, _img1
-            _slow = False
-            while True:
-                _ph2, _img2 = _hash_region(_box)
-                if _ph1 and _ph2 and _ph1 != _ph2:
-                    _slow = True
-                    break
-                if (time.perf_counter() - _t_slow0) >= 0.45:
-                    break
-                time.sleep(0.04)
-            if not _slow:
-                # 2026-11-28（状态差）：慢响应也看窗口整幅/状态，别只盯落点那 160×120
-                _st2 = _snap_state(_tgt_h or _st0.get("fg") or _fg_hwnd())
-                _w2 = _img_diff(_st0.get("win_px"), _st2.get("win_px"))
-                _sf2 = _state_diff(_st0, _st2)
-                if _w2.get("significant") or _sf2:
-                    _slow = True
-                    d6["window_diff_slow"] = {"ratio": _w2.get("ratio"), "bbox": _w2.get("bbox")}
-                    d6["state_fields_slow"] = _sf2
-            d6["slow_change"] = _slow
-            d6["no_change_kind"] = "slow" if _slow else "nothing"
-            if _slow:
-                d6["why"] = ("点后 0.2s 画面没变、随后 ≤0.65s 才变（慢响应/动画）：可能点中了，只是回读太早"
-                             "（轮询到变化即停，读数落点记在 slow_ms）")
-                d6["slow_ms"] = int(round((time.perf_counter() - _t_slow0) * 1000.0))
-                if _img2 is not None:
-                    _img1 = _img2
-            else:
-                d6["why"] = ("0.65s 内画面和控件都没变，也没有慢响应：这个坐标可能落在空白处，或目标确实没响应"
-                             + ("（只有焦点变了）" if focus_only else ""))
-                _sw = soft_window(d6.get("window_title") or arg("--window", ""))
-                if _sw:
-                    d6["soft_pass"] = True
-                    d6["soft_count"] = _sw
-                    d6["why"] += ("｜这个窗口的点击本来就没有视觉反馈（历史上 %d 次同款）——"
-                                  "已记为软通过，不算动作失败" % _sw)
-                _h6 = lesson_hint("click", d6.get("window_title") or arg("--window", ""))
-                if _h6:
-                    d6["lesson"] = _h6
-                    d6["why"] += "｜教训：这个窗口同类没变化发生过 %d 次——%s" % (
-                        int(_h6.get("fails") or 0), _h6.get("advice") or "")
-            mark("无变化细分", True, kind=d6["no_change_kind"])
-        mark("回读判据", d6["ok"], why=(d6.get("why") or "")[:80])
-        # 2026-11-21（剪辑线 b0dc182c 指出「两套实现打架」）：把 点并验.py 的 --expect 能力搬进来，
-        # 这样 spine click 只走这一条实现。原来插件走 点并验.py、CLI 走这里，
-        # 于是昨晚修的 D7 判据（control_before/into_input/像素）在插件路径上是死代码。
-        _exp = str(arg("--expect", "") or "").strip()
-        if _exp:
-            _rc_e, _b_e = run_py("验.py", _exp, timeout=90)
-            try:
-                d6["expect"] = _last_json(_b_e)
-            except Exception:
-                d6["expect"] = {"ok": False, "raw": str(_b_e)[:160]}
-            if not bool((d6.get("expect") or {}).get("ok")):
-                d6["ok"] = False
-                d6["why"] = "目标状态没等到：" + _exp
-            mark("目标状态", bool((d6.get("expect") or {}).get("ok")), expect=_exp)
-        # 2026-12-05（C1）：生产验收关——把这些判据真正接进判决：
-        # 屏幕像素当证据要归属+稳定绿、整窗差分要出自 PrintWindow 且带分区、身份要指得出哪个窗口。
-        # 只做一件事：证据不足时把 ok 判红（不改任何既有判据，也不许把红翻绿）。
-        # 2026-12-05（C2 身份）：判据要 严格_身份 比 pid/hwnd/title/build，
-        # 回执得先把「点前是谁」「点后还是不是它」写出来。点后重读一次不是自证：
-        # 窗口号被复用（点完目标进程退出、号给了别人）时 pid/build 会变，这一条才抓得住。
-        # 2026-12-05（节点 4182 C1，复审 critical ⑤）：**期望不再写 _id_pre**。
-        # 旧写法 d6["identity_expected"] = _id_pre 与 identity_actual 出自同一次解析（同一函数、同一窗口），
-        # 等于自己给自己当期望恒绿——连错环境/旧构建永远抓不到。现在：
-        #   期望 = 侧车（instance.json，由起窗口的一方写下）——见上面 _sq
-        #   实际 = Win32 读出来的前/后状态 ——见 identity_before / identity_actual
-        try:
-            _id_hw2 = _tgt_h or d6.get("window_hwnd") or (_id_pre or {}).get("hwnd") or 0
-            _id_post = _ident_of_hwnd(_id_hw2) if _id_hw2 else dict(_id_pre or {})
-            if _id_pre:
-                d6["identity_before"] = _id_pre
-                d6["identity_actual"] = _id_post
-                if _id_pre.get("hwnd"):
-                    d6["window_hwnd"] = d6.get("window_hwnd") or _id_pre.get("hwnd")
-                d6["window_pid"] = _id_pre.get("pid")
-                d6["window_title"] = (d6.get("window_title") or _id_pre.get("title") or "")
-                d6["window_build"] = _id_pre.get("build")
-                if not (_sq or {}).get("identity_expected"):
-                    d6["identity_note"] = ("没有独立信源（侧车 instance.json）：这条身份只做点前/点后同源比对，"
-                                           "能抓「号被复用」，抓不到「连错环境」。要核环境请传 "
-                                           "--expect-instance <注入器写的 tag>。")
-            else:
-                d6["identity_note"] = "点前读不到目标窗口身份（hwnd=0 或进程查不到）"
-        except Exception as _eid:
-            d6["identity_error"] = str(_eid)[:80]
-        d6 = _验收关卡("click", d6)
-        mark("验收关", bool(d6.get("ok")), why=(d6.get("验收_拒因") or "")[:120])
-        # 2026-11-23：样本在最终判定之后存（--expect 可能把 ok 翻成 false，别把负样本标成正样本）
-        try:
-            d6["window_title"] = (_wtitle or "")[:80]
-            d6["sample"] = _click_samples(_cx, _cy, d6, _img1 if _img1 is not None else _img0, _box)
-        except Exception as _es:
-            d6["sample"] = {"err": str(_es)[:80]}
-        if globals().get("_RES_CLICK"):
-            d6["resolved"] = globals()["_RES_CLICK"]
-        _attach_handle(d6)
-        # 2026-12-05 fix-4（复审 minor 4）：click 以前不看 ok 直接把动作层 rc 返回，
-        # type/menu 却在 ok=false 时返回 9——同一份 ok=false 在 CLI 层语义不一致。
-        return (rc6 if rc6 else (0 if d6.get("ok") else 9)), json.dumps(d6, ensure_ascii=False)
+        return _cmd_click(cmd)
     if cmd == "verify":
         # 2026-11-28（A2）：打字之后必须能把字读回来，否则「报成功但没做」永远发现不了。
         return verify_cmd()
     if cmd == "type":
-        # 2026-11-21 修（D4）：type 原来只证明「发了」，不证明「落到了」。
-        # 判据：输入前后焦点控件类型必须一致；变了就判没落到（回执带前后焦点）
-        _txt = str(arg("--text", "") or "")
-        # 2026-11-26（剪辑师实测 BUG 1）：type 只认 --text，位置参数被 arg() 静默吞掉、
-        # 空文本也报 ok:true/chars:0 —— 「什么都没打，回执说成功」。
-        if not _txt:
-            # 2026-12-13（core-argv-side-parsers）：位置参数不再自己 `while sys.argv` 摸
-            # （那两个 `_i += 2` 会把 `--dry x` 里的 x 也跳过去、把 `--text a b` 的 b 当位置参数）。
-            # 现在问唯一解析入口；缺参形状也统一成 missing_arg（改前是 empty_text）。
-            _pos = _VP.解析().位置()
-            _why = "type 没有要打的字（--text 为空）"
-            if _pos:
-                _why = ("type 只认 --text，你给的是位置参数 %r —— 一个字都没打出去"
-                        "（旧版会静默吞掉并报 ok:true）" % _pos[0])
-            _body = _VP.缺参("type", ["text"], _why,
-                             "写法：type --window <标题> --text \"要打的字\"",
-                             _VERB_ARGS.get("type"))[1]
-            _body.update({"chars": 0, "text": _txt, "positional": _pos[:3],
-                          "legacy_reason": "empty_text"})
-            return 2, json.dumps(_body, ensure_ascii=False)
-        # 2026-11-28.34：--by web 走 CDP（Input.insertText），不抢前台键盘。
-        if str(arg("--by", "") or "") == "web":
-            import 目标 as _T
-            _w_t = str(arg("--window", "") or "")
-            if not _w_t:
-                return 2, json.dumps({"ok": False, "reason": "no_window",
-                                      "why": "type --by web 需要 --window（哪个网页）"},
-                                     ensure_ascii=False)
-            _r_t = _T.web_type(_w_t, _txt, selector=arg("--selector") or None)
-            _r_t["text"] = _txt
-            if has("--dry"):
-                _r_t["dry"] = True
-                return (0 if _r_t.get("ok") else 2), json.dumps(_r_t, ensure_ascii=False)
-            # 2026-12-05（C2 ⑧）：网页打字原来「直接 return」——不经过验收关，等于这条路没有判据。
-            # 现在补上：证明「这一轮打的字真落在字段里」，用 严格_差分新命中（基线值 vs 本轮值，
-            # nonce 就是这次要打的字），单看 source=web/changed=True 那种自报不算。
-            _r_t = _验收关卡("web", _r_t,
-                             前值=((_r_t.get("field_before") or {}).get("val")),
-                             后值=((_r_t.get("field_after") or {}).get("val")),
-                             nonce=_txt)
-            mark("验收关", bool(_r_t.get("ok")), why=(_r_t.get("验收_拒因") or "")[:120])
-            return (0 if _r_t.get("ok") else 2), json.dumps(_r_t, ensure_ascii=False)
-        # 2026-11-26（剪辑师 T4）：type 原来完全不看 --window —— 「type --window X」会把字打进
-        # 当时真正有焦点的别人窗口（实测打进了 DSH 输入框）。与 key_cmd 同款前台守卫。
-        _want_t = str(arg("--window", "") or "")
-
-        # 2026-12-13 fix-handle-gate：--handle 路径不再自建闸。改前这一段自己读句柄、自己算阈值
-        # （写死 4.0，与 闸门.MIN_USER_IDLE 形成第二个来源）、自己把 --allow-now 写进 _GATE_OVERRIDE、
-        # 再自己调一次 _yield_gate 并把回执字段起名 guard_step="yield"——与 guard_common 的重叠部分
-        # 一漂开就是闸门漏洞（阈值两套、覆盖优先级两套、回执字段两套）。现在只有一个入口 guard_common：
-        #   · 阈值：它内部取 闸门.MIN_USER_IDLE，本段不出现第二个数；
-        #   · --allow-now：它内部校验 --reason → 问闸 → _set_gate_override（_receipt_wrap 落 gate_override）；
-        #   · 回执：拒绝时原样透出它的 dict，不改 guard_step 名（同一件事它叫 idle_ge_4s）。
-        # 句柄带来的坐标/hwnd 到这里已经是解析好的输入，直接当参数传；want_win 用句柄带的那扇窗口。
-        # 「先点一下输入框」不是闸的一部分，是放行之后的一步（stage 名 聚焦点击，回执 focus_clicked）。
-        _focus_clicked = None
-        _hrec_t = globals().get("_HANDLE")
-        _handle_on_t = bool(_hrec_t) and (not has("--dry"))
-        _would_focus_t = None
-        if _want_t and not _handle_on_t:
-            # 只有「没有句柄」时才在这里置前：有句柄＝置前/让位/提权全交给 guard_common 一次做完
-            # （否则同一条命令会问两次闸）。
-            if not fg_is_target(_want_t):
-                if has("--dry"):
-                    _would_focus_t = _want_t
-                else:
-                    focus_window(_want_t)
-                    time.sleep(0.2)
-            if (not has("--dry")) and not fg_is_target(_want_t):
-                return 1, json.dumps({"ok": False, "reason": "foreground_not_target", "chars": 0,
-                                      "want": _want_t, "foreground": fg_title() or "",
-                                      "why": "前台不是目标窗口，拒绝打字（字会打进别人窗口）",
-                                      "hint": "先 spine focus --window，或核对窗口标题"}, ensure_ascii=False)
-        # 2026-11-27（keeper）：句柄带 center 时先点一下聚焦——把焦点落到句柄记的那个控件上，
-        # 这样 type 的字会进对输入框，而不是打到「前台窗口当前焦点」。
-        # 2026-12-13 fix-handle-gate：这段改前自己维护了半套闸（阈值写死 4.0、自己读环境变量、
-        # 自己写覆盖全局、再把回执字段起名 guard_step="yield"），与 guard_common 是同一件事的第二份实现。
-        # 现在这里**没有闸**了：只调一次 guard_common（置前/让位/覆盖/坐标换算/弹窗/落点/控件类型/
-        # 桌面别名/提权闸全部在里面），拒绝就原样吐它的回执。点一下聚焦只是它放行之后的一步。
-        if _handle_on_t:
-            _hc_t = _hrec_t.get("center") or []
-            if len(_hc_t) >= 2:
-                _hwin_t = (str(_hrec_t.get("win") or "").replace("(printwindow)", "").strip()
-                           or _want_t or None)
-                _rc_g_t, _gc_t = guard_common(int(_hc_t[0]), int(_hc_t[1]), _hwin_t,
-                                              allow_covering=has("--allow-covering"), verb="type")
-                if _rc_g_t:
-                    mark("点击", False, why=str(_gc_t.get("why") or _gc_t.get("reason") or "")[:120])
-                    return _rc_g_t, json.dumps(dict(_gc_t, verb="type", chars=0, text=_txt),
-                                               ensure_ascii=False)
-                _fx_g = int(_gc_t.get("cx", _hc_t[0]))
-                _fy_g = int(_gc_t.get("cy", _hc_t[1]))
-                # 闸之后的一步（不是闸）：把焦点落到句柄记的那个控件上，再打正文。
-                mark("聚焦点击", True, at=[_fx_g, _fy_g],
-                     hwnd=_gc_t.get("window_hwnd") or int(_hrec_t.get("hwnd") or 0),
-                     why="guard_common 放行后的显式一步：聚焦句柄记的控件（回执 focus_clicked）")
-                run_motor("-Action", "click", "-X", str(_fx_g), "-Y", str(_fy_g))
-
-                time.sleep(0.2)
-                _focus_clicked = [_fx_g, _fy_g]
-        f0 = focused_info()
-        if has("--dry"):
-            _dt = {"ok": True, "dry": True, "would_type": _txt,
-                   "chars": len(_txt), "focus": f0,
-                   "why": "--dry：只判焦点，没有打字"}
-            if _focus_clicked:
-                _dt["would_focus_click"] = _focus_clicked
-            if _would_focus_t:
-                _dt["would_focus"] = _would_focus_t
-            if _DRY_OB:
-                _dt["owner_busy"] = _DRY_OB
-            _dt = _stamp_handle(_dt)
-            _dt = _验收关卡("type", _dt)   # 2026-12-05：dry 也留一条 check，回执不出现「没走过关卡」的空窗
-            return 0, json.dumps(_dt, ensure_ascii=False)
-        # 2026-11-28（全面测试）：焦点不在可输入控件时，type 原来照样报 ok:true/chars:N。
-        # 实测：把焦点点到 MenuItemControl:文件(F) 上再 type，回 chars:6，截图看一个字没进去。
-        # 与 key_cmd 的 focus_editable 判据对齐：读得到焦点、且不是可输入控件 → 拒打。
-        if f0 and not is_edit(f0):
-            return 2, json.dumps({"ok": False, "reason": "focus_not_editable", "chars": 0,
-                                  "text": _txt, "focus": f0,
-                                  "why": "焦点不在可输入控件（当前 %s）：字会打进空处，一个都落不进输入框" % f0,
-                                  "hint": "先 spine click 输入框（或 --handle 指到输入框）再 type"},
-                                 ensure_ascii=False)
-        # 2026-11-28（状态优先）：打字前先读一次焦点控件的文字，打完再读。
-        # 读得到、前后一样 → 不能算成功（字可能打进了只读控件/空处）；读不到就不下结论。
-        _tb = None
-        if not has("--dry"):
-            try:
-                _tb = _read_ui_text()[0]
-            except Exception:
-                _tb = None
-        # 2026-11-30（维修师实测）：输入框里已有 25 字草稿时 type 9 字，25 字被整段替换掉了
-        # （焦点进来时常带全选，粘贴就顶掉原文；撤一步也只撤得掉新打的字）。
-        # 2026-12-05（C2 身份）：打字窗口的身份（pid/hwnd/title/build）打前打后各读一次。
-        # 为什么：字打进了「另一个同名窗口」时回读文字照样对得上，只有窗口身份能分辨；
-        # 没给 --window / --handle 时用当前前台窗口顶上（那一版打的本来就是前台）。
-        # 2026-12-06 fix-4（C1）：算得早一步——紧接着的 ^{END} 与 type 都要带着它进闸
-        # （原来 type 不带 -Hwnd，run_motor 只能靠前台猜目标，管理员窗口就会被静默吞掉）。
-        try:
-            _thw = _spec_hwnd(_want_t) if _want_t else int((globals().get("_HANDLE") or {}).get("hwnd") or 0)
-        except Exception:
-            _thw = 0
-        if not _thw:
-            try:
-                _thw = _fg_hwnd() or 0
-            except Exception:
-                _thw = 0
-        _hw_args = (["-Hwnd", str(int(_thw))] if _thw else [])
-        # 2026-12-11 假红判据：追加模式先取输入框原值。取到才敢判「原值没被顶掉」；
-        # 取不到就交给判据按未验证处理（不写绿）。
-        _tval, _tval_ev = None, "not_read"
-        if not has("--dry"):
-            try:
-                _tval, _tval_ev = _read_input_value(_thw)
-            except Exception as _e_tv:
-                _tval, _tval_ev = None, "error:%s" % str(_e_tv)[:60]
-            if _tval is None and _tb is not None:
-                # 2026-12-11（review-2 m7①）：逐控件通道全读不到时，退到聚焦控件文本——但必须
-                # 先证明这个聚焦控件属于目标窗口（同进程 + 同目标 hwnd 链）。改前直接拿
-                # _read_ui_text()[0]（任意焦点控件的字），别的程序的文本会混成「原值」，
-                # 追加判据据此错红错绿，C2 那类假绿会换处复发。
-                _fvb, _fvev = None, "not_read"
-                try:
-                    _fvb, _fvev = _focused_input_value(_thw)
-                except Exception as _e_fb:
-                    _fvb, _fvev = None, "error:%s" % str(_e_fb)[:60]
-                if _fvb is not None:
-                    _tval, _tval_ev = _fvb, _fvev
-                else:
-                    _tval_ev = "%s；聚焦文本未采信（%s）" % (_tval_ev, _fvev)
-        # 默认改成「接着写」：先把光标挪到末尾（顺带清选区）；要覆盖请显式 --replace。
-        _append_mode = None
-        if _tb and not has("--replace") and not has("--dry"):
-            _rc_end, _b_end = run_motor(*(("-Action", "key", "-Keys", "^{END}") + tuple(_hw_args)))
-            if _rc_end not in (0,):
-                # 键没发出去就不再往下打正文（fix-4 C1：闸拒绝/锁冲突必须原样透出，不许当成功）
-                # 2026-12-06 fix-5（m1）：闸拒绝时 step 保持 "gate"，不许改写成 select_all——
-                # 改前把「闸拒」伪装成「全选失败」，下游按 step 分类的判据全看错一层。
-                _de = _last_json(_b_end)
-                if str(_de.get("step") or "") != "gate":
-                    _de.update({"reason": _de.get("reason") or "key_gated",
-                                "step": "select_all"})
-                _de.update({"ok": False, "sent": False, "target_hwnd": int(_thw or 0)})
-                return _rc_end, json.dumps(_de, ensure_ascii=False)
-            time.sleep(0.08)
-            _append_mode = True
-        _id_before_t = _ident_of_hwnd(_thw) if _thw else {}
-        rc3, b3 = run_motor(*(("-Action", "type", "-Text", _txt) + tuple(_hw_args)))
-        mark("输入", rc3 == 0, n=len(str(arg("--text", ""))))
-        # 2026-12-12（P18 fix-3 / 复审 C1）：这里原来固定等 0.2s 再读焦点，判据是「焦点类型没变」。
-        # 改成轮询同一条判据（上限仍 0.2s）：焦点本来就停在原控件时不再白等 200ms。
-        _t_f2 = time.perf_counter()
-        f2 = focused_info()
-        while True:
-            _k2 = (f2 or "").split(":", 1)[0].strip()
-            if (not f0) or (_k2 == (f0 or "").split(":", 1)[0].strip()):
-                break
-            if (time.perf_counter() - _t_f2) >= 0.2:
-                break
-            time.sleep(0.02)
-            f2 = focused_info()
-        _t0 = (f0 or "").split(":", 1)[0].strip()
-        _t2 = (f2 or "").split(":", 1)[0].strip()
-        kept = (not f0) or (_t0 == _t2)
-        mark("回读焦点", kept, before=f0, after=f2)
-        # 2026-12-13（core-json-scrape-clones）：抓取收到 回执解析（多行 JSON + 尾随行都认）；
-        # 抓不到时保持原来的兜底形状 {"ok": rc==0, "raw": ...}，不改成 None——
-        # 下面 d.get("ok") / d["focus_before"] 直接当 dict 用。
-        _r3 = _回执.解析(b3 if b3 is not None else "", expect="last")
-        if _r3["ok"] and isinstance(_r3["data"], dict):
-            d = _r3["data"]
-        else:
-            d = {"ok": rc3 == 0, "raw": (b3 or "")[-200:], "receipt_kind": _r3["kind"]}
-        d["focus_before"] = f0
-        d["focus_after"] = f2
-        d["focus_kept"] = kept
-        if d.get("ok") and not kept:
-            d["ok"] = False
-            d["why"] = "文字发出去了但焦点变了（" + _t0 + " → " + _t2 + "）：可能没落到目标输入框"
-        if _focus_clicked:
-            d["focus_clicked"] = _focus_clicked
-        if _append_mode:
-            d["append_mode"] = True
-            d["hint_append"] = "原内容已保留，新字接在末尾；要覆盖请加 --replace"
-        # 状态优先：能读到文字就比前后；一样就判「没落地」（这一条不靠像素、不靠 chars 自报）
-        try:
-            _ta = _read_ui_text()[0]
-        except Exception:
-            _ta = None
-        d = _type_state_verdict(d, _tb, _ta)
-        # 2026-11-28（A2）：--expect 时打完立刻回读，读不到就判没落地（不靠 chars 自证）。
-        _exp = str(arg("--expect", "") or "")
-        if _exp and d.get("ok"):
-            _now, _eng, _finfo = _read_ui_text()
-            _hit = bool(_now is not None and _exp in _now)
-            d["verified"] = _hit
-            d["verify_engine"] = _eng
-            d["verify_focus"] = _finfo
-            if _now is not None:
-                d["verify_len"] = len(_now)
-            if not _hit:
-                d["ok"] = False
-                d["why"] = "字发出去了但回读不到期望串（验 %r，读回 %s）——判没落地" % (_exp[:40], ("%d 字" % len(_now)) if _now is not None else _eng)
-        # 2026-12-05（C1）：轮询终态 + 稳定绿。单次回读可能是界面还在刷的中间帧，也可能刚好
-        # 读到上一帧——两次连续读数一致才算稳定（只认稳定绿，不认「读了一次像是对的」）。
-        # 读不到文字就不空转 1.2s，直接记「无终态证据」，交给验收关判红。
-        _stable, _polls = None, 0
-        _t_poll0 = time.time()
-        _last = _ta
-        _reads = [_ta] if _ta is not None else []   # 2026-12-05：整串读数留给判据看（不是只看最后一次）
-        if _last is None:
-            _stable = False
-        else:
-            while (time.time() - _t_poll0) < 1.2:
-                time.sleep(0.03)
-                _polls += 1
-                _now_t = _read_ui_text()[0]
-                if _now_t is not None:
-                    _reads.append(_now_t)
-                if _now_t is not None and _now_t == _last:
-                    _stable = True
-                    break
-                if _now_t is not None:
-                    _last = _now_t
-            if _stable is None:
-                _stable = False
-            _ta = _last
-        d["回读稳定"] = _stable
-        d["回读轮询"] = _polls
-        d["回读序列"] = _reads[-6:]
-        # 2026-12-05（C2 身份）：打完再读一次窗口身份 —— 打前打后不是同一个（pid/build 变了，
-        # 窗口号被复用）就不是「打进了这个窗口」，判据那边会按 严格_身份 判红。
-        try:
-            d["fg_after"] = _fg_hwnd()
-        except Exception:
-            d["fg_after"] = None
-        _id_after_t = _ident_of_hwnd(_thw) if _thw else {}
-        # 2026-12-05（节点 4182 C1）：期望不许再取打前那次解析（_id_before_t）——同源即恒绿。
-        # 期望只从侧车（instance.json）来；没声明就是「同源前后比对」，判据里会写明它不是独立核对。
-        try:
-            _贴身份期望(d, str(arg("--expect-instance") or "").strip(),
-                    str(arg("--expect-build") or "").strip(), _thw)
-        except Exception as _est:
-            d["sidecar_status"] = "missing"
-            d["identity_expected_source"] = "解析出错：%s" % str(_est)[:100]
-        if _id_before_t:
-            d["identity_before"] = _id_before_t
-            d["identity_actual"] = _id_after_t
-            d["window_pid"] = _id_before_t.get("pid")
-            d["window_hwnd"] = _id_before_t.get("hwnd")
-            d["window_title"] = _id_before_t.get("title")
-            d["window_build"] = _id_before_t.get("build")
-            if not d.get("identity_expected"):
-                d["identity_note"] = ("没有独立信源（侧车）：这条身份只做打前/打后同源比对，能抓「号被复用」，"
-                                      "抓不到「连错环境」。要核环境请传 --expect-instance <注入器写的 tag>。")
-        else:
-            d["identity_note"] = "打字目标窗口查不到（没给 --window，也没有 --handle，前台也读不到）：身份证据缺失"
-        # 生产验收关：字到底落进那个控件没有——只认 UIA 实时回读，执行器自报的 chars 不算证据。
-        d = _验收关卡("type", d, 输入=_txt, 前文本=_tb, 后文本=_ta, 期望=_exp,
-                      替换=has("--replace"), 稳定=_stable, 轮询=_polls, 读数=_reads,
-                      # 2026-12-11 假红判据配套（证据管线）：判据的「自己回读」分支只认
-                      # 回读序列/回读轮询 两个键。回执里本来就有 d["回读序列"]/d["回读轮询"]，
-                      # 以前只把 读数/轮询 传进去，判据拿不到 → 这条必需证据永远停在「未验证」，
-                      # type 的正向永远过不了关。这里把同一份证据按判据认的名字递过去，不放宽任何判决。
-                      回读序列=(list(_reads) if _reads else None), 回读轮询=_polls,
-                      追加原值=_tval, 追加证据=_tval_ev,
-                      目标hwnd=_thw)   # 2026-12-05 fix-4：判据按这个句柄自己读正文（焦点读不到时）
-        mark("验收关", bool(d.get("ok")), why=(d.get("验收_拒因") or "")[:120])
-        d = _stamp_handle(d)
-        # 2026-12-06 fix-5（m2）：闸拒绝统一 rc=2（与 key/menu 同口径），不再笼统给 9。
-        # 9 是「发了但没验过/没打进去」，闸拒是「一个键都没发」，两者不是一个意思。
-        _rc_t = 2 if str(d.get("step") or "") == "gate" else (0 if d.get("ok") else 9)
-        return _rc_t, json.dumps(d, ensure_ascii=False)
+        return _cmd_type(cmd)
     if cmd == "key":
         # 2026-11-28.34：--by web 走 CDP，不抢前台键盘。
         if str(arg("--by", "") or "") == "web":
@@ -13750,7 +12866,7 @@ def _main_impl():
         return _rc_v, json.dumps(_dv, ensure_ascii=False)
     if cmd == "msg":
         _rc_m, _bm = msg_cmd()
-        if globals().get("_HANDLE"):
+        if _getg("_HANDLE"):
             try:
                 _dm = _bm if isinstance(_bm, dict) else json.loads(_bm)
                 if isinstance(_dm, dict):
@@ -13795,6 +12911,206 @@ def _main_impl():
                           "why": "未知动词: %s（找不到对应动作，交给人判断）" % cmd,
                           "verbs": _VERBS_QUICK,
                           "next": "确认动词拼写，或跑 --help 看清单"}, ensure_ascii=False)
+
+
+def _cmd_act(cmd):
+    """`act` 动词（2026-12-14 core-main-impl-god-if 十七层从 _main_impl 抽出）。
+
+    192 行、8 个 return、外部依赖只有 cmd。
+    """
+    # 2026-11-29（她问「脊髓能不能简便一些」）：一条命令 = 找 + 点（+ 验）。
+    # 名字用 --name，窗口用 --window（可省，省了按前台窗口）。--dry 只看不点。
+    _anm = arg("--name", _pos_first())
+    _aw = str(arg("--window", "") or "").strip()
+    if not _anm:
+        # 2026-12-13：改前 reason=bad_args + state=refused（与别处的 missing_arg 又不一样）。
+        return 2, json.dumps(_VP.缺参(
+            "act", ["name"], "act 需要 --name（要点的东西叫什么）",
+            "python 脊髓统.py act --name 新会话 --window 'DeepSeek Harness' --dry",
+            _VERB_ARGS.get("act"))[1], ensure_ascii=False)
+    # 2026-12-06 fix-2（C2）：act 的点击原来靠 click 子调用里的 guard_common 兜，
+    # 但 find 那一步先跑——高完整性窗口上 find 常常先失败，回执变成 target_missing，
+    # 看起来「找不到」而不是「权限不够，需要她本人点」。这里在找之前先过闸。
+    _gate_a = gate_before_motor("act", _aw or None)
+    if _gate_a:
+        return 2, json.dumps(dict(_gate_a, verb="act", name=_anm, step="gate",
+                                  state="refused",
+                                  next="这个窗口比脊髓权限高，UIPI 会吞掉输入：请她本人点一下，或用管理员身份跑脊髓"),
+                             ensure_ascii=False)
+    try:
+        _fa = ["脊髓统.py", "find", "--name", _anm]
+        # 2026-11-29（T5）：act 要自己解析这一步的回执取重心点，所以必须要全量——
+        # 默认回执 >1500B 会折叠掉 center/rect，act 就会误报 no_point
+        # （实测 DSH 的 CDP 回执 2.6KB → 一条命令点不动）。--full 只关折叠，不改语义。
+        _fa.append("--full")
+        if _aw:
+            _fa += ["--window", _aw]
+        if arg("--by"):
+            _fa += ["--by", arg("--by")]
+        if has("--dry"):
+            _fa.append("--dry")
+        with _argv_ctx(_fa):
+            try:
+                _arc, _ab = main()
+            except SystemExit as _e:
+                _arc, _ab = int(getattr(_e, "code", 1) or 1), ""
+    except Exception as _e:
+        return 1, json.dumps({"ok": False, "why": "act 找的那一步崩了：%s" % str(_e)[:200],
+                              "step": "find"}, ensure_ascii=False)
+    _ad = _parse_json_blob(str(_ab or "")) or {}
+    if not (isinstance(_ad, dict) and _ad.get("ok")):
+        # 2026-11-29（她原话「不怕做错了」）：找不到唯一目标时试错——
+        # 候选挨个点，界面真变了就停在哪一个。默认 3 个，--try N 调，--no-try 关。
+        _cands = []
+        for _c0 in (_ad.get("candidates") or []):
+            if not isinstance(_c0, dict):
+                continue
+            _p0 = _c0.get("at") or _c0.get("center")
+            if isinstance(_p0, (list, tuple)) and len(_p0) >= 2:
+                _cands.append({"at": [int(_p0[0]), int(_p0[1])],
+                               "text": str(_c0.get("text") or _c0.get("name") or "")[:40],
+                               "src": "candidates"})
+        for _it0 in ((_ad.get("scan") or {}).get("items") or []):
+            if not isinstance(_it0, dict):
+                continue
+            _p0 = _it0.get("at")
+            if isinstance(_p0, (list, tuple)) and len(_p0) >= 2:
+                _cands.append({"at": [int(_p0[0]), int(_p0[1])],
+                               "text": str(_it0.get("text") or "")[:40],
+                               "src": "scan"})
+        _seen0, _uniq = [], []
+        for _c0 in _cands:
+            if any(abs(_c0["at"][0] - _x0) <= 2 and abs(_c0["at"][1] - _y0) <= 2
+                   for _x0, _y0 in _seen0):
+                continue
+            _seen0.append((_c0["at"][0], _c0["at"][1]))
+            _uniq.append(_c0)
+        _cands = _uniq
+        try:
+            _try_n = max(1, min(5, int(str(arg("--try", "3") or "3"))))
+        except Exception:
+            _try_n = 3
+        _tried = []
+        if _cands and not has("--dry") and not has("--no-try"):
+            for _c0 in _cands[:_try_n]:
+                _rc6, _b6 = 1, ""
+                try:
+                    _c6 = ["脊髓统.py", "click", "--x", str(_c0["at"][0]),
+                           "--y", str(_c0["at"][1]), "--full"]
+                    _t0 = str(_ad.get("window") or _aw or "").strip()
+                    if _t0:
+                        _c6 += ["--window", _t0]
+                    with _argv_ctx(_c6):
+                        try:
+                            _rc6, _b6 = main()
+                        except SystemExit as _e6:
+                            _rc6 = int(getattr(_e6, "code", 1) or 1)
+                except Exception:
+                    _rc6 = 1
+                _d6b = _parse_json_blob(str(_b6 or "")) or {}
+                _hit = bool(_d6b.get("changed_any") or _d6b.get("window_changed")
+                            or _d6b.get("effect") in ("screen", "screen_elsewhere", "state"))
+                _tried.append({"at": _c0["at"], "text": _c0["text"],
+                               "src": _c0["src"], "changed": _hit,
+                               "effect": _d6b.get("effect")})
+                if _hit:
+                    _d6b["ok"] = True
+                    _d6b["state"] = "ok"
+                    _d6b["tried"] = _tried
+                    # 2026-12-01：原来这里直接报 ok 就返回了。实测 act --name "查找" 在旧版记事本上
+                    # 找不到唯一目标，试错点了第 1 个候选「查看(V)」，因为界面变了就判 ok:true
+                    # ——读回执的人会以为点中了「查找」。ok 只能表示「点到了东西、界面变了」，
+                    # 不能表示「点的是你要的那个」。把点错这件事写进回执第一句。
+                    _d6b["guessed"] = True
+                    _d6b["wanted"] = _anm
+                    _d6b["clicked"] = _c0["text"] or "(无名候选)"
+                    _d6b["ok_means"] = ("ok=true 只表示「点到了「%s」且界面变了」，"
+                                        "不表示点的是你要的「%s」" % (_d6b["clicked"], _anm))
+                    _d6b["why"] = ("⚠点错目标：要的是「%s」，按名字找不到唯一目标，"
+                                   "试错点到第 %d 个候选「%s」——界面变了，但那不证明点对了。%s"
+                                   % (_anm, len(_tried), _d6b["clicked"],
+                                      str(_d6b.get("why") or "")))[:300]
+                    _d6b["find_first"] = {"want": _anm, "why": str(_ad.get("why") or "")[:150],
+                                          "cands": len(_cands)}
+                    return 0, json.dumps(_d6b, ensure_ascii=False)
+        _ao = {"ok": False, "state": "refused", "reason": "target_missing",
+               "layer": "act", "want": _anm, "window": _aw, "step": "find",
+               "why": str(_ad.get("why") or "按名字没找到")[:300],
+               "next": "加 --by auto / --fuzzy 再试，或从 also_try 里挑一个"}
+        if _tried:
+            _ao["tried"] = _tried
+            _ao["why"] = ("按名字没找到唯一目标；试错点了 %d 个候选，界面都没变化" % len(_tried))[:300]
+            _ao["next"] = "换更准确的名字（从 scan.items 里挑一个），或用 --by ocr 扫一遍看候选"
+        # 别把查询词自己当「相近名字」推荐出去：维修师实测 act 找不到「输入框提示」，
+        # also_try 里又给了同一个「输入框提示」，回执自相矛盾。
+        _ac = [n for n in _near_names(_anm) if str(n).strip() != str(_anm).strip()]
+        if _ac:
+            _ao["also_try"] = _ac
+        if _cands:
+            _ao["candidates_available"] = len(_cands)
+        return 2, json.dumps(_ao, ensure_ascii=False)
+    # 找着了：取中心点
+    _at = _ad.get("at") or _ad.get("center")
+    if not _at:
+        _tg = _ad.get("target") or {}
+        _at = _tg.get("center") or _tg.get("at")
+    if not _at:
+        _bx = _ad.get("box")
+        if isinstance(_bx, (list, tuple)) and len(_bx) == 4:
+            _at = [int(_bx[0] + _bx[2] / 2), int(_bx[1] + _bx[3] / 2)]
+    if not _at:
+        return 2, json.dumps({"ok": False, "state": "refused", "reason": "no_point",
+                              "why": "找到了但没给出坐标（回执里没有 at/box）",
+                              "found": {k: _ad.get(k) for k in ("source", "tier", "text")},
+                              "next": "改用 spine find 看候选框，再 click --rel"}, ensure_ascii=False)
+    _ax, _ay = int(_at[0]), int(_at[1])
+    _ca = ["脊髓统.py", "click", "--x", str(_ax), "--y", str(_ay)]
+    _atitle = str(_ad.get("window") or _aw or "").strip()
+    if _atitle:
+        _ca += ["--window", _atitle]
+    if has("--dry"):
+        _ca.append("--dry")
+    # 2026-12-01（t4）：--lite / --settle 以前只给了 click，act 转发时被丢掉——
+    # 于是 `act --lite` 是个哑开关（实测改前 act 各模式中位数 437/439/438 一模一样）。
+    # act 是「一条命令」的入口，旋钮必须传到底，否则调用方以为改了、其实没改。
+    for _fl in ("--lite",):
+        if has(_fl):
+            _ca.append(_fl)
+    if arg("--settle") is not None:
+        _ca += ["--settle", str(arg("--settle"))]
+    if arg("--expect"):
+        _ca += ["--expect", arg("--expect")]
+    if has("--force"):
+        _ca.append("--force")
+    try:
+        with _argv_ctx(_ca):
+            try:
+                _crc, _cb = main()
+            except SystemExit as _e:
+                _crc, _cb = int(getattr(_e, "code", 1) or 1), ""
+    except Exception as _e:
+        return 1, json.dumps({"ok": False, "why": "act 点的那一步崩了：%s" % str(_e)[:200],
+                              "step": "click", "at": [_ax, _ay]}, ensure_ascii=False)
+    _cd = _parse_json_blob(str(_cb or "")) or {}
+    if isinstance(_cd, dict):
+        _cd["verb"] = "act"
+        _cd["name"] = _anm
+        _cd["found"] = {"source": _ad.get("source"), "tier": _ad.get("tier"),
+                        "box": _ad.get("box"), "ms": _ad.get("ms")}
+        # 2026-11-29（T5）：一条命令要能看出走了哪条路——把找那一步的判层信息抬到顶层，
+        # 否则顶层的 layer 只会是 "verb"（verb 收口处补的），看不出是 CDP 还是视觉还是 OCR。
+        # 只加字段，ok/at/found/ms 一个都不动。
+        _cd["layer"] = _ad.get("layer") or _ad.get("tier") or _cd.get("layer")
+        _cd["source"] = _ad.get("source")
+        _cd["find_ms"] = _ad.get("ms")
+        _cd["route"] = _ad.get("route")
+        _cd["tiers"] = _ad.get("tiers")
+        _cd["degraded"] = _ad.get("degraded") or []
+        _cd["degrade_why"] = _ad.get("degrade_why")
+        _cd["find_why"] = str(_ad.get("why") or "")[:400] or None
+    return _crc, json.dumps(_cd, ensure_ascii=False)
+
+
 
 def _menu_win_sig():
     """可见顶层窗口签名 {hwnd: {title, cls}}——只用来比对「发键前后有没有新窗口冒出」。"""
@@ -14377,17 +13693,34 @@ def cmd_menu(want_win="", path="", dry=False, gap_ms=260, accel="", verify=True)
     mark("验收关", bool(_rec.get("ok")), why=(_rec.get("验收_拒因") or "")[:120])
     return (0 if _rec.get("ok") else 9), json.dumps(_rec, ensure_ascii=False)
 
-def main():
+def main(argv=None):
     """25.36 统一出口：动词原样跑 _main_impl，回执过一遍 _receipt_wrap。
-    这样所有动词（含 ops/selfcheck 的每一步）都带 state/contract/layer；失败时落证据包。"""
+    这样所有动词（含 ops/selfcheck 的每一步）都带 state/contract/layer；失败时落证据包。
+
+    2026-12-14（core-argv-rewrite-reentry 十一层）：`argv=None` 时不传即读 `sys.argv`（旧行为一字未变）；
+    传了就整条走那份——`ops_cmd` 那种「换个 argv 再调 main()」的路由此不必改全局 `sys.argv`。
+    """
+    argv = sys.argv if argv is None else argv
     _t0 = time.time()
+    # 2026-12-14 债（千问审查 B3，第二半）：回执的 verb 从这里**显式**传给 _receipt_wrap。
+    # 原来靠 `_receipt_cmd()` 现场读 argv，而它在 finally 的 `_VP.set_src(None)` **之后**才跑——
+    # 注入的 argv 那时已经清掉，回执就标成真实进程的动词（`main(['spine.py','click'])`
+    # 执行 click、回执却写 find）。`_receipt_wrap` 本来就有 cmd 参数，只是没人传。
+    try:
+        _cmd_main = (str(argv[1]) if len(argv) > 1 and not str(argv[1]).startswith("-")
+                     else "status")
+    except Exception:
+        _cmd_main = "status"
     _rec_depth = len(_REC_PENDING)
-    rc, blob = _main_impl()
+    try:
+        rc, blob = _main_impl(argv)
+    finally:
+        _VP.set_src(None)      # 七层：出口必清，异常路径也不留注入的 argv
     # 2026-12-08（节点 4ebc9ba6）：ps 的交付形态就是「一个 JSON 数组」（没有活任务时是 []）。
     # 套上统一回执后，调用方拿到的是 {ok:false, raw:"[]"} —— 数组被包没了，还平白判成 no_effect。
     # 只放行 ps 这一个只读动词，其余动词照旧过 _receipt_wrap。
     try:
-        _cmd_ps = (sys.argv[1] if len(sys.argv) > 1 else "").strip().lower()
+        _cmd_ps = (argv[1] if len(argv) > 1 else "").strip().lower()
     except Exception:
         _cmd_ps = ""
     if _cmd_ps == "ps" and not has("--receipt"):
@@ -14410,7 +13743,7 @@ def main():
             if isinstance(_dac, dict):
                 _dl = int(_FIND_ACCT.get("deadline_ms") or 0)
                 _wall = int((time.time() - _t0) * 1000)
-                _pwall = int((time.time() - globals().get("_PROC_T0", _t0)) * 1000)
+                _pwall = int((time.time() - _getg("_PROC_T0", _t0)) * 1000)
                 _dac["deadline_ms"] = _dl
                 _dac["deadline_unit"] = _FIND_ACCT.get("deadline_unit")
                 _dac["wall_ms"] = _wall
@@ -14431,7 +13764,11 @@ def main():
     # find 回执本身没有 matched 字段，验查找 会退到 candidates / rect / action 上取证据，
     # 一条都取不到 → 严格_至少命中 判 0 → 红。
     try:
-        _cmd0 = (sys.argv[1] if len(sys.argv) > 1 else "").strip().lower()
+        # 2026-12-14 债（千问审查 B3）：这里原来读 `sys.argv`，而同一个 main() 开头
+        # 已经 `argv = sys.argv if argv is None else argv`（:13669）。于是
+        # `main(['spine.py','status'])` 这种注入调用里，`:13680` 拿到注入的 cmd，
+        # 这一行却拿到**真实进程**的 sys.argv——参数闸回执的 `验收` 就挂到了错的动词上。
+        _cmd0 = (argv[1] if len(argv) > 1 else "").strip().lower()
     except Exception:
         _cmd0 = ""
     if _cmd0 and _cmd0 != "find":
@@ -14490,7 +13827,8 @@ def main():
     except Exception:
         pass
     try:
-        return rc, _receipt_wrap(rc, blob, elapsed_ms=int((time.time() - _t0) * 1000))
+        return rc, _receipt_wrap(rc, blob, cmd=_cmd_main,
+                                 elapsed_ms=int((time.time() - _t0) * 1000))
     except Exception as e:
         try:
             sys.stderr.write("[receipt] 包装失败，补最小契约头后返回：%s\n" % str(e)[:200])
@@ -14531,6 +13869,19 @@ if __name__ == "__main__":
     except Exception as _e:
         rc = 1
         blob = json.dumps({"ok": False, "why": "未捕获异常：%s" % str(_e)[:300]}, ensure_ascii=False)
+        # 2026-12-14：原先只留 str(e)[:300]，NameError 这类「谁在调用」的信息全丢了
+        # （抽分支时撞到 `name 'os' is not defined`，模块级明明有 import os，就是查不出是谁）。
+        # 设 SPINE_CRASH_TRACE=1 才写，默认不落盘。
+        try:
+            if os.environ.get("SPINE_CRASH_TRACE") == "1":
+                import traceback as _tb
+                _tp = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_tmp", "crash_trace.log")
+                with open(_tp, "a", encoding="utf-8") as _f:
+                    _f.write("\n=== %s cmd=%s ===\n%s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), _CMD0, _tb.format_exc()))
+                blob = json.dumps({"ok": False, "why": "未捕获异常：%s" % str(_e)[:300],
+                                   "trace_log": _tp}, ensure_ascii=False)
+        except Exception:
+            pass
         # 2026-12-11（复审 m2）：这里是全文件唯一绕过统一出口的回执——连 contract/state/next 都没有。
         # 未捕获异常本身就是最该给出「下一步」的失败，走一遍 _receipt_wrap 再透出。
         try:
@@ -14548,7 +13899,7 @@ if __name__ == "__main__":
     # 只给 plan 打：别的动词的 elapsed_ms 是另一套口径（main 起手算），混着读会错。
     try:
         if _CMD0 == "plan":
-            _cmd_ms = int((time.time() - globals().get("_PROC_T0", time.time())) * 1000 + 0.999)
+            _cmd_ms = int((time.time() - _getg("_PROC_T0", time.time())) * 1000 + 0.999)
             _dc = json.loads(blob)
             if isinstance(_dc, dict):
                 _dc["cmd_wall_ms"] = _cmd_ms

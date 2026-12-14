@@ -1569,3 +1569,32 @@ def 关卡(动词, 回执, **上下文):
                     放行=False, 保持ok=True)
     else:
         return _出口(out, "绿")
+
+
+def 折叠摘要(v):
+    """2026-12-05 fix-5（复审 C1）：验收关的判决在 1500B 折叠里也要读得到。
+
+    只压体积、不改判决：pass/gate_pass/级别/拒因/未验证/already_red 原样搬过去，
+    每条 check 留「判据（前 36 字）+ 绿」；红/未验证的 why 留前 60 字（最多 4 条）。
+    verdict 与 unverified_reason（review-3 m4）必须同层带出——只留 verdict 的话，
+    折叠后「缺原值」与「只有身份缺」又变回一个词，读回执的人分不出来。
+    折叠前后 级别 必须一字不差——这是「折叠不得改变判决」的落点。
+    """
+    if not isinstance(v, dict):
+        return v
+    out = {}
+    for k in ("verb", "pass", "gate_pass", "级别", "verdict", "unverified_reason",
+              "拒因", "未验证", "already_red",
+              "判据文件时间", "checks_n"):
+        if k in v:
+            out[k] = v[k]
+    cs = v.get("checks")
+    if isinstance(cs, list):
+        条 = [c for c in cs if isinstance(c, dict)]
+        out["checks"] = [{"判据": str(c.get("判据") or "")[:36], "绿": c.get("绿")} for c in 条]
+        out["checks_n"] = len(条)
+        why = [{"判据": str(c.get("判据") or "")[:36], "why": str(c.get("why") or "")[:60]}
+               for c in 条 if c.get("绿") is not True and c.get("why")]
+        if why:
+            out["why"] = why[:4]
+    return out

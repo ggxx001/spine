@@ -139,6 +139,13 @@ def _rank(vals, q):
 
 
 class QuantileWindow(object):
+    """最近 cap 个样本的环形窗，quantile 走 `_rank`（nearest-rank）。
+
+    2026-12-14（observability-handrolled-prometheus）：**与 Prometheus Summary 不是同一件事**——
+    库的 Summary 是「按时间滑动的分位数」，这里是「最近 cap 次」的固定样本窗；样本稀疏时两者
+    会给出不同的 p50/p95，别把一个的读数套到另一个的语义上。cap 默认 256 是压测实测的折中
+    （再大内存涨、再小抖动大），改它等于改这条指标的口径，要连口径文档一起改。
+    """
     """有界滑动窗口：保留最近 cap 次观察，nearest-rank 取分位（升序第 ceil(q*n) 个，1 起算）。"""
 
     def __init__(self, cap=WINDOW):
@@ -169,6 +176,31 @@ class QuantileWindow(object):
     def quantile(self, q):
         """None = 窗口为空；否则返回窗口内的样本值（不插值）。"""
         return _rank(self.snapshot(), q)
+
+    def buckets(self, les=None):
+        """累计桶计数：[(le, 累计数)]，末尾永远补 (None, 总数)。
+
+        2026-12-14（observability-handrolled-prometheus 第二层）：`_p50/_p95` 是裸命名 gauge，
+        Prometheus 的 `histogram_quantile()` 读不到。这里给出标准直方图需要的累计计数，
+        render 同时输出 `_bucket{le=…}` / `_sum` / `_count` 三件套，两个形状并存不互改。
+        """
+        vals = sorted(self.snapshot())
+        n = len(vals)
+        out = []
+        for le in (les or _BUCKETS):
+            c = 0
+            for v in vals:
+                if v <= le:
+                    c += 1
+                else:
+                    break
+            out.append((le, c))
+        out.append((None, n))
+        return out
+
+    def total(self):
+        """窗口内样本和（标准 histogram 的 `_sum` 用）。空窗回 0.0。"""
+        return sum(self.snapshot())
 
 
 _req_hist = Histogram(_BUCKETS)
@@ -423,6 +455,130 @@ def _num(x):
     return ("%.6f" % f).rstrip("0").rstrip(".") or "0"
 
 
+PROM_TYPES = ("counter", "gauge", "histogram", "summary")
+_SAMPLE_RE = r'^([a-zA-Z_:][a-zA-Z0-9_:]*)(\{[^}]*\})?\s+\S+$'
+
+
+def _m(L, name, typ, help_text, value=None, labels=None):
+    """一条 gauge/counter 的完整三行（HELP / TYPE / 值）。**新代码一律走它**。
+
+    2026-12-14（observability-handrolled-prometheus）：本文件有 53 处手写
+    `L.append("# HELP ...")` + `L.append("# TYPE ...")` + 值行，写错一个（少了 TYPE、HELP 名与
+    metric 名不一致、值里带空格）Prometheus 侧只是**静默不收**，本地看不出。这函数只管新代码；
+    旧的手写三行不动（一次改 53 处风险高于收益），由 check_prom_shape() 事后兜。
+    `labels` 给 {名: 值}，与 name 一起拼成 `name{k="v"}`。
+    """
+    if typ not in PROM_TYPES:
+        raise ValueError("未知 metric 类型：%r" % (typ,))
+    labels = dict(labels or {})
+    series = name
+    if labels:
+        series += "{" + ",".join('%s="%s"' % (k, v) for k, v in labels.items()) + "}"
+    L.append("# HELP %s %s" % (name, help_text))
+    L.append("# TYPE %s %s" % (name, typ))
+    if value is not None:
+        L.append("%s %s" % (series, _bnum(value)))
+    return series
+
+
+def check_prom_shape(text):
+    """校验一段 Prometheus 文本的形状。返回 dict，`ok` 为真表示没毛病。
+
+    查六件事：①每条样本名都有 # HELP；②都有 # TYPE；③TYPE 是 counter/gauge/histogram/summary；
+    ④# HELP 名与 # TYPE 名一致；⑤没有「有 HELP 却一条样本都没有」的孤儿声明；
+    ⑥histogram 的 `le` 桶在文本里必须单调递增、且 `+Inf` 在最后（乱序或漏 +Inf 时 Prometheus
+    会把整个直方图判无效——这是「静默丢」里最贵的一种，2026-12-14 补上）。
+
+    刻意**不**查语义（单位、量纲、单调性），只查「Prometheus 会不会静默丢掉这一行」。
+    """
+    import re as _re
+    helps, types, samples = {}, {}, []
+    for ln in text.split("\n"):
+        t = ln.strip()
+        if not t or t.startswith("# !") or t.startswith("# step_"):
+            continue
+        if t.startswith("# HELP "):
+            ps = t[7:].split(" ", 1)
+            helps[ps[0]] = ps[1] if len(ps) > 1 else ""
+        elif t.startswith("# TYPE "):
+            ps = t[7:].split(" ", 1)
+            types[ps[0]] = (ps[1].strip() if len(ps) > 1 else "")
+        elif t.startswith("#"):
+            continue
+        else:
+            m = _re.match(_SAMPLE_RE, t)
+            if m:
+                name = m.group(1)
+                # 直方图派生名（_bucket/_sum/_count）算作基名的一条样本：
+                # TYPE 行在样本行之前（Prometheus 要求），所以此刻 types 里已有基名。
+                cand = _re.sub(r"_(bucket|sum|count)$", "", name)
+                base = cand if (cand != name and types.get(cand) == "histogram") else name
+                samples.append((name, base))
+    miss_help, miss_type, bad_type, orphan = [], [], [], []
+    for name, base in samples:
+        if name not in helps and base not in helps:
+            miss_help.append(name)
+        if name not in types and base not in types:
+            miss_type.append(name)
+    for name, typ in types.items():
+        if typ not in PROM_TYPES:
+            bad_type.append("%s=%s" % (name, typ))
+        if name not in helps:
+            orphan.append(name + "(TYPE 无 HELP)")
+    for name in helps:
+        if name not in types:
+            orphan.append(name + "(HELP 无 TYPE)")
+    # ⑥ le 单调 + 末项 +Inf（只查 TYPE 声明为 histogram 的基名）
+    bad_le = []
+    for base, typ in types.items():
+        if typ != "histogram":
+            continue
+        # 同一基名可能有多组（不同 seg/verb 标签），每一组各自是一条直方图序列——
+        # 必须**按「除 le 以外的标签集」分组**分别检查，否则 A 组的 +Inf 后面接 B 组的 0.001
+        # 会被误判成乱序（2026-12-14 首版就是这么误报的）。
+        groups = {}
+        for ln in text.split("\n"):
+            t = ln.strip()
+            if not t or t.startswith("#"):
+                continue
+            mm = _re.match(_SAMPLE_RE, t)
+            if not mm or mm.group(1) != base + "_bucket":
+                continue
+            lm = _re.search(r'\ble="([^"]+)"', t)
+            if not lm:
+                continue
+            lb = t[mm.end(1):lm.start()]
+            key = _re.sub(r'\s*,\s*$', "", lb.replace("{", "").strip())
+            groups.setdefault(key, []).append(lm.group(1))
+        for key, les in groups.items():
+            nums = []
+            for v in les:
+                if v == "+Inf":
+                    nums.append(float("inf"))
+                else:
+                    try:
+                        nums.append(float(v))
+                    except ValueError:
+                        bad_le.append("%s{%s} 桶上界不是数：%s" % (base, key, v))
+                        nums = None
+                        break
+            if nums is None:
+                continue
+            if nums[-1] != float("inf"):
+                bad_le.append("%s{%s} 末桶不是 +Inf（实为 %s）" % (base, key, les[-1]))
+            for i in range(1, len(nums)):
+                if nums[i] <= nums[i - 1]:
+                    bad_le.append("%s{%s} le 非递增：%s 之后是 %s" % (base, key, les[i - 1], les[i]))
+                    break
+    uniq = lambda xs: sorted(set(xs))
+    res = {"ok": False, "samples": len(samples), "help": len(helps), "type": len(types),
+           "no_help": uniq(miss_help), "no_type": uniq(miss_type),
+           "bad_type": uniq(bad_type), "orphan": uniq(orphan), "bad_le": uniq(bad_le), "note": ""}
+    res["ok"] = not (res["no_help"] or res["no_type"] or res["bad_type"] or res["orphan"]
+                     or res["bad_le"])
+    return res
+
+
 def _hist_lines(L, name, help_text, buckets, counts, total_sum, count):
     L.append("# HELP %s %s" % (name, help_text))
     L.append("# TYPE %s histogram" % name)
@@ -440,7 +596,7 @@ STEP_SEGS = ("resolve", "gate", "foreground", "act", "observe", "cap",
              "hash", "effect", "text", "verify", "retry", "evidence", "persist", "other", "total")
 _STEP_JSONL = os.path.join(BASE, "运行", "时延", "steps.jsonl")
 _STEP_STATE = {"off": 0, "hists": {}, "lines": 0, "new": 0, "parse_err": 0,
-               "last_err": "", "err": "", "path": _STEP_JSONL}
+               "unknown": 0, "unknown_seen": {}, "last_err": "", "err": "", "path": _STEP_JSONL}
 _STEP_LOCK = threading.Lock()
 
 
@@ -502,14 +658,31 @@ def step_histograms():
                             st["last_err"] = "off=%d no-seg %s" % (st["off"], ln[:120])
                         continue
                     for k, v in seg.items():
-                        if k in st["hists"]:
-                            try:
-                                st["hists"][k].observe(float(v) / 1000.0)   # ms → s
-                            except Exception:
-                                pass
+                        # 2026-12-14（observability-metrics-endpoint-does-etl）：白名单外的段名原来
+                        # **静默丢弃**（既不进 other、也不报错），序列.py 新增一段就永远少一组读数。
+                        # 现在落 other 并单独计数，另存首例，供 step_segs_drift() 对账。
+                        dst = k if k in st["hists"] else "other"
+                        if dst != k:
+                            st["unknown"] += 1
+                            if len(st["unknown_seen"]) < 32:
+                                st["unknown_seen"][k] = st["unknown_seen"].get(k, 0) + 1
+                        try:
+                            st["hists"][dst].observe(float(v) / 1000.0)      # ms → s
+                        except Exception:
+                            pass
         except Exception as e:
             st["err"] = repr(e)[:200]
         return st["hists"]
+
+
+def step_segs_drift():
+    """白名单（STEP_SEGS）与 steps.jsonl 实测段名的差集：`{实测段名: 出现次数}`。
+
+    2026-12-14：加这个是为了让「序列.py 新增一段、指标这边不知道」不再是静默事件——
+    返回非空就说明 STEP_SEGS 该补一条（补之前那些读数都落在 other 里）。
+    """
+    with _STEP_LOCK:
+        return {k: v for k, v in _STEP_STATE["unknown_seen"].items() if k not in STEP_SEGS}
 
 
 def _step_lines(L):
@@ -538,6 +711,18 @@ def _step_lines(L):
              "按真实字节偏移增量读，文件被轮转/截断时归零重来）")
     L.append("# TYPE spine_steps_lines_total counter")
     L.append("spine_steps_lines_total %d" % int(_STEP_STATE.get("lines") or 0))
+
+    # 2026-12-14（observability-metrics-endpoint-does-etl）：白名单外的段名现在落 other 并在这里报数。
+    # >0 就说明 序列.py 那边多了段名、STEP_SEGS 该补一条（补之前那些秒数都并进 other 了）。
+    _unk = int(_STEP_STATE.get("unknown") or 0)
+    L.append("# HELP spine_steps_unknown_seg_total 段名不在 STEP_SEGS 白名单里的样本数"
+             "（已并入 other；>0 表示两边段名表该对账，见 指标.step_segs_drift()）")
+    L.append("# TYPE spine_steps_unknown_seg_total counter")
+    L.append("spine_steps_unknown_seg_total %d" % _unk)
+    if _unk:
+        _seen = sorted((_STEP_STATE.get("unknown_seen") or {}).items(), key=lambda kv: -kv[1])[:8]
+        L.append("# step_metrics_unknown_seg_first %s" %
+                 " ".join("%s=%d" % (k, v) for k, v in _seen).replace("\n", " ")[:200])
 
     if _STEP_STATE.get("err"):
         L.append("# step_metrics_error %s" % _STEP_STATE["err"])
@@ -585,7 +770,7 @@ def _event_spill_lines(L):
         L.append("# event_spill_mut %s" % st["mut"])
 
 
-def render(core, version="", pid=0, vision=None, spine=None, lease=None):
+def render(core, version="", pid=0, vision=None, spine=None, lease=None, jsonline=None):
     """生成 /metrics 文本。core 由反射服务._core_snap() 提供：uptime_s/queue/tasks_total/tasks_active。
 
     vision: 由调用方（反射服务）自己查的真实视觉栈状态 {mode,up,rss_bytes,peak_bytes,dev,restarts}；
@@ -608,6 +793,12 @@ def render(core, version="", pid=0, vision=None, spine=None, lease=None):
         req_win = _req_win.snapshot()
         exec_win = _exec_win.snapshot()
         http_win = _http_win.snapshot()
+    # 2026-12-14（observability-handrolled-prometheus 十二层）：这九个裸命名分位**刻意保留**，
+    # 不是忘删——`_测试_指标_20261205.py:502-503` 的压测对账要读
+    # `spine_http_request_duration_seconds_p50/_p95` 跟 CLI 侧自算的 p95 比（cli_p95 vs srv_p95）。
+    # 删了它，那条「服务端 p95 是否超 LATENCY_P95_LIMIT_S」的对账就没有服务端读数了。
+    # 与 histogram 的 `_bucket{le=…}` 并存：前者是「最近 256 次」的固定样本窗，后者是累计桶计数，
+    # 两者口径不同（`check_prom_shape` 抓不住这类差异），读的人自己选。
     req_p50 = _rank(req_win, 0.50) or 0.0
     req_p95 = _rank(req_win, 0.95) or 0.0
     exec_p50 = _rank(exec_win, 0.50) or 0.0
@@ -667,6 +858,23 @@ def render(core, version="", pid=0, vision=None, spine=None, lease=None):
     L.append("# HELP spine_request_duration_seconds_p95 最近 256 次动词任务耗时的 p95（秒，nearest-rank，不插值）")
     L.append("# TYPE spine_request_duration_seconds_p95 gauge")
     L.append("spine_request_duration_seconds_p95 %s" % _num(req_p95))
+
+    # 2026-12-14：exec 耗时原来只有裸命名 `_p50/_p95`（histogram_quantile 读不到），这里补标准形状；
+    # request / http 两组早有 `_req_hist` / `_http_hist` 输出 `_bucket/_sum/_count`，**不要重复输出**
+    # （同名基名同标签集出两组，`check_prom_shape` 的 le 单调检查会当场红）。
+    for _name, _win in (("spine_exec_duration_seconds", _exec_win),):
+        _bs = _win.buckets()
+        if not _bs[-1][1]:
+            continue
+        L.append("# HELP %s 最近 %d 次耗时（秒），histogram 形状：le 为桶上界" % (_name, _win.cap))
+        L.append("# 口径：本组 _bucket 是累计桶计数，histogram_quantile() 用这个；"
+                 "上面 spine_exec_duration_seconds_p50/_p95 是最近 %d 次 nearest-rank，"
+                 "样本稀疏时两者会给出不同的 p95（2026-12-14 十二层加的说明）" % _win.cap)
+        L.append("# TYPE %s histogram" % _name)
+        for _le, _c in _bs:
+            L.append('%s_bucket{le="%s"} %d' % (_name, "+Inf" if _le is None else _bnum(_le), _c))
+        L.append("%s_sum %s" % (_name, _num(_win.total())))
+        L.append("%s_count %d" % (_name, _bs[-1][1]))
     L.append("# HELP spine_request_duration_seconds_window 当前分位窗口里的样本数（窗口上限 256）")
     L.append("# TYPE spine_request_duration_seconds_window gauge")
     L.append("spine_request_duration_seconds_window %d" % len(req_win))
@@ -829,6 +1037,26 @@ def render(core, version="", pid=0, vision=None, spine=None, lease=None):
     L.append("# TYPE spine_sense_metrics_error_total counter")
     L.append("spine_sense_metrics_error_total %d" % int(_SENSE_ERR_STATE.get("n") or 0))
 
+    # 2026-12-14（service-events-jsonline-waiter-per-conn）：长连接面三条。真值在反射服务 _JL，
+    # 经 jsonline= 传进来；传 None（老调用方）就整段不输出——不凭空报 0 冒充「没有连接」。
+    if jsonline is not None:
+        _j = jsonline or {}
+        _j_known = "conns" in _j
+        L.append("# HELP spine_jsonline_conns 当前长连接（8814 JSON-lines）连接数")
+        L.append("# TYPE spine_jsonline_conns gauge")
+        L.append("spine_jsonline_conns %d" % (int(_j.get("conns") or 0) if _j_known else -1))
+        L.append("# HELP spine_jsonline_waiting 正在阻塞等终态的请求数（每行一个，等待期间占一条线程）")
+        L.append("# TYPE spine_jsonline_waiting gauge")
+        L.append("spine_jsonline_waiting %d" % (int(_j.get("waiting") or 0) if _j_known else -1))
+        L.append("# HELP spine_jsonline_refused_total 因连接数到上限被 503 拒掉的次数（SPINE_JSONLINE_MAX_CONN 可调）")
+        L.append("# TYPE spine_jsonline_refused_total counter")
+        L.append("spine_jsonline_refused_total %d" % (int(_j.get("refused") or 0) if _j_known else -1))
+        L.append("# HELP spine_jsonline_abandoned_total 客户端中途断开后弃等的次数（任务仍在队列里跑完）")
+        L.append("# TYPE spine_jsonline_abandoned_total counter")
+        L.append("spine_jsonline_abandoned_total %d" % (int(_j.get("abandoned") or 0) if _j_known else -1))
+        if _j.get("max_conn"):
+            L.append("# jsonline_max_conn %d" % int(_j.get("max_conn")))
+
     # 2026-12-09（节点 1b13efe7）：会话租约两条。真值在 运行/租约.json，反射服务读好后经 lease= 传进来；
     # 不传（或读失败）就报 -1 + 注释说明，不拿 0 冒充「当前没人占窗」。
     _ls = dict(lease or {})
@@ -844,5 +1072,18 @@ def render(core, version="", pid=0, vision=None, spine=None, lease=None):
              % (int(_ls.get("denied_total") or 0) if _ls_known else -1))
     if _ls.get("warn"):
         L.append("# lease_metrics_warn %s" % str(_ls.get("warn"))[:200].replace("\n", " "))
+
+    # 2026-12-14（observability-handrolled-prometheus 第三层）：出口前自检一次形状。
+    # 不阻断（坏形状照样输出，Prometheus 忽略注释行），但把违规项写成注释留在正文里——
+    # 这样「格式坏了」不用等人去跑测试，抓一次 /metrics 就看得见。SPINE_METRICS_SHAPE_CHECK=0 关闭。
+    if os.environ.get("SPINE_METRICS_SHAPE_CHECK", "1") != "0":
+        try:
+            _r = check_prom_shape("\n".join(L))
+            if not _r.get("ok"):
+                _bad = {k: _r[k] for k in ("no_help", "no_type", "bad_type", "orphan", "bad_le")
+                        if _r.get(k)}
+                L.append("# shape_violation %s" % json.dumps(_bad, ensure_ascii=False)[:600])
+        except Exception as _e:
+            L.append("# shape_check_error %s" % str(_e)[:120].replace("\n", " "))
 
     return "\n".join(L) + "\n"

@@ -332,6 +332,105 @@ def _dedupe(out):
     return [seen[k] for k in sorted(seen)] + keep
 
 
+def classify_step(r, ok, verified=None, st=None):
+    """**一步**的失败归类（2026-12-14，flow-two-recovery-drivers 一层）。
+
+    与 `classify(r)` 的区别：那个只看动作回执本身；这一步的归类还知道「这一步的判据有没有验成」
+    （`verified`）与「这步声明了 expect_change」（`st`）。序列.run_task 原来把这段判据链写在自己
+    循环里（序列.py:3286-3295），与 drive 的 `classify(r)` 各判一套；抽到这里，两条驱动至少
+    **共用同一套优先级**：
+
+        ok → ""（不算失败）
+        r.cls_override → 用它（调用方显式指定）
+        verified is False → "assertion_failed"（判据没过）
+        st.expect_change is True 且 回执 ok=False 且 changed=False → "assertion_failed"
+        其余 → classify(r)
+    """
+    if ok:
+        return ""
+    if isinstance(r, dict) and r.get("cls_override"):
+        return str(r.get("cls_override"))
+    if verified is False:
+        return "assertion_failed"
+    if (isinstance(st, dict) and st.get("expect_change") is True
+            and isinstance(r, dict) and r.get("ok") is False and r.get("changed") is False):
+        return "assertion_failed"
+    return classify(r) if isinstance(r, dict) else ""
+
+
+def resume_verdict(*, resume=False, danger=False, is_write=False,
+                   prev_failed=False, prev_running=False,
+                   hint=None, redoable=True, confirmed=None):
+    """续跑时「这一步该不该交人」的唯一判据（2026-12-14 flow-two-recovery-drivers 二层）。
+
+    原来这五条散在 `序列.run_task` 的续跑分支里，每条自己拼一句长文案 + 一句短 note，
+    判据和措辞混在一起，改一条要看五处。这里只留**判据**，文案仍由调用方给——
+    因为长短文案里带着 verb、hint 这类运行期数据。
+
+    `hint` 语义（来自 `序列._exec_hint`）：
+      True  = 真源（task.json）明写这步动过手
+      False = 明写没动手
+      None  = 没有证据（未知）
+
+    返回 `(refuse, code)`：
+      refuse=True  → 调用方走交人（PAUSED）
+      code         → 哪一条判据挡的，调用方按它选文案：
+                     "prev_failed"  上轮 failed 的写步
+                     "danger"       危险步
+                     "acted"        已动手、只是状态写不进账
+                     "unknown"      状态不明
+                     "not_redoable" 被杀在步中间且不可重做
+    """
+    if prev_failed:
+        # 上轮 failed 但真源明写没动手（一个字符都没进去）不算状态不明，放行重试
+        if hint is False or hint is None:
+            return False, ""
+        return True, "prev_failed"
+    if resume and danger and not confirmed:
+        # 人的确认凭证替代这条自动闸（见 序列.py 3154-3158 那段注释）
+        return True, "danger"
+    if prev_running:
+        if is_write and hint is True:
+            return True, "acted"
+        if is_write and hint is None:
+            return True, "unknown"
+        if not redoable:
+            return True, "not_redoable"
+    return False, ""
+
+
+def give_up_verdict(cls, kind="", step_text="", tried_n=0, tracker=None,
+                    known_steps=None, failed_abs=0, backtrack_used=0):
+    """失败后「该不该放弃」的唯一判据（2026-12-14 flow-two-recovery-drivers 四层）。
+
+    原来这段判据长在 `drive` 的循环体里（429-436 行），和回溯、步切片、回执拼装搅在一起，
+    既看不清也测不到。抽出来后：
+
+      - `drive` 调它决定「停 / 重试 / 回溯」
+      - 别的驱动（`序列.run_task` 那套「首败即交人」）也能调它，只要传 `auto_retry=0` 的策略，
+        两条驱动共用的就是**同一台机器**，而不是两套各自演化
+
+    返回 `(give, why, back)`：
+      give=True  → 停，交人；why 是给人看的原因
+      back=True  → 不放弃，但先回放一个只读步（`can_backtrack` 且本步还没回溯过）
+
+    `tried_n` 是这一大步**已经重试过几次**（重试上限来自 `retry_policy`）。
+    """
+    tr = tracker
+    pol = retry_policy(cls, kind or "", step_text or "")
+    give, why = False, ""
+    if tr is not None:
+        give, why = tr.should_give_up(), tr.give_up_reason
+    if not give and pol["human_required"]:
+        give, why = True, pol["why"]
+    if not give and tried_n >= pol["auto_retry"]:
+        give, why = True, "重试 %d 次仍失败（策略上限 %d）" % (tried_n, pol["auto_retry"])
+    back = (not give) and cls in (TARGET_MISSING, NO_EFFECT, HANDLE_STALE) \
+        and backtrack_used < 1 and known_steps is not None \
+        and can_backtrack(known_steps, failed_abs)
+    return give, why, bool(back), pol
+
+
 def drive(run_once, steps, max_rounds=8):
     """跨步恢复驱动（2026-11-28）：把「失败一次就整串停」变成「按策略重试、该停才停」。
 
@@ -357,19 +456,15 @@ def drive(run_once, steps, max_rounds=8):
         step = rest[li] if 0 <= li < len(rest) else None
         r = (res or [{}])[-1] if isinstance(res, list) and res else {}
         cls = classify(r)
-        pol = retry_policy(cls, (r or {}).get("kind") or "", _step_text(step))
         tgt = _step_target(step)
         tr.on_failure(cls, tgt)
         n = tried.get(fabs, 0)
         ev = ((r or {}).get("recovery") or {}).get("evidence_path") or ""
-        give, why = tr.should_give_up(), tr.give_up_reason
-        if not give and pol["human_required"]:
-            give, why = True, pol["why"]
-        if not give and n >= pol["auto_retry"]:
-            give, why = True, "重试 %d 次仍失败（策略上限 %d）" % (n, pol["auto_retry"])
-        # 回溯：失败在「等/看/确认」后面的步骤时，先回放那个只读步，再重试失败步（最多 1 次/步）
-        back = (not give) and cls in (TARGET_MISSING, NO_EFFECT, HANDLE_STALE) \
-            and bt.get(fabs, 0) < 1 and can_backtrack(steps, fabs)
+        # 判定统一走 give_up_verdict（与另一条驱动共用同一台机器）
+        give, why, back, pol = give_up_verdict(
+            cls, kind=(r or {}).get("kind") or "", step_text=_step_text(step),
+            tried_n=n, tracker=tr, known_steps=steps, failed_abs=fabs,
+            backtrack_used=bt.get(fabs, 0))
         rec = receipt(cls, ok=False, reason=why or pol["why"] or "失败",
                       next=" → ".join(pol["plan"]), evidence_path=ev,
                       human_required=pol["human_required"], target=tgt, step=fabs,

@@ -23,6 +23,7 @@ BASE = _os_spine.environ.get("SPINE_HOME") or _os_spine.path.join(_os_spine.path
 
 rc：0 命中；1 没找到（why 里逐级写问过谁、为什么没成）；2 用法拒绝；3 STOP 存在。
 """
+import cdp小件
 import atexit
 import ctypes
 import ctypes.wintypes as wt
@@ -287,10 +288,59 @@ def _ensure_receipt(d):
     return d
 
 
+def _ms(t0):
+    """从 t0 到现在的毫秒数（int）。回执里所有 `ms` 字段的唯一算法。
+
+    2026-12-14（locate-resolve-mega-function）：原来这个表达式在文件里手写了 95 遍
+    （`_ms(t0)`，变量名 t0/t/t1/t2/_te/t_all 各种），
+    改一处取整方式要搜 95 处。现在只剩这一处。
+    """
+    return int((time.perf_counter() - t0) * 1000)
+
+
+# 2026-12-14（locate-resolve-mega-function 十二层）：回执骨架的**只读**自检。
+# 不校验、不拒绝、不改任何回执——只在 `SPINE_LOCATE_SHAPE=1` 时给每次 `_json` 记一笔
+# 「这次少了哪些共同键、多出哪些非骨架键」，用来回答「哪个出口形状最离谱」。
+# 骨架定义见 `交接\脊髓-resolve回执骨架.md`（6 个共同键），这里不重复维护名单来源，
+# 常量只作快照，改了文档要连它一起改。
+_LOCATE_COMMON = ("ok", "why", "next", "source", "tier", "ms")
+_SHAPE = {"calls": 0, "missing": {}, "extra": {}}
+
+
+def _json_shape(d):
+    """`{missing, extra}` —— 相对 6 个共同键缺了哪些、多出哪些（多出不是错，是诊断附加）。"""
+    if not isinstance(d, dict):
+        return {"missing": list(_LOCATE_COMMON), "extra": []}
+    ks = set(d)
+    miss = [k for k in _LOCATE_COMMON if k not in ks]
+    extra = sorted(k for k in ks if k not in _LOCATE_COMMON)
+    return {"missing": miss, "extra": extra}
+
+
+def shape_stats():
+    """迄今累计的 `{calls, missing:{键:次数}, extra:{键:次数}}`（只在本进程内，不落盘）。"""
+    return {"calls": _SHAPE["calls"], "missing": dict(_SHAPE["missing"]),
+            "extra": dict(_SHAPE["extra"])}
+
+
 def _json(d, rc=0):
+    """`resolve()` 的 30 个出口全都走这里（2026-12-14 实测：35 个 return 里 30 个是 `_json`）。
+
+    回执骨架只有六个键：`ok`（30/30）、`why`（28）、`next`（28）、`source`（26）、
+    `tier`（26）、`ms`（26）；其余全是某一类出口才有的诊断附加（`anchor_*`/`text_*`/`glyph_*`
+    各成一族，另 20 个零散键各出现 1-2 次）。**完整盘点见 `交接\\脊髓-resolve回执骨架.md`**，
+    tier 的十一种取值见 `交接\\脊髓-回执字段-tier.md`。新增出口键之前先读那张表，别把诊断键当骨架。
+    """
     if isinstance(d, dict) and isinstance(d.get("registry"), dict):
         d.setdefault("over_budget", _over_budget(d))
     _ensure_receipt(d)
+    if os.environ.get("SPINE_LOCATE_SHAPE") == "1" and isinstance(d, dict):
+        _s = _json_shape(d)
+        _SHAPE["calls"] += 1
+        for _k in _s["missing"]:
+            _SHAPE["missing"][_k] = _SHAPE["missing"].get(_k, 0) + 1
+        for _k in _s["extra"]:
+            _SHAPE["extra"][_k] = _SHAPE["extra"].get(_k, 0) + 1
     print(json.dumps(d, ensure_ascii=False))
     return rc
 
@@ -379,7 +429,7 @@ class Helper:
         t0 = time.perf_counter()
         self.p = subprocess.Popen([HELPER, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.DEVNULL, bufsize=0, creationflags=NOSPAWN)
-        self.spawn_ms = int((time.perf_counter() - t0) * 1000)
+        self.spawn_ms = _ms(t0)
         q = self.q
 
         def rd(proc):
@@ -503,7 +553,7 @@ def uia_find(win, name, type_=None, cls=None, fuzzy=False, limit=12, budget_ms=1
         budget_ms = max(budget_ms, 3000)  # fuzzy 要走树，按元素数可能 2–11s，给 3s 硬顶
     t0 = time.perf_counter()
     j, err = _HELP.call(" ".join(parts), timeout=budget_ms / 1000.0)
-    ms = int((time.perf_counter() - t0) * 1000)
+    ms = _ms(t0)
     diag = {"engine": "uia-net", "ms": ms, "mode": None, "nodes_seen": None,
             "nodes_scanned": None, "candidates_total": None, "scan": None, "truncated": None,
             "exact_only": not fuzzy, "budget_ms": budget_ms, "timed_out": bool(err and "上限" in err)}
@@ -638,7 +688,7 @@ def name_dfs(win, needle, cap_nodes=140, budget_ms=120):
     diag = {"engine": "dfs", "ms": 0, "nodes_seen": 0, "cap_nodes": cap_nodes, "budget_ms": budget_ms}
     root = _ctrl_of(win)
     if not root:
-        diag["ms"] = int((time.perf_counter() - t0) * 1000)
+        diag["ms"] = _ms(t0)
         return [], diag, "ControlFromHandle 拿不到 hwnd=%s" % win.get("hwnd")
     try:
         m = _mod_by_path(_RECT_KEEP, "矩形推算.py")
@@ -646,11 +696,11 @@ def name_dfs(win, needle, cap_nodes=140, budget_ms=120):
                            cap=cap_nodes,
                            match=lambda nm, w: match_name(nm, w, mnemonic=True, mode="exact"))
     except Exception as e:
-        diag["ms"] = int((time.perf_counter() - t0) * 1000)
+        diag["ms"] = _ms(t0)
         return [], diag, "矩形推算._dfs 调用失败：%s: %s" % (type(e).__name__, e)
     # diag 键沿用旧名（调用方读 ms / nodes_seen / truncated），新键是加法：
     # limit 说明「没扫完」是预算到点(budget)还是节点上限(cap)；blocked 是哪支子树 GetChildren 不返回。
-    diag.update(ms=int((time.perf_counter() - t0) * 1000),
+    diag.update(ms=_ms(t0),
                 nodes_seen=stat.get("nodes") or 0,
                 nodes_scanned=stat.get("nodes") or 0,
                 truncated=bool(stat.get("truncated")),
@@ -775,7 +825,7 @@ def py_uia_find(win, name, type_=None, cls=None, budget_ms=1500, from_desktop=Fa
                 nodes = [{"n": it["name"], "t": "ListItem", "c": "SysListView32", "aid": "",
                           "r": list(it["rect"]), "off": False, "en": True,
                           "pid": getattr(win, "pid", 0) or 0} for it in _its]
-                diag.update({"engine": "desktop-lvm", "mode": "lvm", "ms": int((time.perf_counter() - t0) * 1000),
+                diag.update({"engine": "desktop-lvm", "mode": "lvm", "ms": _ms(t0),
                              "nodes_seen": _n, "nodes_scanned": _n, "candidates_total": len(nodes),
                              "scan": "LVM_GETITEMTEXTW"})
                 return nodes, diag, None
@@ -788,10 +838,10 @@ def py_uia_find(win, name, type_=None, cls=None, budget_ms=1500, from_desktop=Fa
         auto = sem.auto
         w = auto.GetRootControl() if from_desktop else _ctrl_of(win)
     except Exception as e:
-        diag["ms"] = int((time.perf_counter() - t0) * 1000)
+        diag["ms"] = _ms(t0)
         return [], diag, "python UIA 起不来：%s: %s" % (type(e).__name__, e)
     if not w:
-        diag["ms"] = int((time.perf_counter() - t0) * 1000)
+        diag["ms"] = _ms(t0)
         return [], diag, "python UIA ControlFromHandle 拿不到 hwnd=%s" % win["hwnd"]
     # 一次 BFS 数全（每次 Control(foundIndex=i) 都是一次全树搜，数 22 个要 22 次搜索×~200ms，
     # 这就是刚才 1.5s 只数到 2 个的原因）。GetChildren 逐层走一遍，顺带得到真实 nodes_scanned。
@@ -850,7 +900,7 @@ def py_uia_find(win, name, type_=None, cls=None, budget_ms=1500, from_desktop=Fa
                                   "en": bool(getattr(c, "IsEnabled", True)),
                                   "pid": getattr(c, "ProcessId", 0) or 0})
             queue.append(c)
-    diag["ms"] = int((time.perf_counter() - t0) * 1000)
+    diag["ms"] = _ms(t0)
     diag["mode"] = "py-walk" if nodes else "py-none"
     diag["nodes_seen"] = scanned
     diag["nodes_scanned"] = scanned
@@ -922,7 +972,7 @@ def py_uia_find_guarded(win, name, type_=None, cls=None, budget_ms=1500, from_de
                          ensure_ascii=False)
     out, err, _wall = _守卫.run_guarded(_UIA_WORKER_SRC, payload, hard, "UIA 层",
                                        py=PY, creationflags=NOSPAWN)
-    ms = int((time.perf_counter() - t0) * 1000)
+    ms = _ms(t0)
     if out is None:
         diag = {"engine": "uia-py", "ms": ms, "guard": "hard", "hard_ms": hard,
                 "budget_ms": budget_ms, "truncated": False, "nodes_scanned": None,
@@ -1195,6 +1245,32 @@ def _merge_same_rect(cand):
 
 
 # ==== L3：视觉 ====
+def hit_keys(hit, src=""):
+    """把「视觉找到哪」补成 box 与 rect **两个键都有**。返回新 dict，不改入参。
+
+    2026-12-14（locate-vision-entry-triple）：三个视觉入口历史键名不同——`vision_find` 与
+    `vision_find_template` 走 手眼.py，回 `box`；`vision_locate` 走 视觉定位.py，回 `rect`。
+    两边的值语义其实一样，都是屏幕绝对坐标 `[x, y, w, h]`（手眼 `box=[x,y,w,h]` :359、
+    视觉定位 `rect=[int(r[0]),int(r[1]),w,h]` :251），差的只是键名，调用方却必须记住自己走的是哪条路。
+
+    这里只做**补键**：缺哪个补哪个，值同一个四元组；`src` 标明是哪条路（hand/template/service/local），
+    已有 src 不覆盖。不认识的形状原样返回，不猜。
+    """
+    if not isinstance(hit, dict):
+        return hit
+    out = dict(hit)
+    r = out.get("rect")
+    b = out.get("box")
+    ok = lambda v: isinstance(v, (list, tuple)) and len(v) == 4
+    if ok(r) and not ok(b):
+        out["box"] = [int(x) for x in r]
+    elif ok(b) and not ok(r):
+        out["rect"] = [int(x) for x in b]
+    if src and not out.get("src"):
+        out["src"] = src
+    return out
+
+
 def vision_find(name, window_title, timeout_ms=120000):
     """timeout_ms：手眼.py 子进程的硬超时（默认 120s 保持老行为；resolve 里按 L3 预算收紧）。"""
     args = [PY, os.path.join(HERE, "手眼.py"), "find", name]
@@ -1205,8 +1281,8 @@ def vision_find(name, window_title, timeout_ms=120000):
         r = subprocess.run(args, capture_output=True, timeout=max(0.2, timeout_ms / 1000.0),
                            creationflags=NOSPAWN)
     except subprocess.TimeoutExpired:
-        return None, "手眼.py 超时（%dms，按 L3 预算杀进程）" % int(timeout_ms), int((time.perf_counter() - t0) * 1000)
-    ms = int((time.perf_counter() - t0) * 1000)
+        return None, "手眼.py 超时（%dms，按 L3 预算杀进程）" % int(timeout_ms), _ms(t0)
+    ms = _ms(t0)
     text = (r.stdout or b"").decode("utf-8", "replace") + "\n" + (r.stderr or b"").decode("utf-8", "replace")
     j = None
     for line in reversed(text.splitlines()):
@@ -1219,7 +1295,7 @@ def vision_find(name, window_title, timeout_ms=120000):
                 continue
     if j is None:
         return None, "手眼.py 输出里没有 JSON：%s" % text[-160:], ms
-    return j, None, ms
+    return hit_keys(j, "hand"), None, ms
 
 
 def _hand():
@@ -1243,21 +1319,21 @@ def vision_find_template(tpl):
         han = _hand()
         t1 = time.perf_counter()
         shot = han.capture()
-        brk["capture"] = int((time.perf_counter() - t1) * 1000)
+        brk["capture"] = _ms(t1)
         if not shot:
-            return None, "截屏失败（拿不到画面，按纪律停手不猜）", int((time.perf_counter() - t0) * 1000)
+            return None, "截屏失败（拿不到画面，按纪律停手不猜）", _ms(t0)
         t2 = time.perf_counter()
         r = han.locate_best(shot, tpl=tpl)
-        brk["match"] = int((time.perf_counter() - t2) * 1000)
+        brk["match"] = _ms(t2)
     except Exception as e:
-        return None, "模板定位异常：%s: %s" % (type(e).__name__, e), int((time.perf_counter() - t0) * 1000)
-    ms = int((time.perf_counter() - t0) * 1000)
+        return None, "模板定位异常：%s: %s" % (type(e).__name__, e), _ms(t0)
+    ms = _ms(t0)
     if not r or not r.get("ok"):
         return None, "模板 %s 没匹配上（color<0.80，edge 也没到）" % os.path.basename(tpl), ms
     r = dict(r)
     r["tpl"] = tpl
     r["ms_break"] = brk
-    return r, None, ms
+    return hit_keys(r, "template"), None, ms
 
 
 def _box_inside_window(box, win_rect, pad=8):
@@ -1295,7 +1371,47 @@ def point_identity(x, y):
 # 开关：SPINE_WEB=0 关；SPINE_CDP_PORTS 覆盖端口（默认 9223,9222,9333,9300,9230,9229）。
 # 2026-11-27：DSH 的调试端口是 9223（9222 留给 Edge 自动化），原来默认表里没有 9223，
 # 结果 see/resolve 在 DSH 窗口上永远查不到 page，还白等一次 9222 的超时。
-WEB_DEFAULT_PORTS = "9223,9222,9333,9300,9230,9229"
+# ============================================================ 环境开关：唯一读取口
+# 2026-12-14 债 locate-config-scatter：以前 15 处 env 全在函数体里各自 os.environ.get，
+# 想调一个开关得先 grep 出它在哪一层。现在**只准**走 _env()，函数体里不再直连 os.environ。
+#
+# 清单（名字 / 默认 / 语义 / 谁读）：
+#   SPINE_WEB=1                 web 定位总闸（web_up）
+#   SPINE_CDP_PORTS=9223,9222.. 调试端口，走 cdp小件.parse（web_ports）
+#   SPINE_LOCATE_READONLY=0     只读档：定位一律不落盘（locate_readonly）
+#   SPINE_L0=                   L0 覆盖开关的原始串（_l0_on 的旧口径，保留）
+#   SPINE_L0_CACHE=1            L0 缓存层总闸（_l0_on）
+#   SPINE_TEXT_CLASSES=         文本类名白名单（text_classes）
+#   SPINE_TEXT_EVIDENCE=1       文本证据表（关掉退回「只有补扫」的老路）
+#   SPINE_TEXT_WEAK=1           文本弱匹配兜底
+#   REFLEX_PORT=8811            反射服务端口（_SVC_PORT）
+#   SPINE_DIR=                  工程根覆盖（base_dir）
+#   SPINE_VISION_MODE=          vision 档位（auto/off/...）
+#   SPINE_FIND_DEADLINE_S=0     查找总预算秒（>0 才生效）
+#   SPINE_TARGET_PY_UIA=1       目标 py 的 UIA 遍历总闸
+#   SPINE_RESOLVER=0            resolver 版本（0=v0 / 1=新）
+#   SPINE_LEARNED_PATH / SPINE_LEARNED  元素库路径（手眼 一侧读）
+ENVS = {
+    "SPINE_WEB": "1", "SPINE_CDP_PORTS": "", "SPINE_LOCATE_READONLY": "0",
+    "SPINE_L0": "", "SPINE_L0_CACHE": "1", "SPINE_TEXT_CLASSES": "",
+    "SPINE_TEXT_EVIDENCE": "1", "SPINE_TEXT_WEAK": "1", "REFLEX_PORT": "8811",
+    "SPINE_DIR": "", "SPINE_VISION_MODE": "", "SPINE_FIND_DEADLINE_S": "0",
+    "SPINE_TARGET_PY_UIA": "1", "SPINE_RESOLVER": "0",
+}
+
+
+def _env(name, default=None):
+    """**每次现读**的 env 读取口（不在 import 时锁值：同进程改 env 要能立刻生效）。
+
+    name 不在 ENVS 里也给读（拼错时返回 default，不抛）——但新加开关请同时补进 ENVS 清单。
+    """
+    v = os.environ.get(name)
+    if v is None:
+        return ENVS.get(name, default) if default is None else default
+    return v
+
+
+WEB_DEFAULT_PORTS = cdp小件.DEFAULT_ENV   # 2026-12-14：与 区块.CDP_PORTS 同一张表（cdp小件）
 BROWSER_EXES = ("msedge.exe", "chrome.exe", "chromium.exe", "brave.exe")
 # 2026-11-26：Electron 应用也能开 --remote-debugging-port，CDP 一样能读 AX 树/投递点击。
 # 只放行明确确认过的（标题还要精确对上窗口标题才认），别把任意进程都当浏览器。
@@ -1316,7 +1432,7 @@ _k32.CloseHandle.argtypes = [wt.HANDLE]
 
 
 def web_enabled():
-    return os.environ.get("SPINE_WEB", "1") != "0"
+    return _env("SPINE_WEB") != "0"
 
 
 def _cdp_mod():
@@ -1331,7 +1447,7 @@ def _cdp_mod():
 
 
 def _web_ports():
-    raw = os.environ.get("SPINE_CDP_PORTS") or WEB_DEFAULT_PORTS
+    raw = _env("SPINE_CDP_PORTS") or WEB_DEFAULT_PORTS
     out = []
     for p in str(raw).split(","):
         p = p.strip()
@@ -1871,12 +1987,12 @@ def web_find_css(win, css, timeout_ms=800):
     t0 = time.perf_counter()
     page, perr = web_page_for_window(win)
     if not page:
-        return {"ok": False, "why": perr, "ms": int((time.perf_counter() - t0) * 1000)}
+        return {"ok": False, "why": perr, "ms": _ms(t0)}
     try:
         c = _cdp_mod().CDP(page["ws"], timeout=max(1.0, timeout_ms / 1000.0))
     except Exception as e:
         return {"ok": False, "why": "CDP 连不上（%s）：%s" % (page["ws"], e),
-                "ms": int((time.perf_counter() - t0) * 1000), "page": page}
+                "ms": _ms(t0), "page": page}
     js = ("(function(){var e=null;try{e=document.querySelector(%s);}catch(err){return {count:0,err:String(err)};}"
           "if(!e)return {count:0,iw:innerWidth,ih:innerHeight,dpr:devicePixelRatio,"
           "sx:screenX,sy:screenY,url:location.href,title:document.title};"
@@ -1890,13 +2006,13 @@ def web_find_css(win, css, timeout_ms=800):
         d = c.eval(js) or {}
     except Exception as e:
         return {"ok": False, "why": "CDP 求值失败：%s" % e, "page": page,
-                "ms": int((time.perf_counter() - t0) * 1000)}
+                "ms": _ms(t0)}
     finally:
         try:
             c.close()
         except Exception:
             pass
-    ms = int((time.perf_counter() - t0) * 1000)
+    ms = _ms(t0)
     if not d.get("elements"):
         return {"ok": False, "why": d.get("err") or ("DOM 里没有匹配「%s」的元素" % css),
                 "page": page, "ms": ms, "url": d.get("url"), "title": d.get("title")}
@@ -1970,7 +2086,7 @@ def locate_readonly():
     """此刻定位层是否只读（dry 上下文，或 SPINE_LOCATE_READONLY=1 强制全只读）。"""
     if _LOCATE_DRY[0]:
         return True
-    return os.environ.get("SPINE_LOCATE_READONLY", "").strip().lower() in ("1", "true", "yes", "on")
+    return _env("SPINE_LOCATE_READONLY").strip().lower() in ("1", "true", "yes", "on")
 
 
 RECLICK_TOL_PX = 2.0   # 点完复核的像素容差：tag 相同 + 四边最大偏差 <= 2px 才算「还是同一个」
@@ -1997,6 +2113,20 @@ def _same_after_click(el, hit_after):
     return _ha, _same
 
 
+# 2026-12-14（core-click-dual-evidence-chain 第二层）：CDP 选择器路**不过** `验收关卡`，
+# 这不是漏做，而是那条关卡的判据（窗口身份 pid/hwnd/build + 像素归属/稳定绿 + 整窗差分）在网页壳里
+# 一条都拿不到——DOM 命中（hit_after/hit_same）不等于「屏幕上那个像素变了」。这里显式写「不适用」，
+# 让读回执的人看到「没验收过」，而不是像以前那样以为「验收过了、只是没写出来」。
+# 级别「不适用」沿用 `_验收关卡` 对 arg_gate 的同一口径：既不说绿（没执行过判据），也不算红。
+WEB_NO_GATE = {
+    "验收": {
+        "verb": "click", "pass": None, "级别": "不适用",
+        "why": ("CDP 选择器路：只有 DOM 命中证据（hit_after/hit_same），没有窗口身份与像素归属；"
+                "动作类判据不适用 —— 「没验收」不等于「验收通过」"),
+    }
+}
+
+
 def web_click_selector(win, css_sel, dry=True):
     """按 CSS 选择器 CDP 直点（2026-11-28.33）。只对网页壳有效，点前 STOP 检查照旧。"""
     t0 = time.perf_counter()
@@ -2004,7 +2134,7 @@ def web_click_selector(win, css_sel, dry=True):
     if not wf.get("ok"):
         return {"ok": False, "source": "web", "tier": "L1s", "engine": "cdp", "by": "web",
                 "window": win["title"], "hwnd": win["hwnd"], "selector": css_sel,
-                "ms": int((time.perf_counter() - t0) * 1000), "why": wf.get("why")}
+                "ms": _ms(t0), "why": wf.get("why")}
     el = (wf.get("elements") or [{}])[0]
     page = wf["page"]
     vp = wf.get("viewport")
@@ -2023,17 +2153,17 @@ def web_click_selector(win, css_sel, dry=True):
     if dry:
         return dict(base, dry=True, would_click=True, click_via="cdp", at=center,
                     css_point=[round(css[0], 1), round(css[1], 1)],
-                    ms=int((time.perf_counter() - t0) * 1000))
+                    ms=_ms(t0))
     if os.path.exists(STOPF):
         return {"ok": False, "source": "web", "tier": "L1s", "why": "STOP 文件存在，未点击",
-                "ms": int((time.perf_counter() - t0) * 1000)}
+                "ms": _ms(t0)}
     # 派发前闸：dry 分支上面已经返回（不查闸、不发事件、字段不变），这里才是真派发的那条路。
     _gok, _gwhy, _gk = 闸门_guard(step=1, kind="web_click_selector", point=center)
     if not _gok:
         return _web_gate_refused("web_click_selector", _gwhy, _gk, selector=css_sel,
                                  window=win["title"], hwnd=win["hwnd"], at=center,
                                  css_point=[round(css[0], 1), round(css[1], 1)],
-                                 ms=int((time.perf_counter() - t0) * 1000))
+                                 ms=_ms(t0))
     c = _cdp_mod().CDP(page["ws"], timeout=5)
     hit_after = None
     try:
@@ -2045,7 +2175,7 @@ def web_click_selector(win, css_sel, dry=True):
         hit_after = _elem_at(c, css[0], css[1])
     except Exception as e:
         return dict(base, ok=False, why="CDP 点击失败：%s" % e,
-                    ms=int((time.perf_counter() - t0) * 1000))
+                    ms=_ms(t0))
     finally:
         try:
             c.close()
@@ -2054,7 +2184,7 @@ def web_click_selector(win, css_sel, dry=True):
     _ha, _same = _same_after_click(el, hit_after)
     return dict(base, dry=False, clicked=True, click_via="cdp", at=center,
                 css_point=[round(css[0], 1), round(css[1], 1)],
-                hit_after=_ha, hit_same=_same, ms=int((time.perf_counter() - t0) * 1000))
+                hit_after=_ha, hit_same=_same, ms=_ms(t0), **WEB_NO_GATE)
 
 
 def web_type(win, text, selector=None):
@@ -2074,7 +2204,7 @@ def web_type(win, text, selector=None):
         return _web_gate_refused("web_type", _gwhy, _gk, chars=len(str(text)),
                                  window=win.get("title"), hwnd=win.get("hwnd"),
                                  selector=selector,
-                                 ms=int((time.perf_counter() - t0) * 1000))
+                                 ms=_ms(t0))
     c = _cdp_mod().CDP(page["ws"], timeout=5)
     try:
         if selector:
@@ -2089,10 +2219,10 @@ def web_type(win, text, selector=None):
         return {"ok": True, "source": "web", "chars": len(str(text)),
                 "field_before": before, "field_after": after,
                 "changed": (before.get("val") != after.get("val")),
-                "ms": int((time.perf_counter() - t0) * 1000)}
+                "ms": _ms(t0)}
     except Exception as e:
         return {"ok": False, "source": "web", "why": "CDP 打字失败：%s" % e,
-                "ms": int((time.perf_counter() - t0) * 1000)}
+                "ms": _ms(t0)}
     finally:
         try:
             c.close()
@@ -2122,7 +2252,7 @@ def web_key(win, key="ENTER"):
     if not _gok:
         return _web_gate_refused("web_key", _gwhy, _gk, key=k,
                                  window=win.get("title"), hwnd=win.get("hwnd"),
-                                 ms=int((time.perf_counter() - t0) * 1000))
+                                 ms=_ms(t0))
     c = _cdp_mod().CDP(page["ws"], timeout=5)
     try:
         c.send("Input.dispatchKeyEvent", type="rawKeyDown", windowsVirtualKeyCode=vk,
@@ -2130,7 +2260,7 @@ def web_key(win, key="ENTER"):
         c.send("Input.dispatchKeyEvent", type="keyUp", windowsVirtualKeyCode=vk,
                key=name, code=name)
         return {"ok": True, "source": "web", "key": k,
-                "ms": int((time.perf_counter() - t0) * 1000)}
+                "ms": _ms(t0)}
     except Exception as e:
         return {"ok": False, "source": "web", "why": "CDP 按键失败：%s" % e}
     finally:
@@ -2145,12 +2275,12 @@ def web_find(win, name, fuzzy=False, timeout_ms=800):
     t0 = time.perf_counter()
     page, perr = web_page_for_window(win)
     if not page:
-        return {"ok": False, "why": perr, "ms": int((time.perf_counter() - t0) * 1000)}
+        return {"ok": False, "why": perr, "ms": _ms(t0)}
     try:
         c = _cdp_mod().CDP(page["ws"], timeout=max(1.0, timeout_ms / 1000.0))
     except Exception as e:
         return {"ok": False, "why": "CDP 连不上（%s）：%s" % (page["ws"], e),
-                "ms": int((time.perf_counter() - t0) * 1000), "page": page}
+                "ms": _ms(t0), "page": page}
     d, jerr = {}, None
     try:
         js = _WEB_JS % (json.dumps(name, ensure_ascii=False), "true" if fuzzy else "false")
@@ -2162,7 +2292,7 @@ def web_find(win, name, fuzzy=False, timeout_ms=800):
             c.close()
         except Exception:
             pass
-    ms = int((time.perf_counter() - t0) * 1000)
+    ms = _ms(t0)
     if not (d.get("elements") or []):
         return {"ok": False, "why": jerr or "DOM 里没有能对上「%s」的元素（整页 %s 个候选节点）"
                 % (name, d.get("count")), "page": page, "ms": ms,
@@ -2563,7 +2693,7 @@ def web_click(win, name, nth=0, dry=True, fuzzy=False):
     if not pick:
         return {"ok": False, "source": "web", "tier": "L1w", "engine": "cdp", "by": "web",
                 "window": win["title"], "hwnd": win["hwnd"],
-                "ms": int((time.perf_counter() - t0) * 1000),
+                "ms": _ms(t0),
                 "why": err.get("why"), "candidates": err.get("candidates"),
                 "rect": err.get("rect")}
     el, wf = pick["element"], pick["wf"]
@@ -2582,22 +2712,22 @@ def web_click(win, name, nth=0, dry=True, fuzzy=False):
     if dry:
         return dict(base, dry=True, would_click=True, click_via="cdp",
                     at=pick["center"], css_point=[round(css[0], 1), round(css[1], 1)],
-                    ms=int((time.perf_counter() - t0) * 1000))
+                    ms=_ms(t0))
     if os.path.exists(STOPF):
         return {"ok": False, "source": "web", "tier": "L1w", "why": "STOP 文件存在，未点击",
-                "ms": int((time.perf_counter() - t0) * 1000)}
+                "ms": _ms(t0)}
     # 派发前闸：dry 分支上面已经返回；这里按字面落点问闸（点击的目标就是这个屏幕点）。
     _gok, _gwhy, _gk = 闸门_guard(step=1, kind="web_click", point=pick["center"])
     if not _gok:
         return _web_gate_refused("web_click", _gwhy, _gk, name=name, nth=nth,
                                  window=win["title"], hwnd=win["hwnd"], at=pick["center"],
                                  css_point=[round(css[0], 1), round(css[1], 1)],
-                                 ms=int((time.perf_counter() - t0) * 1000))
+                                 ms=_ms(t0))
     try:
         c = _cdp_mod().CDP(page["ws"], timeout=5)
     except Exception as e:
         return dict(base, ok=False, why="CDP 连不上：%s" % e,
-                    ms=int((time.perf_counter() - t0) * 1000))
+                    ms=_ms(t0))
     hit_after = None
     try:
         c.send("Input.dispatchMouseEvent", type="mouseMoved", x=css[0], y=css[1])
@@ -2609,7 +2739,7 @@ def web_click(win, name, nth=0, dry=True, fuzzy=False):
         hit_after = _elem_at(c, css[0], css[1])
     except Exception as e:
         return dict(base, ok=False, why="CDP 点击失败：%s" % e,
-                    ms=int((time.perf_counter() - t0) * 1000))
+                    ms=_ms(t0))
     finally:
         try:
             c.close()
@@ -2619,7 +2749,7 @@ def web_click(win, name, nth=0, dry=True, fuzzy=False):
     return dict(base, dry=False, clicked=True, click_via="cdp",
                 at=pick["center"], css_point=[round(css[0], 1), round(css[1], 1)],
                 hit_after=_ha, hit_same=_same,
-                ms=int((time.perf_counter() - t0) * 1000))
+                ms=_ms(t0), **WEB_NO_GATE)
 
 
 # ==== L0 目标缓存（2026-11-25）====
@@ -2655,10 +2785,10 @@ def _l0_store():
 def _l0_enabled():
     # 2026-12-13：SPINE_L0=off 是「彻底关掉 L0」的调试开关（不读缓存、不写缓存、不校验）；
     # 老口径 SPINE_L0_CACHE=0 继续认，避免既有脚本/文档失效。
-    v = str(os.environ.get("SPINE_L0", "") or "").strip().lower()
+    v = str(_env("SPINE_L0") or "").strip().lower()
     if v in ("off", "0", "false", "no", "disable", "disabled"):
         return False
-    return os.environ.get("SPINE_L0_CACHE", "1") != "0"
+    return _env("SPINE_L0_CACHE") != "0"
 
 
 def _l0_norm_window(w):
@@ -3045,7 +3175,7 @@ def l0_lookup(win, name, cls_opt, type_opt, nth_idx, fuzzy, why, degraded):
         return None
     _vrc = {}
     ok, vwhy, validator = _l0_validate(e, e["center"], receipt=_vrc)
-    vms = int((time.perf_counter() - t0) * 1000)
+    vms = _ms(t0)
     if not ok:
         st.entries.pop(k, None)
         st.stat["stale"] += 1
@@ -3163,7 +3293,7 @@ def _l0_receipt(hit0, base, tiers, nth_idx, t0, note=""):
                       rect=e0["rect"], center=e0["center"], visible=True, enabled=True,
                       **{"class": e0.get("cls")},
                       uia_name=_short(e0.get("name")), type=e0.get("type"),
-                      ms=int((time.perf_counter() - t0) * 1000), tiers=tiers, nth=nth_idx,
+                      ms=_ms(t0), tiers=tiers, nth=nth_idx,
                       candidates=1, cache={"state": "hit", "age_ms": age_ms,
                                            "validate_ms": vms, "validated": hit0.get("validator"),
                                            "title_recheck": hit0.get("title_recheck"),
@@ -3381,7 +3511,7 @@ TEXT_CLASS_PREFIXES = ("HwndWrapper", "WindowsForms10")
 def _text_class_ok(cls):
     """窗口类是否值得做文本层探测（白名单 + 前缀 + env 覆盖）。"""
     cls = cls or ""
-    env = (os.environ.get("SPINE_TEXT_CLASSES") or "").strip()
+    env = (_env("SPINE_TEXT_CLASSES") or "").strip()
     if env:
         if env.upper() in ("ALL", "*"):
             return True
@@ -3443,7 +3573,7 @@ def _text_probe(win, needle, timeout_ms=TEXT_TIMEOUT_MS, cap=TEXT_CAP_NODES, ign
     t0 = time.perf_counter()
 
     def spent():
-        return int((time.perf_counter() - t0) * 1000)
+        return _ms(t0)
 
     def stop_if_over(limit):
         lim = min(int(limit or TEXT_TIMEOUT_MS), TEXT_CAP_MS)
@@ -3483,12 +3613,12 @@ def _text_probe(win, needle, timeout_ms=TEXT_TIMEOUT_MS, cap=TEXT_CAP_NODES, ign
         out.update(kind="unsupported", err="ControlFromHandle 失败：%s: %s" % (type(e).__name__, e))
         out["ms"] = spent()
         return out
-    out["open_ms"] = int((time.perf_counter() - t) * 1000)
+    out["open_ms"] = _ms(t)
     if stop_if_over(timeout_ms):
         return out
 
     t = time.perf_counter()
-    _ev_on = bool(collect_nodes) and os.environ.get("SPINE_TEXT_EVIDENCE", "1") != "0"
+    _ev_on = bool(collect_nodes) and _env("SPINE_TEXT_EVIDENCE") != "0"
     if _ev_on:
         out["nodes"] = []
     q, seen, root, tp, walk_stop = [ctrl], 0, None, None, None
@@ -3525,7 +3655,7 @@ def _text_probe(win, needle, timeout_ms=TEXT_TIMEOUT_MS, cap=TEXT_CAP_NODES, ign
             walk_stop = "deadline"
             break
     out["walk_nodes"] = seen
-    out["walk_ms"] = int((time.perf_counter() - t) * 1000)
+    out["walk_ms"] = _ms(t)
     if walk_stop:
         out["walk_truncated"] = True
         out["walk_stop"] = walk_stop
@@ -3559,7 +3689,7 @@ def _text_probe(win, needle, timeout_ms=TEXT_TIMEOUT_MS, cap=TEXT_CAP_NODES, ign
         out.update(kind="error", err="读整窗文本失败：%s: %s" % (type(e).__name__, e))
         out["ms"] = spent()
         return out
-    out["text_ms"] = int((time.perf_counter() - t) * 1000)
+    out["text_ms"] = _ms(t)
     out["chars"] = len(txt or "")
     out["text_matches"] = (txt or "").lower().count((needle or "").lower()) if needle else 0
     if not out["text_matches"]:
@@ -3577,7 +3707,7 @@ def _text_probe(win, needle, timeout_ms=TEXT_TIMEOUT_MS, cap=TEXT_CAP_NODES, ign
         out.update(kind="error", err="FindText 抛错：%s: %s" % (type(e).__name__, e))
         out["ms"] = spent()
         return out
-    out["find_ms"] = int((time.perf_counter() - t) * 1000)
+    out["find_ms"] = _ms(t)
     if rng is None:
         out.update(kind="notfound", err="文本层有「%s」但 FindText 取不到 range" % needle)
         out["ms"] = spent()
@@ -3638,7 +3768,7 @@ def _text_probe(win, needle, timeout_ms=TEXT_TIMEOUT_MS, cap=TEXT_CAP_NODES, ign
             if q2:
                 out["nodes_truncated"] = True
                 out["nodes_stop"] = "evidence_cap"
-        out["nodes_ms"] = int((time.perf_counter() - _te) * 1000)
+        out["nodes_ms"] = _ms(_te)
     out["ok"] = True
     out["ms"] = spent()
     return out
@@ -3713,7 +3843,7 @@ def text_find_guarded(win, needle, nth=0, timeout_ms=TEXT_TIMEOUT_MS, cap=TEXT_C
     if tr is None:
         tr = {"ok": False, "budget_mode": "hard", "hard_ms": hard, "err": err,
               "kind": "hard_timeout" if (err or "").startswith("文本层硬超时") else "helper_error"}
-    tr["ms"] = int((time.perf_counter() - t0) * 1000)
+    tr["ms"] = _ms(t0)
     tr["guard"] = "hard"
     if nth:
         tr["nth_ignored"] = "文本层不做第 k 个命中（Chromium MoveEndpointByRange 每次 ~500ms）"
@@ -3790,12 +3920,12 @@ def _name_controls(win, needle, deadline_ms=220, cap=TEXT_CAP_NODES + 200):
     「不能包含」的三条过滤与旧实现逐条一致：尺寸 >8、非整窗大小盒子。"""
     t0 = time.perf_counter()
     rows, d, err = _scan_named_nodes(win, budget_ms=deadline_ms, cap=cap)
-    diag = {"ms": int((time.perf_counter() - t0) * 1000), "nodes_seen": d.get("nodes_seen", 0),
+    diag = {"ms": _ms(t0), "nodes_seen": d.get("nodes_seen", 0),
             "nodes_scanned": d.get("nodes_scanned", d.get("nodes_seen", 0)),
             "named": d.get("named", 0), "truncated": bool(d.get("truncated")),
             "truncated_by": d.get("truncated_by")}
     if err:
-        diag["ms"] = int((time.perf_counter() - t0) * 1000)
+        diag["ms"] = _ms(t0)
         return [], diag, err
     win_rect = win.get("rect") or [0, 0, 0, 0]
     out = []
@@ -3865,7 +3995,7 @@ def _text_anchor(win, needle, tr, evidence=None):
     返回 (anchor|None, diag, err)。"""
     t0 = time.perf_counter()
     diag = {"strength": None}
-    _off = os.environ.get("SPINE_TEXT_EVIDENCE", "1") == "0"      # 熔断：退回「只有补扫」的老路
+    _off = _env("SPINE_TEXT_EVIDENCE") == "0"      # 熔断：退回「只有补扫」的老路
     pool = [] if _off else [n for n in (evidence or []) if isinstance(n, dict) and n.get("n")]
     diag["evidence"] = len(pool)
     err = None
@@ -3919,7 +4049,7 @@ def _text_anchor(win, needle, tr, evidence=None):
                      else "evidence_no_candidate"))
             continue
         break
-    diag["ms"] = int((time.perf_counter() - t0) * 1000)
+    diag["ms"] = _ms(t0)
     return anc, diag, why
 
 
@@ -3949,7 +4079,7 @@ def _anchor_pick(cands, exact, tr, needle, diag):
             diag.update(strength="strong", how="glyph_near_%dpx(%.0f)" % (TEXT_NEAR_PX, dd), glyph=g)
             return c, None
     if (not trusted) and len(exact) == 1 and (tr.get("text_matches") or 0) > 0 \
-            and os.environ.get("SPINE_TEXT_WEAK", "1") != "0":
+            and _env("SPINE_TEXT_WEAK") != "0":
         diag.update(strength="weak", how="name_exact+doc_text(字形不可信)",
                     glyph=g, range_text=tr.get("range_text"))
         return exact[0], None
@@ -3984,20 +4114,20 @@ def _resolve_tpl(opt, base, win, name, dry, t_start=None):
         else:
             why_tpl = "--by tpl 需要一条模板：没给 --tpl（这条元素库记录没有名字可查，只能靠图）"
         return _json(dict(base, ok=False, source="template", tier="L3",
-                          ms=int((time.perf_counter() - t0) * 1000),
+                          ms=_ms(t0),
                           why=why_tpl,
                           next="给 --tpl <图片路径>；或先 --by auto 按名字找一次（UIA 命中会回填名字与 box），或 learn 一张该控件模板"), 1)
     v, verr, vms = vision_find_template(tpl)
     if not v:
         return _json(dict(base, ok=False, source="template", tier="L3",
-                          ms=int((time.perf_counter() - t0) * 1000),
+                          ms=_ms(t0),
                           why="按模板 %s 定位失败：%s" % (os.path.basename(tpl), verr),
                           next="确认窗口在前台、尺寸与学模板时一致；或重新 learn 一张"), 1)
     box = [int(x) for x in v["box"]]
     center = [box[0] + box[2] // 2, box[1] + box[3] // 2]
     if not _box_inside_window(box, win["rect"]):
         return _json(dict(base, ok=False, source="template", tier="L3", rect=box, center=center,
-                          ms=int((time.perf_counter() - t0) * 1000), score=v.get("score"),
+                          ms=_ms(t0), score=v.get("score"),
                           why="模板 %s 分 %.2f 但命中框中心 (%d,%d) 在窗口 %s 之外——跨窗口假阳性，拒绝"
                               % (os.path.basename(tpl), float(v.get("score") or 0),
                                  center[0], center[1], win["rect"]),
@@ -4005,7 +4135,7 @@ def _resolve_tpl(opt, base, win, name, dry, t_start=None):
     ident = point_identity(center[0], center[1])
     bf = None if opt.get("no_write") else backfill_vision(name, win, tpl, box, center,
                                                           v.get("score"), ident, dry)
-    ms_total = int((time.perf_counter() - t0) * 1000)
+    ms_total = _ms(t0)
     brk = v.get("ms_break") or {}
     slow = ""
     if ms_total >= 400:
@@ -4029,7 +4159,7 @@ _CHROMIUM_CLASSES = ("Chrome_WidgetWin_0", "Chrome_WidgetWin_1", "Chrome_WidgetW
                      "Chrome_RenderWidgetHostHWND")
 _VISION_KEEP = "_spine_vision_locate_v1"
 _RECT_KEEP = "_spine_rect_calc_v1"
-_SVC_PORT = int(os.environ.get("REFLEX_PORT", "8811"))
+_SVC_PORT = int(_env("REFLEX_PORT"))
 _VREADY = {"at": 0.0, "ok": False, "why": ""}
 _VETO = {"at": 0.0, "why": ""}       # 运行期否决：某一帧慢得离谱就十分钟内别再问视觉服务
 
@@ -4090,7 +4220,7 @@ def _mod_by_path(key, fname):
 
 
 def _spine_dir():
-    return os.environ.get("SPINE_DIR") or HERE
+    return _env("SPINE_DIR") or HERE
 
 
 def _svc_token():
@@ -4354,7 +4484,7 @@ def _vision_mode_setting():
     回滚写在环境变量里只活到下一次自愈重启；所以这里也要读文件，否则核心按 inproc 跑、
     这个闸门却以为在 worker 档。返回 (mode, 来源)。
     """
-    env = (os.environ.get("SPINE_VISION_MODE") or "").strip().lower()
+    env = (_env("SPINE_VISION_MODE") or "").strip().lower()
     if env:
         return env, "env"
     try:
@@ -4385,23 +4515,23 @@ def vision_locate(name, win, budget_ms=2500, hard_ms=5000):
     if _service_pid() != os.getpid() or _vision_worker_mode():
         r = _svc_vision(name, box, budget_ms=budget_ms, hard_ms=hard_ms)
         if r is not None:
-            ms = int((time.perf_counter() - t0) * 1000)
+            ms = _ms(t0)
             if ms > 4000:
                 # 这一帧慢得离谱（服务进程被拖慢 / OCR 掉回 CPU）：十分钟内别再问它，
                 # 否则每次 CDP 没命中的 Chromium 窗口都要白等 11s。
                 _VETO.update(at=time.time(), why="vision_slow_%dms" % ms)
             msx = r.get("matches") or []
             if msx:
-                return msx[0], None, ms, r.get("stages") or {}, "service"
+                return hit_keys(msx[0], "service"), None, ms, r.get("stages") or {}, "service"
             return None, "服务端没认出「%s」（%sms）" % (name, ms), ms, r.get("stages") or {}, "service"
         if _vision_worker_mode():
             # worker 档：服务端没答（超时/worker 挂了）也不许在本进程加载模型，宁可这层算缺
-            ms = int((time.perf_counter() - t0) * 1000)
+            ms = _ms(t0)
             return None, "视觉服务没答（%dms，worker 档不在本进程加载模型）" % ms, ms, {}, "service"
     try:
         m = _mod_by_path(_VISION_KEEP, "视觉定位.py")
     except Exception as e:
-        return None, "视觉定位.py 加载失败：%s" % (e,), int((time.perf_counter() - t0) * 1000), {}, "local"
+        return None, "视觉定位.py 加载失败：%s" % (e,), _ms(t0), {}, "local"
     q = queue.Queue()
 
     def _go():
@@ -4413,7 +4543,7 @@ def vision_locate(name, win, budget_ms=2500, hard_ms=5000):
     th = threading.Thread(target=_go, name="spine-vision-locate", daemon=True)
     th.start()
     th.join(max(400, int(hard_ms)) / 1000.0)
-    ms = int((time.perf_counter() - t0) * 1000)
+    ms = _ms(t0)
     if th.is_alive() or q.empty():
         return None, "视觉定位 %dms 未返回（本进程冷启或模型卡住）" % ms, ms, {}, "local"
     kind, val = q.get()
@@ -4422,7 +4552,7 @@ def vision_locate(name, win, budget_ms=2500, hard_ms=5000):
     hits = (val or {}).get("matches") or []
     stages = (val or {}).get("stages") or {}
     if hits:
-        return hits[0], None, ms, stages, "local"
+        return hit_keys(hits[0], "local"), None, ms, stages, "local"
     return None, (val or {}).get("err") or "本进程没认出「%s」" % name, ms, stages, "local"
 
 
@@ -4434,13 +4564,13 @@ def rect_calc(win, name, budget_ms=200):
     try:
         m = _mod_by_path(_RECT_KEEP, "矩形推算.py")
     except Exception as e:
-        return None, "矩形推算.py 加载失败：%s" % (e,), int((time.perf_counter() - t0) * 1000)
+        return None, "矩形推算.py 加载失败：%s" % (e,), _ms(t0)
     try:
         r = m.locate(hwnd=int(win.get("hwnd") or 0), name=name, exact=True, budget_ms=budget_ms,
                      match=lambda nm, w: match_name(nm, w, mnemonic=True, mode="exact"))
     except Exception as e:
-        return None, "矩形推算抛错：%s" % (repr(e)[:160],), int((time.perf_counter() - t0) * 1000)
-    return r, None, int((time.perf_counter() - t0) * 1000)
+        return None, "矩形推算抛错：%s" % (repr(e)[:160],), _ms(t0)
+    return r, None, _ms(t0)
 
 
 def ocr_text_guarded(win, name, timeout_ms=3000, exact=False):
@@ -4462,7 +4592,7 @@ def ocr_text_guarded(win, name, timeout_ms=3000, exact=False):
                            creationflags=NOSPAWN)
     except subprocess.TimeoutExpired:
         return None, {"err": "OCR 超时（%dms 没跑完，已杀）" % int(timeout_ms),
-                      "ms": int((time.perf_counter() - t0) * 1000)}
+                      "ms": _ms(t0)}
     txt = (r.stdout or b"").decode("utf-8", "replace")
     for line in reversed(txt.splitlines()):
         if not line.startswith("{"):
@@ -4473,7 +4603,7 @@ def ocr_text_guarded(win, name, timeout_ms=3000, exact=False):
             continue
         return (j.get("hits") or None), (j.get("meta") or {"err": j.get("why")})
     return None, {"err": "OCR 子进程没吐出结果（rc=%s）" % r.returncode,
-                  "ms": int((time.perf_counter() - t0) * 1000)}
+                  "ms": _ms(t0)}
 
 
 def resolve(opt):
@@ -4509,7 +4639,7 @@ def resolve(opt):
         _dl_ms = 0
     if not _dl_ms:
         try:
-            _dl_ms = int(float(os.environ.get("SPINE_FIND_DEADLINE_S", "0") or 0) * 1000)
+            _dl_ms = int(float(_env("SPINE_FIND_DEADLINE_S") or 0) * 1000)
         except Exception:
             _dl_ms = 0
 
@@ -4520,7 +4650,7 @@ def resolve(opt):
     win, werr = pick_window(opt.get("window"))
     if not win:
         return _json({"ok": False, "name": name, "source": None, "tier": None,
-                      "ms": int((time.perf_counter() - t0) * 1000),
+                      "ms": _ms(t0),
                       "why": "窗口没定位到：" + str(werr), "next": "用 python 目标.py windows 看可见窗口"}, 1)
     tiers = {}
     degraded = []
@@ -4551,7 +4681,7 @@ def resolve(opt):
                               cls="dom:" + str(_sel_el.get("tag") or ""),
                               type=str(_sel_el.get("tag") or ""),
                               uia_name=_short(_sel_el.get("text") or sel_opt, 60),
-                              ms=int((time.perf_counter() - t0) * 1000), tiers={"web": _swf.get("ms")},
+                              ms=_ms(t0), tiers={"web": _swf.get("ms")},
                               candidates=1, candidates_total=1,
                               web={"port": (_swf.get("page") or {}).get("port"),
                                    "target_id": (_swf.get("page") or {}).get("id"),
@@ -4571,7 +4701,7 @@ def resolve(opt):
             import 识屏 as _OCRm
         except Exception as _eo:
             return _json({**base, "ok": False, "source": "ocr", "tier": "L3o",
-                          "ms": int((time.perf_counter() - t0) * 1000),
+                          "ms": _ms(t0),
                           "why": "OCR 模块加载失败：%s" % _eo,
                           "next": "确认 rapidocr_onnxruntime 已装：python -m pip install rapidocr_onnxruntime"}, 1)
         # 2026-11-28.13 轨迹缓存：同一个窗口同一句话认过一次就不再认。
@@ -4583,7 +4713,7 @@ def resolve(opt):
                 return _json({**base, "ok": True, "source": "trace", "tier": "L0t",
                               "at": _hit["at"], "center": _hit["at"], "box": _hit["box"],
                               "hits": _hit["hits"], "anchor": _hit["anchor"],
-                              "ms": int((time.perf_counter() - t0) * 1000),
+                              "ms": _ms(t0),
                               "note": "坐标来自轨迹缓存（窗口画面指纹验证过），不是这次重新识别的",
                               "state": "ok"}, 0)
         except Exception:
@@ -4591,7 +4721,7 @@ def resolve(opt):
         _hits, _meta = _OCRm.find_text(win["rect"], name, exact=False, hwnd=win.get("hwnd"))
         if not _hits:
             return _json({**base, "ok": False, "source": "ocr", "tier": "L3o",
-                          "ms": int((time.perf_counter() - t0) * 1000),
+                          "ms": _ms(t0),
                           "why": "窗口画面里没认出「%s」" % name, "ocr": _meta,
                           "next": "换更短的字、把窗口最大化，或 --by ocr 前先 --by auto 看名字层有没有"}, 2)
         _h = _hits[0]
@@ -4604,7 +4734,7 @@ def resolve(opt):
                       "at": _h["center"], "center": _h["center"], "box": _h["box"],
                       "text": _h["text"], "score": _h["score"], "n_hits": len(_hits),
                       "candidates": [[c["text"], c["center"]] for c in _hits[:5]],
-                      "ms": int((time.perf_counter() - t0) * 1000), "ocr": _meta,
+                      "ms": _ms(t0), "ocr": _meta,
                       "note": "坐标来自窗口画面里的文字（OCR），不是控件身份；同一文字多命中时只取最上面一条",
                       "state": "ok"}, 0)
 
@@ -4672,7 +4802,7 @@ def resolve(opt):
                                   visible=True, enabled=True,
                                   cls="dom:" + _elw["tag"], type=_elw.get("role") or _elw["tag"],
                                   uia_name=_short(_elw.get("text") or name, 60),
-                                  ms=int((time.perf_counter() - t0) * 1000), tiers=tiers,
+                                  ms=_ms(t0), tiers=tiers,
                                   nth=nth_idx, candidates=_cntw, candidates_total=_cntw,
                                   web={"port": _wp["port"], "target_id": _wp["id"],
                                        "title": _wp["title"], "url": _pickw["wf"].get("url"),
@@ -4701,7 +4831,7 @@ def resolve(opt):
                     (_werr or {}).get("why") or "没命中", 80)
             if by == "web":
                 return _json(dict(base, ok=False, source="web", tier="L1w", engine="cdp", by="web",
-                                  ms=int((time.perf_counter() - t0) * 1000), tiers=tiers,
+                                  ms=_ms(t0), tiers=tiers,
                                   why="；".join(why),
                                   candidates=[_web_cand_brief(x) for x in (_werr or {}).get("candidates") or []],
                                   pick=(_werr or {}).get("pick"),
@@ -4715,7 +4845,7 @@ def resolve(opt):
                 base["auto_why"] = _auto_why + "；CDP 绑不上（%s）→ 退回本地层" % _short(_wperr, 80)
             if by == "web":
                 return _json(dict(base, ok=False, source="web", tier="L1w", engine="cdp", by="web",
-                                  ms=int((time.perf_counter() - t0) * 1000), tiers=tiers,
+                                  ms=_ms(t0), tiers=tiers,
                                   why="；".join(why),
                                   next="确认 Edge/Chrome 带 --remote-debugging-port=9222 启动，且这是当前可见标签页"), 1)
 
@@ -4756,7 +4886,7 @@ def resolve(opt):
                 return _json(dict(base, ok=True, source="rect", tier="L1r", engine="uia-rect",
                                   rect=_r1, center=_c1, visible=True, enabled=True,
                                   how=rr.get("how"), depth=rr.get("depth"),
-                                  ms=int((time.perf_counter() - t0) * 1000), tiers=tiers,
+                                  ms=_ms(t0), tiers=tiers,
                                   candidates=1, nth=nth_idx,
                                   why="L1r(矩形推算): 「%s」的矩形来自 %s（第 %s 层）；屏幕 %s"
                                       % (name, rr.get("how"), rr.get("depth"), _r1),
@@ -4785,7 +4915,7 @@ def resolve(opt):
                 return _json(dict(base, ok=True, source="vision", tier="L3v", engine="yolo+ocr",
                                   rect=_v2, center=_c2, visible=True, enabled=True,
                                   text=_vh.get("text"), score=_vh.get("score"), via=_via,
-                                  stages=_vst, ms=int((time.perf_counter() - t0) * 1000),
+                                  stages=_vst, ms=_ms(t0),
                                   tiers=tiers, candidates=1,
                                   why="L3v(视觉): 矩形推算没给（%s），视觉认出「%s」（%.2f，%s）；屏幕框 %s"
                                       % (degraded[-1] if degraded else "", _vh.get("text"),
@@ -4816,7 +4946,7 @@ def resolve(opt):
                                   text=_h2["text"], score=_h2["score"],
                                   visible=True, enabled=True, ocr=_meta2,
                                   candidates=[[c["text"], c["center"]] for c in _hits2[:5]],
-                                  ms=int((time.perf_counter() - t0) * 1000), tiers=tiers,
+                                  ms=_ms(t0), tiers=tiers,
                                   why="L3o(OCR): 矩形推算与视觉都没命中，改整窗认字；认出「%s」" % _h2["text"],
                                   note="坐标来自窗口画面里的文字（OCR），不是控件身份",
                                   next="点前先验身份：point 一下看落点是不是它"), 0)
@@ -4827,7 +4957,7 @@ def resolve(opt):
         if _sw:
             why.append(_sw)
         return _json(dict(base, ok=False, source=None, tier=None,
-                          ms=int((time.perf_counter() - t0) * 1000), tiers=tiers,
+                          ms=_ms(t0), tiers=tiers,
                           why="；".join(why), candidates=0,
                           next="给这个窗口开 CDP 端口（--remote-debugging-port=9223），"
                                "或 --by vision 人工看图"), 1)
@@ -4966,7 +5096,7 @@ def resolve(opt):
                                   text=name, text_chars=tr.get("chars"),
                                   text_matches=tr.get("text_matches"),
                                   text_node=tr.get("text_node"),
-                                  ms=int((time.perf_counter() - t0) * 1000), tiers=tiers,
+                                  ms=_ms(t0), tiers=tiers,
                                   nth=nth_idx or 0, uia_identity=ident, backfill=bf,
                                   why="L1t: 文本层有「%s」（整窗 %s 字、%s 个、文本节点 %s）；"
                                       "点击框取名字命中的控件 %s「%s」%s，校验=%s/%s"
@@ -5078,7 +5208,7 @@ def resolve(opt):
         ax_blocked = ((diag.get("ax") or {}).get("verdict") == "blocked")
         # Chromium 类窗口 helper 都打不开渲染层树，python 客户端在 Low IL 下对 GetChildren 单次就会阻塞
         # 60s（实测），所以这种情况下不问第二引擎——问了也 0 命中，只白等一分钟。
-        if not nodes and name and not ax_blocked and os.environ.get("SPINE_TARGET_PY_UIA", "1") != "0":
+        if not nodes and name and not ax_blocked and _env("SPINE_TARGET_PY_UIA") != "0":
             net_scanned = diag.get("nodes_scanned")
             # 预算真生效：第二引擎只花 L1 预算里剩下的那部分（helper 已花掉的要扣）。
             # 2026-12-01（svc-engineer 实测 → 队长转给 t2）：冷启动头两条时，被杀的 helper 留下的
@@ -5154,14 +5284,14 @@ def resolve(opt):
             if nth_idx is not None:
                 if total is not None and nth_idx >= total:
                     return _json(dict(base, ok=False, source="uia", tier="L1", engine=diag.get("engine"),
-                                      ms=int((time.perf_counter() - t0) * 1000), tiers=tiers,
+                                      ms=_ms(t0), tiers=tiers,
                                       nth=nth_idx, **_scan_fields(diag),
                                       why="同名 %d 个，--nth %d 越界（候选总数是数出来的）" % (total, nth_idx),
                                       candidates=[_cand_brief(x) for x in cand[:8]],
                                       next="给 --nth 0..%d 或 --type 消歧" % (total - 1)), 1)
                 if nth_idx >= len(cand):
                     return _json(dict(base, ok=False, source="uia", tier="L1", engine=diag.get("engine"),
-                                      ms=int((time.perf_counter() - t0) * 1000), tiers=tiers,
+                                      ms=_ms(t0), tiers=tiers,
                                       nth=nth_idx, **_scan_fields(diag),
                                       why="--nth %d 超出已返回的 %d 个候选（候选总数 %s，%s）"
                                           % (nth_idx, len(cand), "数不出来" if total is None else total,
@@ -5214,7 +5344,7 @@ def resolve(opt):
                         nodes = [_c0]
                     else:
                         return _json(dict(base, ok=False, source="uia", tier="L1", engine=diag.get("engine"),
-                                          ms=int((time.perf_counter() - t0) * 1000), tiers=tiers,
+                                          ms=_ms(t0), tiers=tiers,
                                           nth=None, **_scan_fields(diag),
                                           why="同名 %d 个（%s），不猜" % (len(nodes), diag.get("mode")),
                                           candidates=[_cand_brief(x) for x in cand[:8]],
@@ -5227,7 +5357,7 @@ def resolve(opt):
                                                                type_=n.get("t"), cls=n.get("c"))
             if r["rect"][2] <= 0 or r["rect"][3] <= 0:
                 return _json(dict(base, ok=False, source="uia", tier="L1", engine=diag.get("engine"),
-                                  ms=int((time.perf_counter() - t0) * 1000), tiers=tiers,
+                                  ms=_ms(t0), tiers=tiers,
                                   nth=nth_idx, **_scan_fields(diag),
                                   why="L1: 命中「%s」但 rect 为零（不可见/不可点）" % n.get("n"),
                                   candidates=[_cand_brief(n)], backfill=bf, next="窗口最小化或被遮挡，先恢复再找"), 1)
@@ -5236,7 +5366,7 @@ def resolve(opt):
                     r["rect"], r["center"], "uia",
                     ident={"name": n.get("n") or "", "cls": n.get("c") or "", "type": n.get("t") or ""})
             return _json(dict(base, ok=True, source="uia", tier="L1", engine=diag.get("engine"), **r,
-                              ms=int((time.perf_counter() - t0) * 1000), tiers=tiers,
+                              ms=_ms(t0), tiers=tiers,
                               nth=nth_idx, **_scan_fields(diag),
                               candidates=len(nodes), why="; ".join(why),
                               tpl_hint=(hint_all or {}).get("template"),
@@ -5250,7 +5380,7 @@ def resolve(opt):
         _w2diag = {}                       # 接 win32_children 的「枚举到点停」信号（旧调用方不传）
         rows = win32_children(win["hwnd"], budget_ms=_b2 or None, diag=_w2diag)
         w2 = _win32_match(rows, name, opt.get("cls"))
-        tiers["win32"] = int((time.perf_counter() - t2) * 1000)
+        tiers["win32"] = _ms(t2)
         ev.append(_ev_win32(rows, _w2diag))    # L2：枚举到预算上限就停 → truncated，P0 三态
         if len(w2) == 1:
             n = w2[0]
@@ -5263,7 +5393,7 @@ def resolve(opt):
                     r2["rect"], r2["center"], "win32",
                     ident={"name": n["n"] or "", "cls": n["c"] or "", "type": ""})
             return _json(dict(base, ok=True, source="win32", tier="L2", **r2,
-                              ms=int((time.perf_counter() - t0) * 1000), tiers=tiers, candidates=1,
+                              ms=_ms(t0), tiers=tiers, candidates=1,
                               why="L1 没有同名 UIA 控件；L2 用 Win32 子窗口 class/text 唯一命中（hwnd=%s，%d 个子窗里）"
                                   % (n["hwnd"], len(rows)), backfill=bf, next=None), 0)
         if len(w2) > 1:
@@ -5274,7 +5404,7 @@ def resolve(opt):
         if act:
             return _json(dict(base, ok=True, source="win32", tier="L2", action=act, clickable=False,
                               rect=win["rect"], center=None,
-                              ms=int((time.perf_counter() - t0) * 1000), tiers=tiers, candidates=1,
+                              ms=_ms(t0), tiers=tiers, candidates=1,
                               why="UIA 树里没有「%s」按钮（Win11 已知缺口）；Win32 动作 %s 可执行，但不存在按钮坐标"
                                   % (name, act),
                               next="用 语义.py click --window \"%s\" --name %s 走 Win32 兜底" % (win["title"], name)), 0)
@@ -5286,7 +5416,7 @@ def resolve(opt):
             why.append(_sw2)
         if by == "uia":
             return _json(dict(base, ok=False, source="uia", tier="L1",
-                              ms=int((time.perf_counter() - t0) * 1000), tiers=tiers,
+                              ms=_ms(t0), tiers=tiers,
                               why="；".join(why), next="改用 --by auto 让视觉兜底，或 --fuzzy 放宽名字"), 1)
 
     # L3：视觉（预算真生效：L3 预算 + 启动宽限当子进程硬超时；120s 只留给没登记预算的窗口）
@@ -5304,7 +5434,7 @@ def resolve(opt):
         center = [box[0] + box[2] // 2, box[1] + box[3] // 2]
         if not _box_inside_window(box, win["rect"]):
             return _json(dict(base, ok=False, source="template", tier="L3", rect=box, center=center,
-                              ms=int((time.perf_counter() - t0) * 1000), tiers=tiers, score=v.get("score"),
+                              ms=_ms(t0), tiers=tiers, score=v.get("score"),
                               why="L3: 模板 %s 分 %.2f 但命中框中心 (cx=%d,cy=%d) 在窗口 %s 之外——跨窗口假阳性，拒绝"
                                   % (os.path.basename(v.get("tpl") or ""), float(v.get("score") or 0),
                                      center[0], center[1], win["rect"]),
@@ -5313,7 +5443,7 @@ def resolve(opt):
         bf = None if opt.get("no_write") else backfill_vision(name, win, v.get("tpl"), box, center,
                                                               v.get("score"), ident, dry)
         return _json(dict(base, ok=True, source="template", tier="L3", rect=box, center=center,
-                          ms=int((time.perf_counter() - t0) * 1000), tiers=tiers, candidates=1,
+                          ms=_ms(t0), tiers=tiers, candidates=1,
                           score=v.get("score"), tpl=os.path.basename(v.get("tpl") or ""),
                           tag=v.get("tag"), warn=v.get("warn"), uia_identity=ident, backfill=bf,
                           why="L3: 模板 %s 分 %.2f%s" % (os.path.basename(v.get("tpl") or ""),
@@ -5325,7 +5455,7 @@ def resolve(opt):
         vwhy += "（最高分 %.2f < 0.80）" % float(v["best_score"])
     why.append(vwhy)
     return _json(dict(base, ok=False, source=None, tier=None,
-                      ms=int((time.perf_counter() - t0) * 1000), tiers=tiers, why="；".join(why),
+                      ms=_ms(t0), tiers=tiers, why="；".join(why),
                       next="先 learn 一次该界面模板；或确认窗口在前台、没被遮挡"), 1)
 
 
@@ -5426,8 +5556,8 @@ def cmd_batch(opt):
         nodes, diag, perr = uia_find(win, nm, o.get("type"), o.get("cls"), py_fallback=False)
         print(json.dumps({"name": nm, "ok": not perr and bool(nodes), "hits": len(nodes),
                           "mode": diag.get("mode"), "seen": diag.get("nodes_seen"),
-                          "ms": int((time.perf_counter() - t) * 1000), "err": perr}, ensure_ascii=False))
-    print(json.dumps({"ok": True, "batch_ms": int((time.perf_counter() - t_all) * 1000),
+                          "ms": _ms(t), "err": perr}, ensure_ascii=False))
+    print(json.dumps({"ok": True, "batch_ms": _ms(t_all),
                       "n": len(names), "spawn_ms": _HELP.spawn_ms}, ensure_ascii=False))
     return 0
 
@@ -5485,7 +5615,7 @@ def main(argv):
     cmd = opt.get("cmd") or "resolve"
     # 解析器 v0（2026-11-26）：默认关闭，只有 SPINE_RESOLVER=1 时 resolve 才走新链路；
     # resolve0 是独立入口（不受开关影响，专给 dry 采样用）。v0 起不来时旧链照跑，不阻断。
-    if cmd == "resolve0" or (cmd == "resolve" and str(os.environ.get("SPINE_RESOLVER", "0")).strip().lower()
+    if cmd == "resolve0" or (cmd == "resolve" and str(_env("SPINE_RESOLVER")).strip().lower()
                              in ("1", "on", "true", "yes")):
         try:
             import 解析器v0

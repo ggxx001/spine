@@ -19,7 +19,7 @@ BASE = _os_spine.environ.get("SPINE_HOME") or _os_spine.path.join(_os_spine.path
 # 2026-12-12（P0 service-auth-default-weakened-in-tree / service-unauth-response-leaks-secret）：
 #   ① 默认值回到 on（spine-auth.txt 缺失时也拦），文档里「默认 auto」的说法一并改掉；
 #   ② 回执出口统一脱敏：没凭证的请求拿不到凭据值，/panel 的活 token 只发给认证通过的一方。
-import argparse, hashlib, hmac, io, itertools, json, os, queue, re, secrets, socket, subprocess, sys, threading, time
+import argparse, hashlib, hmac, io, itertools, json, os, queue, re, secrets, select, socket, subprocess, sys, threading, time
 import urllib.error, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -908,21 +908,26 @@ def _task_run(tid):
             _own_release(hwnd=hwnd)
         _v_done(False)
         return
-    out = r.get("result") or {}
-    okk = (r.get("rc") == 0) and bool(out.get("ok", True))
-    # t31（P3）：不管成败，result 里都带上 ms/rc/out_tail/err_tail——
-    # 失败时尤其重要（STOP 的说明只落在 stdout，以前这份尾巴直接丢了）。
-    _res = dict(out) if isinstance(out, dict) else {}
-    _res.update({"ok": bool(okk), "ms": r.get("ms"), "rc": r.get("rc"),
-                 "out_tail": _task_tail(r.get("out")), "err_tail": _task_tail(r.get("err"))})
-    if not okk and not _res.get("why"):
-        _res["why"] = r.get("error") or ("rc=%s" % r.get("rc"))
-    _task_set(tid, "done" if okk else "failed", result=_res, out=(r.get("out") or None), err=(r.get("err") or None),
-              rc=r.get("rc"), ms=r.get("ms"), epoch=ep, error=(None if okk else _res.get("why")))
-    log("TASK %s %s rc=%s %dms" % (tid, "done" if okk else "failed", r.get("rc"), r.get("ms") or 0))
-    _v_done(bool(okk), r.get("ms"))
-    if hwnd:
-        _own_release(hwnd=hwnd)
+    # 2026-12-14 债（千问审查 B5）：收尾整段包 try/finally——release 原来只在
+    # 「正常走到底」那一条路上，`_task_set`/`log`/`_v_done` 任何一个抛异常，
+    # 窗口就永久占着（租约里那条记录没人删，后续任务全被它挡住）。
+    try:
+        out = r.get("result") or {}
+        okk = (r.get("rc") == 0) and bool(out.get("ok", True))
+        # t31（P3）：不管成败，result 里都带上 ms/rc/out_tail/err_tail——
+        # 失败时尤其重要（STOP 的说明只落在 stdout，以前这份尾巴直接丢了）。
+        _res = dict(out) if isinstance(out, dict) else {}
+        _res.update({"ok": bool(okk), "ms": r.get("ms"), "rc": r.get("rc"),
+                     "out_tail": _task_tail(r.get("out")), "err_tail": _task_tail(r.get("err"))})
+        if not okk and not _res.get("why"):
+            _res["why"] = r.get("error") or ("rc=%s" % r.get("rc"))
+        _task_set(tid, "done" if okk else "failed", result=_res, out=(r.get("out") or None), err=(r.get("err") or None),
+                  rc=r.get("rc"), ms=r.get("ms"), epoch=ep, error=(None if okk else _res.get("why")))
+        log("TASK %s %s rc=%s %dms" % (tid, "done" if okk else "failed", r.get("rc"), r.get("ms") or 0))
+        _v_done(bool(okk), r.get("ms"))
+    finally:
+        if hwnd:
+            _own_release(hwnd=hwnd)
 
 
 def _task_submit(owner, verb, args, window="", internal=False):
@@ -1181,8 +1186,10 @@ def record(kind, name, ok=None, ms=None, extra=None, ev=None, why="", r=None, ga
            "ok": _ok, "ms": int(_ms), "extra": extra or {}}
     try:
         os.makedirs(os.path.dirname(DATA), exist_ok=True)
-        with open(DATA, "a", encoding="utf-8") as f:
-            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        # 2026-12-14（act-write-helper-duplication）：原来这里裸 open(DATA,"a") 自己 dumps——
+        # 无轮转、无锁、与 落盘.py 的 append_jsonl 两套写法。账本不 fsync（不是账本级别的事故源），
+        # 但轮转要跟着 落盘 走，否则这个文件会一直长。
+        _落盘.append_jsonl(DATA, rec, fsync=False, rotate_bytes=8 * 1024 * 1024)
     except Exception:
         pass
     return st
@@ -1251,16 +1258,31 @@ SER_WAIT_S = max(30.0, float(os.environ.get("SPINE_SER_WAIT_S") or 0) or (5.0 * 
 
 
 class SerialTimeout(Exception):
-    """串行 job 超过 maxtime 还没回执：worker 死了，或者卡在一次视觉调用里"""
+    """串行 job 超过 maxtime 还没回执：worker 死了，或者卡在一次视觉调用里。
 
-    def __init__(self, tag, wait_s):
+    2026-12-14 债（千问审查 B10）：`state` 记下超时那一刻这条 job 在册里的状态。
+    原来回执只有 `reason: no_response`，读的人会理解成「没执行」——但 `running` 意味着
+    worker 已经在跑了，动作可能**已经发出去了**，只是回执没赶上。这两件事对调用方的
+    处置完全不同（后者不能直接重试，否则动作做两遍）。
+    """
+
+    def __init__(self, tag, wait_s, state=None):
         self.tag = tag
         self.wait_s = wait_s
+        self.state = state
         Exception.__init__(self, "视觉链 %ds 未应答（%s 没回执）" % (int(wait_s), tag))
 
     def receipt(self):
-        return {"ok": False, "reason": "no_response", "tag": self.tag,
-                "why": "视觉链 %ds 未应答（%s 没回执：串行 worker 无响应）" % (int(self.wait_s), self.tag)}
+        r = {"ok": False, "reason": "no_response", "tag": self.tag,
+             "why": "视觉链 %ds 未应答（%s 没回执：串行 worker 无响应）" % (int(self.wait_s), self.tag)}
+        if self.state:
+            r["job_state"] = self.state
+            r["may_have_executed"] = (self.state == "running")
+            if self.state == "running":
+                r["why"] += "；超时那一刻它已在执行，动作可能已经发出，重试前先核对界面"
+            elif self.state == "queued":
+                r["why"] += "；超时那一刻它还在排队，worker 会跳过、不会执行"
+        return r
 
 
 _WORKER = {"t": None}
@@ -1375,12 +1397,15 @@ def serial(fn, tag, mut=False, tid=None, maxtime=None):
         _aged = max(0.0, time.time() - float(job["t_in"]))
         _in_at = time.strftime("%H:%M:%S", time.localtime(job["t_in"]))
         with _QLOCK:
+            # B10：先读出「超时那一刻它在跑还是在排」，再出册——这个状态决定调用方能不能重试
+            _st_at_timeout = (_QLIVE.get(job["seq"]) or {}).get("state")
             _QLIVE.pop(job["seq"], None)
         log("LATE-TIMEOUT seq=%d %s 等了 %.1fs（入册 %s，age=%.1fs；队列剩 %d，worker alive=%s）"
-            "—— 已出册并标 abandon，调用方拿到 no_response，不再继续等"
+            "—— 已出册并标 abandon（当时状态=%s），调用方拿到 no_response，不再继续等"
             % (job["seq"], tag, wait_s, _in_at, _aged, _Q.qsize(),
-               bool(_WORKER.get("t") is not None and _WORKER["t"].is_alive())))
-        raise SerialTimeout(tag, wait_s)
+               bool(_WORKER.get("t") is not None and _WORKER["t"].is_alive()),
+               _st_at_timeout or "未知"))
+        raise SerialTimeout(tag, wait_s, state=_st_at_timeout)
     box = job["box"]
     if "e" in box:
         raise box["e"]
@@ -1406,6 +1431,7 @@ load()
 </script>'''
 
 _SY2 = None
+_SY2_LOCK = threading.Lock()    # 只在「第一次 exec 脊髓2.py」这条路上用，加载完就再没人抢
 def _sy2():
     """懒加载 脊髓2（常驻进程只加载一次，避免每次重开 Python 再加载模型）
 
@@ -1414,7 +1440,14 @@ def _sy2():
     （_reg_dyn → 模块指纹.register_loaded_file），磁盘值由 snapshot 每次现读。
     """
     global _SY2
-    if _SY2 is None:
+    if _SY2 is not None:
+        return _SY2
+    # 2026-12-14 债（千问审查 B6）：下面整段会 exec 一遍 脊髓2.py。
+    # 原来只有 `if _SY2 is None` 的单检，两个线程同时进来会各 exec 一遍——
+    # 重复加载 + `_reg_dyn` 登记两次（指纹快照里同一份文件两条记录）。
+    with _SY2_LOCK:
+        if _SY2 is not None:        # 双检：抢到锁时别人可能已经加载完了
+            return _SY2
         import hashlib
         import importlib.util
         p = os.path.join(SPINE_DIR, "脊髓2.py")   # C4：同上，沙箱只加载自己那份
@@ -1547,574 +1580,26 @@ def _vision_mod():
     return m
 
 
-# ==== 视觉 worker 客户端（2026-12-05 节点 069c0b31）====
-# worker 归 视觉进程.py 管；核心不 import 模型、不碰 torch。拉起用 DETACHED_PROCESS +
-# CREATE_NEW_PROCESS_GROUP：worker 不挂在核心的进程树里，核心重启/被杀都不带走它，
-# 重启后先问 /health，已在跑就直接复用（不重复加载模型、不重复占显存）。
-_VW = {
-    # 2026-12-07 fix-5（D）：视觉 worker 端口也随 BASE 走。生产 BASE → 8812（行为不变）；
-    # 非生产 BASE（SPINE_BASE 指向副本/沙箱）→ 0 = 不起 worker，绝不抢生产的 8812。
-    # 副本真要自己跑视觉，显式给 SPINE_VISION_PORT=<自己的端口>。
-    "port": int(os.environ.get("SPINE_VISION_PORT") or (8812 if IS_PROD_BASE else 0)),
-    # 默认 cpu：两档实测 CPU 档 p95 1545ms / 峰值 2157MB，GPU 档 6057ms / 2968MB
-    # （OCR 本就在 CPU 跑，GPU 档只用上 YOLO，却多占 800MB 显存还慢 3.9 倍）。要 GPU 设 SPINE_VISION_DEV=cuda。
-    "dev": (os.environ.get("SPINE_VISION_DEV") or "cpu").strip().lower(),
-    "script": os.path.join(HERE, "视觉进程.py"),
-    "spawn_lock": threading.Lock(),          # 只让一个线程去拉起，避免并发拉起两个 worker
-    "proc": None, "pid": None, "ready": False, "seen_dev": None,
-    "restarts": 0,                            # /metrics 的 spine_vision_worker_restarts_total（只增）
-    "last_err": "", "last_spawn_at": 0.0,
-}
-if _VW["dev"] not in ("cuda", "cpu"):
-    _VW["dev"] = "cpu"
-VW_COLD_TIMEOUT = float(os.environ.get("SPINE_VISION_COLD_TIMEOUT") or 90.0)   # 冷启：模型加载 + CUDA
-VW_HOT_TIMEOUT = float(os.environ.get("SPINE_VISION_HOT_TIMEOUT") or 10.0)     # 热启：进程在、还在加载
+# ==== 视觉 worker 客户端（2026-12-14 抽成 视觉worker.py）====
+# 进程管理（spawn/健康/端口/claim/重启/退避）全在 视觉worker.py；这里只留转发，
+# 服务内 20 个调用点、以及测试按 `反射服务._vw_*` 的名字 monkeypatch 都不受影响。
+import 视觉worker as _vwmod  # noqa: E402
+from 视觉worker import (  # noqa: E402
+    _VW, VW_COLD_TIMEOUT, VW_HOT_TIMEOUT, _VW_CLAIM, _VW_BOOT, _parse_prom,
+    _vw_claim_path, _vw_claim_write, _vw_claim_read, _vw_claim_reconcile, _vw_owns_worker,
+    _vw_settle_port, _vw_url, _vw_get, _vw_post, _vw_token, _vw_get_text, _vw_metrics_fields,
+    _vw_health, _vw_spawn, _vw_kill, _vw_restart, _vw_ensure, _vw_call, _vw_boot_async, _vw_boot_wait)
 
-# ==== 2026-12-08（review-3 m1）：worker 端口与「谁的 worker」====
-# 判 7 假绿的根因：端口只认 IS_PROD_BASE，不认 --port。影子实例（--port 8831、SPINE_BASE 指到
-# 副本）只要 BASE 是生产，就把自己算成 8812 —— 它 _vw_ensure 问到的、/metrics 数到的都是**生产
-# 那只 worker**，于是影子实例 worker_up=1，其实本进程从没拉起过任何 worker。
-# 两条口径一起改：
-#   ① 端口：显式 SPINE_VISION_PORT 最高；否则只有「生产 BASE 且本服务就是 8811」才算 8812；
-#      其余（副本/影子实例）= 0，不起 worker、不碰 8812。
-#   ② 归属：拉起时写一份归属记录（worker pid + BASE + port + 拉它的 core pid，落在 temp），
-#      之后「答话的 worker 是不是我的」只认这份记录 —— pid 对得上、BASE/port 一致、且记录的
-#      core 是本进程（或那只 core 已死 = 上一轮留下的，可接管）。数端口上有人，不算 up。
-_VW_CLAIM = {"worker_pid": 0, "base": "", "port": 0, "core_pid": 0, "at": 0.0, "mode": ""}
+_vwmod.configure(log=log)
 
 
-def _vw_claim_path(port=None):
-    import tempfile
-    _p = int(port if port is not None else (_VW.get("port") or 0))
-    return os.path.join(tempfile.gettempdir(), "spine_vw_owner_%d.json" % _p)
-
-
-def _vw_claim_write(worker_pid=0, core_pid=None):
-    """拉起成功后落归属记录（本进程 = core）。写失败不影响拉起，只记日志。
-
-    core_pid 只在「接管一只别人拉起、那人已死的 worker」时保留原值：
-    接管要把真话留下（from=adopted:<原 core>），不能改写成自己拉起的（review-3 m1）。
-    """
-    _VW_CLAIM.update({"worker_pid": int(worker_pid or 0), "base": BASE,
-                      "port": int(_VW.get("port") or 0),
-                      "core_pid": int(core_pid) if core_pid else os.getpid(),
-                      "at": time.time(), "mode": str(_VW.get("spawn_mode") or "")})
+def _vw_configure_pid_alive():
+    """在 `_task_pid_alive` 定义之后把它注入 视觉worker（定义在文件后段，import 时还没有）。"""
     try:
-        with open(_vw_claim_path(), "w", encoding="utf-8") as f:
-            json.dump(dict(_VW_CLAIM, base=BASE), f, ensure_ascii=False)
-    except Exception as e:
-        log("视觉 worker 归属记录写失败（判定会退化成「不认」）：%r" % (e,))
-
-
-def _vw_claim_read():
-    try:
-        with open(_vw_claim_path(), "r", encoding="utf-8") as f:
-            j = json.load(f)
-        if isinstance(j, dict) and int(j.get("worker_pid") or 0):
-            return j
+        _vwmod.configure(task_pid_alive=_task_pid_alive, thread_cap=_THREAD_CAP)
     except Exception:
         pass
-    return None
 
-
-def _vw_claim_reconcile(wait_s=10.0):
-    """把 claim 里的 worker_pid 对齐到「真正答话的 worker」。
-
-    2026-12-08（review-3 m1 补）：`spawn_pinned` / 起程序 这类拉起方式拿到的是**启动器**的 pid，
-    worker 自己会再起一只（实测 claim=60268，8812 上答话/监听的是 56932），
-    于是 `_vw_owns_worker` 判「答话 pid ≠ 归属记录」→ owned=0，视觉整块报 down。
-    起后轮询 worker /health 取它自报的 pid，对不上就改 claim（判 7 的 pid 归属只能靠这个 pid）。
-    """
-    if not _VW.get("port"):
-        return 0
-    end = time.time() + float(wait_s)
-    while time.time() < end:
-        try:
-            j = json.loads(_vw_get_text("/health", timeout=1.5, token=_vw_token()) or "{}")
-        except Exception:
-            j = {}
-        try:
-            wp = int((j or {}).get("pid") or 0)
-        except Exception:
-            wp = 0
-        if wp > 0:
-            cl = _vw_claim_read() or {}
-            if int(cl.get("worker_pid") or 0) != wp:
-                _keep = int(cl.get("core_pid") or 0)
-                log("视觉 worker claim 对账：启动器 pid=%s → worker 自报 pid=%d（原 core=%s）"
-                    % (cl.get("worker_pid"), wp, _keep))
-                _vw_claim_write(wp, core_pid=(_keep if _keep and _keep != os.getpid() else None))
-            _VW["pid"] = wp
-            return wp
-        time.sleep(0.3)
-    return 0
-
-
-def _vw_owns_worker(h):
-    """「这是本 BASE、由本服务拉起的那个 worker」的唯一判据。返回 (owned, why)。
-
-    owned 为假时调用方一律按 up=0 处理 —— 端口上有人答话也不认。
-    """
-    if not isinstance(h, dict) or not h.get("ok"):
-        return False, "worker 没答 /health"
-    try:
-        hpid = int(h.get("pid") or 0)
-    except Exception:
-        hpid = 0
-    if hpid <= 0:
-        return False, "worker /health 没给 pid"
-    cl = _vw_claim_read()
-    if not cl:
-        return False, "没有归属记录：端口 %s 上的 worker 不是本服务拉起的" % (_VW.get("port"),)
-    if int(cl.get("port") or 0) != int(_VW.get("port") or 0):
-        return False, ("归属记录 port=%s 与本服务 %s 不一致"
-                       % (cl.get("port"), _VW.get("port")))
-    if str(cl.get("base") or "").lower() != BASE.lower():
-        return False, ("归属记录 BASE=%s 与本服务 %s 不一致"
-                       % (cl.get("base"), BASE))
-    if int(cl.get("worker_pid") or 0) != hpid:
-        return False, ("答话的 pid=%d 不是本服务记录的 %d（端口被别的 worker 占了）"
-                       % (hpid, int(cl.get("worker_pid") or 0)))
-    ccore = int(cl.get("core_pid") or 0)
-    if ccore and ccore != os.getpid() and _task_pid_alive(ccore):
-        return False, ("归属记录的 core_pid=%d 还活着（那是另一个服务实例的 worker）" % ccore)
-    _take = (ccore != os.getpid())
-    # 2026-12-08（review-3 m1 补）：把「这只 worker 是本服务拉起的，还是接管上一只死掉的 core 的」摊开说。
-    # 接管是有意保留的（worker 是 DETACHED 进程，不接管就每重启一次多背一份 1.7GB），但接管的那只
-    # 是**旧 core 拉起的**，旧 core 一死它自己也会退 —— 判 7 取证时要认 worker_from=spawned，
-    # 别把 adopted 当成「本服务拉起」。
-    _VW["worker_from"] = ("adopted:%d" % ccore) if _take else "spawned"
-    return True, ("pid=%d BASE=%s port=%d core=%d%s  from=%s"
-                  % (hpid, cl.get("base"), int(_VW.get("port") or 0), os.getpid(),
-                     ("（接管上一只 core=%d）" % ccore) if _take else "",
-                     _VW["worker_from"]))
-
-
-def _vw_settle_port(serve_port):
-    """服务起来后调一次：按「本服务监听端口 + BASE」定 worker 端口（判 7 的前半）。"""
-    _exp = 0
-    try:
-        _exp = int(os.environ.get("SPINE_VISION_PORT") or 0)
-    except Exception:
-        _exp = 0
-    if _exp:
-        _port, _why = _exp, "SPINE_VISION_PORT=%d（显式指定，最高优先）" % _exp
-    elif IS_PROD_BASE and int(serve_port) == 8811:
-        _port, _why = 8812, "生产 BASE 且本服务 --port 8811 → 8812"
-    else:
-        _port, _why = 0, ("非生产实例（BASE=%s，--port=%d）且未给 SPINE_VISION_PORT → worker 关闭，不碰 8812"
-                          % (BASE, int(serve_port)))
-    _VW["port"] = int(_port)
-    _VW["port_why"] = _why
-    log("视觉 worker 端口定档 port=%d（%s）" % (_VW["port"], _why))
-    return _VW["port"]
-
-
-def _vw_url(path):
-    return "http://127.0.0.1:%d%s" % (int(_VW["port"]), path)
-
-
-def _vw_get(path, timeout=1.0, token=None):
-    req = urllib.request.Request(_vw_url(path))
-    if token:
-        req.add_header("X-Spine-Token", token)
-        req.add_header("Authorization", "Bearer " + token)
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read().decode("utf-8"))
-
-
-def _vw_post(path, body, timeout=120.0, token=None):
-    data = json.dumps(body, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(_vw_url(path), data=data,
-                                 headers={"Content-Type": "application/json; charset=utf-8"})
-    if token:
-        req.add_header("X-Spine-Token", token)
-        req.add_header("Authorization", "Bearer " + token)
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return json.loads(r.read().decode("utf-8"))
-    except urllib.error.HTTPError as e:
-        # 2026-12-06 fix-4（C1）：worker 的 draining 503 是「它在主动排空」，不是故障——
-        # 原样把 body（draining/err/retry_after_s）带回给调用方，绝不当成 call_failed 去重启 worker。
-        try:
-            j = json.loads(e.read().decode("utf-8"))
-        except Exception:
-            raise
-        if isinstance(j, dict):
-            j["_http"] = int(getattr(e, "code", 0) or 0)
-            j["_retry_after"] = (e.headers or {}).get("Retry-After") if e.headers else None
-        else:
-            raise
-        return j
-
-
-def _vw_token():
-    try:
-        with open(TOKEN_FILE, "r", encoding="utf-8") as f:
-            return f.read().strip()
-    except Exception:
-        return ""
-
-
-def _vw_get_text(path, timeout=1.0, token=None):
-    """GET 一个文本端点（/metrics 是 Prometheus 文本，不是 JSON）。"""
-    req = urllib.request.Request(_vw_url(path))
-    if token:
-        req.add_header("X-Spine-Token", token)
-        req.add_header("Authorization", "Bearer " + token)
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return r.read().decode("utf-8", "replace")
-
-
-def _parse_prom(text):
-    """把 Prometheus 文本解析成 (plain, labels)：plain[name]=值，labels[name][标签原文]=值。
-
-    只关心 `name value` 与 `name{action="x"} 1` 两种形状，注释行跳过。
-    """
-    plain, labels = {}, {}
-    for line in (text or "").splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        try:
-            lhs, val = line.rsplit(" ", 1)
-            val = float(val)
-        except ValueError:
-            continue
-        lhs = lhs.strip()
-        if "{" in lhs:
-            name, rest = lhs.split("{", 1)
-            tag = rest.split("}", 1)[0]
-            labels.setdefault(name.strip(), {})[tag] = val
-        else:
-            plain[lhs] = val
-    return plain, labels
-
-
-def _vw_metrics_fields(timeout=0.6):
-    """取 worker `/metrics` 里那套判据字段。返回 dict，取不到返回 None。
-
-    2026-12-07 fix-5（review-3 C2）：聚合行必须取 worker **自己判据**的那个值。
-    `/health` 的 `rss` 是工作集（ws），而 worker 判据是 `max(ws, private)`，
-    它只以 `spine_vision_rss_bytes` 的名字出现在 `/metrics` 上——所以这里读 /metrics，
-    不再从 `/health.rss` 取（两个端点两套名字，读串就是 1.87 倍误差）。
-    """
-    try:
-        txt = _vw_get_text("/metrics", timeout=timeout, token=_vw_token())
-    except Exception as e:
-        _VW["metrics_err"] = repr(e)[:120]
-        return None
-    plain, labels = _parse_prom(txt)
-    if not plain:
-        return None
-    fields = {}
-    for k in ("spine_vision_rss_bytes", "spine_vision_peak_bytes",
-              "spine_vision_budget_bytes", "spine_vision_over_budget_total"):
-        if k in plain:
-            fields[k.replace("spine_vision_", "")] = int(plain[k])
-    _la = "none"
-    for tag, v in (labels.get("spine_vision_last_action") or {}).items():
-        if v and 'action="' in tag:
-            _la = tag.split('action="', 1)[1].split('"', 1)[0] or "none"
-    fields["last_action"] = _la
-    return fields
-
-
-def _vw_health(timeout=0.8):
-    """GET /health（免 token）。返回 dict 或 None；顺带刷新 _VW 里的 pid/ready/dev。"""
-    try:
-        j = _vw_get("/health", timeout=timeout)
-        if isinstance(j, dict) and j.get("ok"):
-            # 只记「看到了什么档位」，不覆盖 _VW["dev"]（那是拉起参数：worker 空闲自退后
-            # 仍要按配置的档位重新拉起，不能被上一只 worker 的档位粘住）
-            _VW.update({"pid": j.get("pid"), "ready": bool(j.get("ready")),
-                        "seen_dev": j.get("dev") or _VW.get("seen_dev"), "last_err": ""})
-            return j
-    except Exception as e:
-        _VW["last_err"] = "%s: %s" % (type(e).__name__, str(e)[:120])
-    _VW["ready"] = False
-    return None
-
-
-def _vw_spawn():
-    """拉起 worker：默认经 WMI（父进程=WmiPrvSE，不继承核心 job）并绑 P 核；失败回退直连 Popen。"""
-    exe = sys.executable or "python"
-    env = dict(os.environ)
-    # 2026-12-05 C1：核心为了省 608MB 把 BLAS 压到 1 线程，worker 要真算（YOLO/OCR），
-    # 所以只把「我们刚注入的那几个变量」摘掉，让她/调试时显式设的值照旧继承。
-    for _k in _THREAD_CAP:
-        env.pop(_k, None)
-    env.update({"SPINE_VISION_DEV": _VW["dev"], "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"})
-    cmd = [exe, _VW["script"], "--port", str(int(_VW["port"])), "--dev", _VW["dev"],
-           "--token-file", TOKEN_FILE]
-
-    flags = 0x00000008 | 0x00000200   # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
-    # 2026-12-05 C3：核心若由看门用 WMI `Win32_Process.Create` 拉起，自身落在一个带 CPU 限速的 job 里，
-    # 子进程会继承这个 job —— 实测同一份代码、同一台机：WMI 树里的 worker 单发 7.2–8.7s、加载 15s；
-    # 从普通进程 Popen 的 worker 单发 1.5–1.7s、加载 4.3–4.7s（差 4–5 倍，跟模型代码无关）。
-    # CREATE_BREAKAWAY_FROM_JOB 让 worker 跳出继承的 job；job 不允许 breakaway 时 Popen 抛 OSError(5)，
-    # 那就退回原 flags（不因为加速手段失败而不拉起）。跳没跳记进 _VW["broke_job"]，/health 与日志可见。
-    _kw = dict(cwd=HERE, close_fds=True, stdin=subprocess.DEVNULL,
-               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
-    # 2026-12-05（第二轮 C-CPU）：先挂起建进程 → 绑 P 核 → 再 Resume。
-    # 实测同一份 worker 代码：创建时就带 P 核亲和性 = 预热 4 468ms / p95 2165ms；
-    # 创建后（哪怕在 import torch 之前）再绑 = 394–419ms/3M 循环；不绑 = 8035ms p95。
-    # 因为降速标记在 CreateProcess 那一刻就贴上了，晚一步只救回一半。
-    p = None
-    # 2026-12-05（第三轮 C-CPU/冷启）：让 worker 不再是核心的子进程。
-    # 核心经 工具\起程序.py（WMI Win32_Process.Create）拉起 _spawn_pinned.py，再由它「挂起→绑 P 核→Resume」
-    # 建 worker。worker 的父进程变成 WmiPrvSE：不继承核心那条链的 job（job.in_job 应为 false），
-    # 也不吃核心链的调度降速；亲和性仍在解释器启动前生效。
-    # 开关：SPINE_VISION_SPAWN=direct 可强制回直连（回滚用）；失败一律回退直连，不影响拉起。
-    if os.environ.get("SPINE_VISION_SPAWN", "direct").strip().lower() == "wmi":
-        try:
-            import tempfile
-            _pidf = os.path.join(tempfile.gettempdir(), "spine_vw_%d.json" % int(_VW["port"]))
-            try:
-                os.remove(_pidf)
-            except OSError:
-                pass
-            _inner = [exe, os.path.join(HERE, "_spawn_pinned.py"), "--pidfile", _pidf, "--cwd", HERE,
-                      "--env", "PYTHONUTF8=1", "--env", "PYTHONIOENCODING=utf-8"]
-            for _k in _THREAD_CAP:
-                _inner += ["--unset", _k]
-            _inner += ["--"] + cmd
-            _qc = os.path.join(os.path.dirname(HERE), "起程序.py")
-            _r = subprocess.run([exe, _qc] + _inner, cwd=HERE, capture_output=True, text=True, timeout=90)
-            _pid = None
-            for _ in range(80):                      # 最多等 8s 拿 pid（WMI+解释器启动 1–2s）
-                try:
-                    with open(_pidf, "r", encoding="utf-8") as _f:
-                        _pid = int(json.load(_f).get("pid") or 0)
-                    break
-                except Exception:
-                    time.sleep(0.1)
-            if not _pid:
-                raise OSError("WMI 拉起未回 pid（rc=%s out=%s err=%s）"
-                              % (_r.returncode, (getattr(_r, "stdout", "") or "")[:80],
-                                 (getattr(_r, "stderr", "") or "")[:80]))
-            _VW["spawn_mode"] = "wmi+pinned(pid=%d)" % _pid
-            _VW.update({"pid": _pid, "proc": None, "last_spawn_at": time.time(), "broke_job": None})
-            _vw_claim_write(_pid)
-            log("视觉 worker 拉起 pid=%d port=%d dev=%s 方式=%s（父进程=WmiPrvSE，不继承核心 job）"
-                % (_pid, int(_VW["port"]), _VW["dev"], _VW["spawn_mode"]))
-            return True
-        except Exception as _e:
-            _VW["spawn_mode"] = "wmi 失败回退: %s" % (str(_e)[:50],)
-            log("视觉 worker WMI 拉起失败，回退直连：%s" % (str(_e)[:160],))
-    try:
-        from _spawn_pinned import spawn_pinned
-        proc, _mask = spawn_pinned(cmd, cwd=HERE, env=env)
-        _VW["spawn_mode"] = "pinned(0x%X)" % _mask if _mask else "pinned(no-mask)"
-        log("视觉 worker 拉起 pid=%d port=%d dev=%s 方式=%s"
-            % (proc.pid, int(_VW["port"]), _VW["dev"], _VW["spawn_mode"]))
-        _VW.update({"pid": proc.pid, "proc": proc, "last_spawn_at": time.time()})
-        _vw_claim_write(proc.pid)
-        _vw_claim_reconcile()      # 拉起器 pid ≠ worker 自报 pid：改 claim（review-3 m1）
-        return proc
-    except Exception as _e:
-        _VW["spawn_mode"] = "Popen(回退: %s)" % (str(_e)[:60],)
-        log("视觉 worker 绑核拉起失败，回退普通 Popen：%s" % (str(_e)[:120],))
-    try:
-        p = subprocess.Popen(cmd, creationflags=flags | 0x01000000, **_kw)   # | CREATE_BREAKAWAY_FROM_JOB
-        _VW["broke_job"] = True
-    except OSError as _e:
-        _VW["broke_job"] = False
-        _VW["breakaway_err"] = "%s: %s" % (type(_e).__name__, str(_e)[:80])
-        p = subprocess.Popen(cmd, creationflags=flags, **_kw)
-    _VW.update({"proc": p, "pid": p.pid, "last_spawn_at": time.time()})
-    _vw_claim_write(p.pid)
-    log("视觉 worker 拉起 pid=%d port=%d dev=%s 跳出job=%s%s"
-        % (p.pid, int(_VW["port"]), _VW["dev"], _VW.get("broke_job"),
-           "" if _VW.get("broke_job") else "（%s）" % (_VW.get("breakaway_err") or "—")))
-    return p
-
-
-def _vw_kill():
-    pid = _VW.get("pid")
-    if not pid:
-        return
-    try:
-        subprocess.run(["taskkill", "/F", "/PID", str(int(pid))],
-                       capture_output=True, timeout=10)
-    except Exception:
-        try:
-            (_VW.get("proc") or None) and _VW["proc"].kill()
-        except Exception:
-            pass
-    _VW.update({"ready": False, "proc": None})
-
-
-def _vw_restart(reason):
-    """失败链用：杀掉现有 worker（若在）再拉起一次，计数 +1。"""
-    _vw_kill()
-    _VW["restarts"] = int(_VW.get("restarts") or 0) + 1
-    log("视觉 worker 重启 #%d（%s）" % (_VW["restarts"], str(reason)[:160]))
-    try:
-        _vw_spawn()
-        return True
-    except Exception as e:
-        _VW["last_err"] = "spawn: %r" % (e,)
-        log("视觉 worker 拉起失败：%r" % (e,))
-        return False
-
-
-def _vw_ensure(cold_timeout=None, hot_timeout=None):
-    """确保 worker 在且模型就绪。返回 (ok, why)。
-
-    热启动（进程在答 /health、但 ready=false）等 hot_timeout；冷启动（根本没在跑）等 cold_timeout。
-    已在跑且 ready 的直接复用——核心重启后不会重复加载模型。
-    """
-    # fix-5（D）：副本隔离档（端口 0）不起 worker、也不去碰生产的 8812。
-    if int(_VW.get("port") or 0) <= 0:
-        return False, "视觉 worker 关闭（非生产 BASE 且未给 SPINE_VISION_PORT=0 以外的端口）"
-    cold_timeout = VW_COLD_TIMEOUT if cold_timeout is None else float(cold_timeout)
-    hot_timeout = VW_HOT_TIMEOUT if hot_timeout is None else float(hot_timeout)
-    j = _vw_health()
-    _own, _ownwhy = _vw_owns_worker(j)
-    if _own and j.get("ready"):
-        return True, "reuse"
-    with _VW["spawn_lock"]:
-        j = _vw_health()                      # 双检：等锁期间别的线程可能已经拉起
-        _own, _ownwhy = _vw_owns_worker(j)
-        if _own and j.get("ready"):
-            return True, "reuse"
-        if j is not None and not _own:
-            # 2026-12-08（review-3 m1 补）：先看是不是「claim 里的 pid 记错了」——拉起方式拿到的是
-            # 启动器 pid，worker 自报的是另一个 pid。只有归属记录本来就是本 BASE + 本端口、
-            # 且 core 是本进程或已死的上一只时，才对账（影子实例的 claim 落在别的端口，进不来）。
-            _cl = _vw_claim_read() or {}
-            _cc = int(_cl.get("core_pid") or 0)
-            _lineage = (str(_cl.get("base") or "").lower() == BASE.lower()
-                        and int(_cl.get("port") or 0) == int(_VW.get("port") or 0)
-                        and (_cc == os.getpid() or (_cc > 0 and not _task_pid_alive(_cc))))
-            if _lineage and _vw_claim_reconcile(2.0) > 0:
-                j = _vw_health()
-                _own, _ownwhy = _vw_owns_worker(j)
-                if _own and j.get("ready"):
-                    return True, "reuse"
-        if j is not None and not _own:
-            # 2026-12-08（review-3 m1）：端口上有人答话、但不是本服务拉起的那个 → 不认、也不重复拉起。
-            # 旧行为是把它当自己的、直接 reuse（影子实例判 7 假绿就是这么来的）。
-            _VW["last_err"] = ("端口 %s 上的 worker 不是本服务的（%s）：不认，也不重复拉起"
-                               % (_VW.get("port"), _ownwhy))
-            log("视觉 worker 不认：" + _VW["last_err"])
-            return False, _VW["last_err"]
-        p0 = _VW.get("proc")
-        _alive = p0 is not None and p0.poll() is None
-        if j is None and not _alive:
-            try:
-                _vw_spawn()
-            except Exception as e:
-                _VW["last_err"] = "spawn: %r" % (e,)
-                return False, _VW["last_err"]
-            deadline, why, budget = time.time() + cold_timeout, "cold", cold_timeout
-        elif j is None:
-            # 2026-12-05 C3：进程活着、只是还没开始监听。旧代码在这里会**再 spawn 一个**，
-            # 于是「拉起→1s 内没监听→再拉」循环（日志里 38528 被反复替换就是这个）。
-            deadline, why, budget = time.time() + cold_timeout, "cold", cold_timeout
-        else:
-            deadline, why, budget = time.time() + hot_timeout, "loading", hot_timeout
-        while time.time() < deadline:
-            time.sleep(0.25)
-            j = _vw_health()
-            _own, _ownwhy = _vw_owns_worker(j)
-            if _own and j.get("ready"):
-                # 2026-12-05 C4：warmup_ms = 本次「拉起→就绪」实际等了多久（复用已有 worker 记 0）。
-                # 只用于回执/健康检查报数，不参与任何判定。
-                _VW["warmup_ms"] = int((time.time() - (_VW.get("last_spawn_at") or time.time())) * 1000)
-                _VW["ready_at"] = time.time()
-                return True, why
-            # 2026-12-05.22：worker 自己退了就别傻等满 90s——端口被占/加载崩溃时
-            # 进程会立刻 exit，这一条把「不可用」从 90s 压到 1s 级，回执才来得及给 unavailable。
-            p = _VW.get("proc")
-            if p is not None and p.poll() is not None:
-                _VW["last_err"] = "worker 进程已退出（rc=%s，%s）" % (p.returncode, why)
-                _VW["proc"] = None
-                return False, _VW["last_err"]
-        _VW["last_err"] = "worker 未在 %.0fs 内就绪（%s）" % (budget, why)
-        return False, _VW["last_err"]
-
-
-def _vw_call(payload):
-    """POST /vision。成功返回 worker 的 JSON；失败记 last_err 并回 None。"""
-    try:
-        return _vw_post("/vision", payload, timeout=120.0, token=_vw_token())
-    except Exception as e:
-        _VW["last_err"] = "%s: %s" % (type(e).__name__, str(e)[:160])
-        return None
-
-
-def _vision_unavailable(t0, why):
-    return {"ok": False, "vision": "unavailable",
-            "err": ("视觉 worker 不可用：" + str(why or "未知原因"))[:300],
-            "ms": int((time.time() - t0) * 1000), "via": "worker", "matches": [],
-            "box": None, "box_why": "worker_unavailable", "locate_ms": None,
-            "dev": _VW.get("dev"), "worker_pid": _VW.get("pid")}
-
-
-def _vision_warming(t0, phase, why=""):
-    """2026-12-05 C4：冷/热启动时立刻回这个（毫秒级），调用方按 retry_after_ms 重试。
-
-    旧行为是 /vision 在 _vw_ensure 里挂到模型就绪（冷启上限 90s），调用方既不知道「在预热」
-    也不知道该等多久，只能按自己的超时判失败——C3 的端到端 33.6s 有一半是这么来的。
-    warming 不写 err 味道的失败：ok=false + vision="warming"，调用方重试即可。
-    """
-    spawned = _VW.get("last_spawn_at") or 0.0
-    waited = int((time.time() - spawned) * 1000) if spawned else 0
-    return {"ok": False, "warming": True, "vision": "warming", "phase": phase,
-            "retry_after_ms": 1000,
-            "err": "视觉 worker 正在预热（%s，已等 %dms，就绪后重试即可）" % (phase, waited),
-            "ms": int((time.time() - t0) * 1000), "via": "worker", "matches": [],
-            "box": None, "box_why": "warming", "locate_ms": None,
-            "dev": _VW.get("dev"), "worker_pid": _VW.get("pid"),
-            "warmup_ms": _VW.get("warmup_ms"), "why": why}
-
-
-_VW_BOOT = {"t": 0.0, "thread": None, "why": ""}   # warming 期间后台拉起 worker（只保留一条）
-
-
-def _vw_boot_async():
-    """把「拉起 + 等到就绪」挪到后台，让 warming 的调用方不需要占着线程等 90s。
-
-    返回 (是否已在启动, 说明)。进程已拉起但没就绪 → 只起等待线程；没进程 → 先 spawn 再等。
-    spawn 抛异常/返回假 → 返回 (False, 原因)，由调用方回 unavailable（case_unavailable 就走这条）。
-    """
-    th = _VW_BOOT.get("thread")
-    p = _VW.get("proc")
-    if p is not None and p.poll() is None:
-        if th is not None and th.is_alive():
-            return True, "loading"
-        _VW_BOOT.update({"t": time.time(), "why": "loading"})
-        t = threading.Thread(target=_vw_boot_wait, name="spine-vision-wait", daemon=True)
-        _VW_BOOT["thread"] = t
-        t.start()
-        return True, "loading"
-    if th is not None and th.is_alive():
-        return True, "starting"
-    try:
-        sp = _vw_spawn()
-    except Exception as e:
-        _VW["last_err"] = "spawn: %r" % (e,)
-        return False, _VW["last_err"]
-    if not sp:
-        return False, (_VW.get("last_err") or "worker 拉起失败")
-    _VW_BOOT.update({"t": time.time(), "why": "cold"})
-    t = threading.Thread(target=_vw_boot_wait, name="spine-vision-wait", daemon=True)
-    _VW_BOOT["thread"] = t
-    t.start()
-    return True, "cold"
-
-
-def _vw_boot_wait():
-    """后台等 worker 就绪（沿用 _vw_ensure 的冷启预算）；失败只记 last_err，不抛。"""
-    try:
-        ok, why = _vw_ensure()
-    except Exception as e:
-        ok, why = False, repr(e)[:200]
-    if not ok:
-        _VW["last_err"] = str(why)[:200]
-    log("视觉 worker 后台预热 %s（%s）" % ("ok" if ok else "失败", str(why)[:160]))
 
 
 def _vision_job(body):
@@ -2978,21 +2463,12 @@ def _write_state():
          "vision_mode": VISION_MODE, "vision_mode_src": VISION_MODE_SRC,
          "draining": bool(DRAINING)}
     p = STATE_FILE
-    tmp = "%s.%d.%d.tmp" % (p, os.getpid(), threading.get_ident())
     try:
-        _d = os.path.dirname(p)
-        if _d:
-            os.makedirs(_d, exist_ok=True)
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(d, f, ensure_ascii=False, indent=1)
-            f.flush()
-        os.replace(tmp, p)
+        # 2026-12-14（act-write-helper-duplication）：临时名+replace+清理 这套 落盘.py 里已有
+        # （write_json_atomic，临时名带 pid+tid），本文件不再自己写一份。
+        _落盘.write_json_atomic(p, d, fsync=True, indent=1)
         return True
     except Exception as e:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
         log("服务状态写盘失败（%s）：%s" % (p, str(e)[:160]))
         return False
 
@@ -3020,6 +2496,38 @@ _DRAIN_T0 = 0.0
 _DRAIN_DONE = {"measured_s": None, "finished_at": None, "budget_s": _DRAIN_S}
 # 排空之后「重新拉起 + 版本校验」的最坏预算（与 看门.ps1 的等端口释放/等起来对齐）。
 _RESTART_BUDGET_S = 10
+
+
+def _drain_body(why_draining_word=True):
+    """排空窗口里「新工作被挡」的**唯一**回执载荷（HTTP 与 8814 JSON-lines 共用）。
+
+    2026-12-14（act-jsonline-duplicate-transport）：同一台机器上两条入口，HTTP 会告诉你
+    「至少等几秒、最多等几秒、在飞的界面动作还能等多久、换版后还有多少秒拒连」，
+    而 8814 那条只回一句 why=draining——调用方拿到 503 不知道该等 1s 还是 30s。
+    这里把口径收成一份：谁被挡都拿到同一套数，`retry_after` 只是上界、`drain_left_s` 是下界。
+    """
+    _ra = _drain_retry_after()
+    _left = max(0.0, _DRAIN_S - (time.time() - (_DRAIN_T0 or time.time())))
+    body = {"ok": False, "reason": "draining",
+            "retry_after": _ra, "retry_after_s": _ra,
+            "retry_after_is_upper": True,
+            "retry_after_min_s": int(min(30, max(1, int(_left + 0.999)))),
+            "drain_budget_s": round(_DRAIN_S, 1),
+            "drain_left_s": round(_left, 1),
+            "drain_measured_s": _DRAIN_DONE.get("measured_s"),
+            "drain_s": round(_DRAIN_S, 1),
+            "retry_hint": ("服务正在排空换版（预算 %.0fs，实测结束前不报秒数），"
+                           "至少等 %.0fs、最多 %ds 后重试；"
+                           "已在飞的任务会跑完，在飞的界面动作最多再等 %.0fs，"
+                           "跑到一半的会记进 运行\\任务中断.jsonl"
+                           % (_DRAIN_S, _left, _ra, _DRAIN_S)),
+            "reload_connect_refused_s": RELOAD_REFUSED_S,
+            "reload_hint": ("排空结束后还有约 %.1fs 是端口释放→新进程 listen，"
+                            "这段新连接直接拒连（TCP 层无 Retry-After）；"
+                            "整轮换版按 4–5s 退避重试即可" % RELOAD_REFUSED_S)}
+    if why_draining_word:
+        body["why"] = "draining"      # 8814 老客户端按 why 读，别断
+    return body
 
 
 def _drain_retry_after():
@@ -3450,6 +2958,10 @@ def _resolve_max_jobs():
     return 4, "default", why
 
 
+# 2026-12-14（act-http-handler-monolith 四层）：POST body 上限。超了就 413、一个字节都不读，
+# 免得「不鉴权也能让服务读完 1GB」。
+_BODY_MAX = 16 << 20
+
 MAX_JOBS, MAX_JOBS_SRC, MAX_JOBS_WHY = _resolve_max_jobs()
 
 
@@ -3638,6 +3150,45 @@ def _capabilities_doc():
                         "rss_mb": rss_mb, "rss_ok": rss_ok},
             "ms": int((time.time() - _t0) * 1000) % 100000}
 _JOBS = {}          # tid -> {"owner","started","pid","resume"}：本服务里在飞的 job（唯一权威）
+
+def _jobs_snapshot():
+    """`_JOBS` 的锁内快照。**读 _JOBS 一律走它**——直接 `set(_JOBS)` 会在别的线程
+    `_JOBS[tid] = …` 时抛 "dictionary changed size during iteration"（2026-12-14 核出 /ps 就这么读的）。
+    """
+    with _JOB_LOCK:
+        return dict(_JOBS)
+
+
+def _inflight():
+    """「现在有什么在飞」的**同源**四数：tasks（/task 提交即返回，内存） + jobs（本服务在跑的 job，
+    内存） + queued（serial 单 worker 队列里排着的） + leases（运行\\租约.json 里的活租约）。
+
+    2026-12-14（core-inflight-four-registries）：这四份本来就是四个域（TASKS / _JOBS / serial 队列 /
+    租约表），不该合并成一张——`/task` 提交即返回、`/job` 是有生命周期的对象、serial 是执行位、
+    租约是「谁在动手」的短租。这张表只做一件事：**同一个时刻、一次取齐**，让 /tasks、/jobs、/ps、
+    /metrics 回答「有几个在飞」时给的是同一份数，而不是各读各的。
+    """
+    with _TASK_LOCK:
+        n_tasks = len(TASKS)
+    n_jobs = len(_jobs_snapshot())
+    try:
+        with _QLOCK:
+            n_queued = len(_QLIVE)
+    except Exception:
+        n_queued = -1
+    try:
+        import 租约 as _L          # 函数内 import：反射服务模块级不背它，这一个计数是最轻的用法
+        n_lease = len(_L.listing())
+    except Exception as _e:
+        n_lease = -1
+        try:
+            log("INFLIGHT 租约计数失败：%s" % _e)
+        except Exception:
+            pass
+    return {"tasks": n_tasks, "jobs": n_jobs, "queued": n_queued, "leases": n_lease,
+            "max_jobs": MAX_JOBS, "read_in": "one-shot"}
+
+
 # 2026-12-08（review-1 m5）：启动扫描的收口结果，/health 里能看（每次启动重算）。
 _SWEEP = {"at": "", "scanned": 0, "cleared": [], "interrupted": [], "skipped_alive": [],
           "reaped": [], "reap_scanned": 0}
@@ -3724,6 +3275,9 @@ def _task_pid_alive(pid):
         return bool(_文件锁.pid_alive(int(pid), on_error=False))
     except Exception:
         return False
+
+
+_vw_configure_pid_alive()   # 2026-12-14：把判活与线程上限注入 视觉worker（定义在文件后段）
 
 
 def _job_inflight():
@@ -4222,6 +3776,63 @@ def _sweep_stale(max_age_s=6 * 3600):
     return out
 
 
+# ================================================================== 路由表（2026-12-14 立）
+# do_GET / do_POST 是 if/elif 长链，新增一条路由要在一屏之外插 if，而且**很难静态看出
+# 哪些路由过了哪几道闸**（债 act-http-handler-monolith）。这张表是那条链的**清单副本**：
+# 只登记「路径前缀 / 方法 / 要过的闸」，不接管分派——分派仍在 do_GET/do_POST 里按原顺序走。
+#
+# 闸门取值：
+#   auth  要 token（`_auth()`）；gate 还要过让位闸或归属；owner 要归属/租约；
+#   drain 排空期直接 503；none 公开（/healthz 那类探活用）。
+# 维护规则：改 do_GET/do_POST 的路径判断，必须同步这张表——`测试_服务鉴权.py` 有一条断言
+# 拿源码里的 startswith/== 字面量与这张表对账，漏一条就红。
+ROUTES = (
+    ("GET", "/panel", "auth"),
+    ("GET", "/healthz", "none"),
+    ("GET", "/version", "none"),
+    ("GET", "/health", "auth|none"),
+    ("GET", "/epoch", "auth"),
+    ("GET", "/tasks", "auth"),
+    ("GET", "/task/", "auth"),
+    ("GET", "/ps", "auth"),
+    ("GET", "/jobs", "auth"),
+    ("GET", "/job/", "auth"),
+    ("GET", "/status", "auth"),
+    # 2026-12-14（act-http-handler-monolith 三层）：/interfaces 原来是 "auth"，但实现（:4115）
+    # 从来没调 self._auth()，而且 `测试_服务鉴权.py:3401` 把它当「取证面」。实测 `table()` 只是
+    # 读 界面.json，返回 {_说明, version, updated, interfaces} —— **不含 token**（4 个界面的
+    # kind/script/status）。所以免鉴权泄漏的是「界面清单 + 脚本路径」，测试那条守的是「别往表里
+    # 加 token」，与鉴权无关。表跟实现对齐成 "none"。
+    ("GET", "/interfaces", "none"),
+    ("POST", "/shutdown", "auth"),
+    ("POST", "/authcheck", "none"),
+    ("POST", "/claim", "auth"),
+    ("POST", "/release", "auth"),
+    ("POST", "/job", "auth|gate"),
+    ("POST", "/job/", "auth|gate"),          # /job/<id>/signal 与 /job/<id>/resume
+    ("POST", "/task", "auth|gate"),
+    ("POST", "/do", "auth|gate"),
+    ("POST", "/input", "auth|gate"),
+    ("POST", "/perceive", "auth|gate"),
+    ("POST", "/vision", "auth"),
+    ("POST", "/icons", "auth"),
+    ("POST", "/locate2", "auth"),
+    ("POST", "/locate", "auth"),
+)
+
+
+def route_of(method, path):
+    """这条请求命中 ROUTES 里哪一条（返回 (前缀, 闸门) 或 (None, None)）。只做匹配，不分派。"""
+    best = (None, None)
+    for m, prefix, guard in ROUTES:
+        if m != method:
+            continue
+        if path == prefix or path.startswith(prefix):
+            if best[0] is None or len(prefix) > len(best[0]):
+                best = (prefix, guard)
+    return best
+
+
 class H(BaseHTTPRequestHandler):
     server_version = "SpineReflex"
     sys_version = ""
@@ -4345,10 +3956,27 @@ class H(BaseHTTPRequestHandler):
                 self._send({"ok": False, "error": "指标模块未加载：" + _METRICS_ERR}, 500)
                 return
             try:
-                body = _METRICS.render(_core_snap(), version=VERSION, pid=os.getpid(),
+                _txt = _METRICS.render(_core_snap(), version=VERSION, pid=os.getpid(),
                                        vision=_vision_metrics_state(),
                                        spine=_spine_metrics_state(),
-                                       lease=_lease_metrics_state()).encode("utf-8")
+                                       lease=_lease_metrics_state(),
+                                       jsonline=_jl_stats())
+                # 2026-12-14（observability-handrolled-prometheus 三层）：形状自检接到出口上——
+                # 只在**坏**的时候往文本最前面塞一行注释（Prometheus 允许 # 注释），不改任何样本行。
+                # 这样「/metrics 的形状坏了」在端点上自己会说话，不用人工跑测试才发现。
+                _bad = ""
+                try:
+                    _sh = _METRICS.check_prom_shape(
+                        _txt if isinstance(_txt, str) else "\n".join(_txt))
+                    if not _sh.get("ok"):
+                        _bad = ("# spine_metrics_shape_bad "
+                                "samples=%s help=%s type=%s no_help=%d orphan=%d le=%s\n"
+                                % (_sh.get("samples"), _sh.get("help"), _sh.get("type"),
+                                   len(_sh.get("no_help") or []), len(_sh.get("orphan") or []),
+                                   (",".join((_sh.get("bad_le") or [])[:2]) or "-")))
+                except Exception as _e_sh:
+                    _bad = "# spine_metrics_shape_check_error %s\n" % str(_e_sh)[:120]
+                body = ((_bad + _txt) if isinstance(_txt, str) else "\n".join([_bad.rstrip("\n")] + list(_txt))).encode("utf-8")
             except Exception as e:
                 self._send({"ok": False, "error": "指标渲染失败：" + repr(e)[:300]}, 500)
                 return
@@ -4435,6 +4063,11 @@ class H(BaseHTTPRequestHandler):
                         "pid": os.getpid(), "version": VERSION})
             return
         if path == "/tasks":
+            # 2026-12-14（act-http-handler-monolith 七层，纠正二层）：这里**故意免 token**。
+            # `测试_服务鉴权.py:1023-1028` 的 PUBLIC_GET_PREFIXES 写明「/task/<id> 与 /tasks 同源同数据，
+            # 只读任务状态、不驱动界面，跟 /tasks 一起算公开（review-16 C1 ①）」。二层我按「回执里
+            # 带窗口标题/owner」给它加了 self._auth()，那是违背既有设计——审计没红只因为白名单只用来
+            # 判「GET 探针命中它算正常」，不测 401。回执里的 window/owner/human 是这条路公开的已知代价。
             with _TASK_LOCK:
                 items = [_task_snap(v) for v in TASKS.values()]
             items.sort(key=lambda x: x.get("at") or "")
@@ -4454,9 +4087,11 @@ class H(BaseHTTPRequestHandler):
                                 "task": _e.get("task", ""), "remaining_s": _rem,
                                 "human": "%s 正在用 %s，剩 %ds" % (_e.get("owner"), _t, _rem)})
             self._send({"ok": True, "count": len(items), "tasks": items[-50:], "owners": _own_stats(_wl),
-                        "humans": _humans})
+                        "humans": _humans, "inflight": _inflight()})
             return
         if path.startswith("/task/"):
+            # 2026-12-14（act-http-handler-monolith 七层，纠正二层）：这里也**故意免 token**——
+            # PUBLIC_GET_PREFIXES 的注释写明「/task/<id> 与 /tasks 同源同数据…跟 /tasks 一起算公开」。
             tid = path[len("/task/"):].strip()
             with _TASK_LOCK:
                 rec = TASKS.get(tid)
@@ -4481,14 +4116,15 @@ class H(BaseHTTPRequestHandler):
                 all_ = ("all=1" in self.path)
                 # 2026-12-08（review-3 m2/m3）：把服务自己手里在飞的 task_id 一并交给 ps_rows，
                 # 「服务在跑的」不受 mtime/状态两个过滤条件影响（默认视图里必须看得见）。
-                _keep = set(_JOBS)
+                _snap = _jobs_snapshot()
+                _keep = set(_snap)
                 rows = T.ps_rows(all_=all_, keep_ids=_keep)
                 for _r in rows:
                     _r["in_service"] = str(_r.get("task_id") or "") in _keep
                     if "running_in_service" not in _r:
                         _r["running_in_service"] = bool(_r["in_service"])
                 self._send({"ok": True, "count": len(rows), "rows": rows,
-                            "in_flight": len(_JOBS), "max_jobs": MAX_JOBS,
+                            "in_flight": len(_snap), "inflight": _inflight(), "max_jobs": MAX_JOBS,
                             "max_jobs_why": MAX_JOBS_WHY,
                             "running": sum(1 for x in rows if str(x.get("status")) == "running"),
                             "zombie": sum(1 for x in rows if str(x.get("status")) == "zombie")})
@@ -4507,7 +4143,7 @@ class H(BaseHTTPRequestHandler):
                 rows = T.recent(max(1, min(200, n)))
                 for _r in rows:
                     _r["state"] = _r.get("status")   # 别名，和 /job/<id> 保持一致
-                self._send({"ok": True, "count": len(rows), "jobs": rows})
+                self._send({"ok": True, "count": len(rows), "jobs": rows, "inflight": _inflight()})
             except Exception as e:
                 self._send({"ok": False, "error": str(e)}, 500)
             return
@@ -4539,10 +4175,74 @@ class H(BaseHTTPRequestHandler):
         else:
             self._send({"ok": False, "error": "未知路由，试 /status /interfaces /health /epoch"}, 404)
 
+    def _h_task(self, body):
+        """`POST /task`：提交一个动词任务。实现从 do_POST 抽出（2026-12-14），返回 None 让调用处 `return self._h_task(body)` 结束整个 do_POST。"""
+        owner = _req_owner(self, body)   # t30：不传 owner 自动认（header / 会话端口）
+        verb = str(body.get("verb") or "").strip()
+        if not verb:
+            self._send({"ok": False, "error": "task 需要 verb"}, 400)
+            return
+        # 2026-12-05 --test-verbs：__sleep__ 只在测试口打开时存在；关着就明确回 unknown_verb
+        # （不让它落到 脊髓统 去跑一个不存在的动词，回执才说得清是「没这个动词」）。
+        if verb == "__sleep__" and not TEST_VERBS:
+            self._send({"ok": False, "error": "unknown_verb",
+                        "why": "未知动词：__sleep__（--test-verbs 未打开）"}, 400)
+            return
+        snap = _task_submit(owner, verb, body.get("args") or [], body.get("window") or "")
+        self._send({"ok": True, "task_id": snap["task_id"], "status": "queued",
+                    "owner": owner, "verb": verb, "window": snap["window"],
+                    "poll": "/task/" + snap["task_id"]})
+        return
+    # /do：一次 HTTP 串起一串动作（25.24）。原来 N 个动作 = N 次提交 + N 次轮询，
+    # 现在是 1 个 task（verb=ops），逐步回执在 result.steps 里；每步仍各自过 STOP/归属/让位闸。
+
+
+    def _h_do(self, body):
+        """`POST /do`：一次 HTTP 串起一串动作。实现从 do_POST 抽出（2026-12-14），返回 None 让调用处 `return self._h_do(body)` 结束整个 do_POST。"""
+        ops = body.get("ops")
+        if not isinstance(ops, list) or not ops:
+            self._send({"ok": False, "error": "需要 ops 数组，形如 [{\"do\":\"click\",\"window\":\"计算器\",\"name\":\"7\"}]"}, 400)
+            return
+        owner = _req_owner(self, body)
+        snap = _task_submit(owner, "ops", {"ops": json.dumps(ops, ensure_ascii=False)},
+                            body.get("window") or "")
+        self._send({"ok": True, "task_id": snap["task_id"], "status": "queued",
+                    "owner": owner, "verb": "ops", "n_ops": len(ops),
+                    "poll": "/task/" + snap["task_id"]})
+        return
+
+
+    def _h_release(self, body):
+        """`/release` 分支（2026-12-14 act-http-handler-monolith 四层重试从 do_POST 搬出）。"""
+        hwnd = body.get("hwnd")
+        _ev = _ev_open("release", target_hwnd=(int(hwnd) if hwnd else None))
+        n, _rok, _rwhy = _own_release_ex(hwnd=int(hwnd) if hwnd else None,
+                                         owner=str(body.get("owner") or "") or None)
+        log("OWN-RELEASE hwnd=%s owner=%s 释放 %d 条%s" % (hwnd, body.get("owner"), n,
+                                                         "" if _rok else "（失败：" + _rwhy + "）"))
+        record(None, "release", _rok, None, ev=_ev, why=("" if _rok else _rwhy))
+        if not _rok:
+            self._send({"ok": False, "code": "owner_store_error", "released": 0,
+                        "why": _rwhy, "owners": _own_stats()}, 503)
+            return
+        self._send({"ok": True, "released": n, "owners": _own_stats()})
+        return
+
+
     def do_POST(self):
         path = self.path.split("?")[0]
         try:
             n = int(self.headers.get("Content-Length") or 0)
+        except Exception:
+            self._send({"ok": False, "error": "Content-Length 不是数字"}, 400)
+            return
+        # 2026-12-14（act-http-handler-monolith 四层）：原来直接 rfile.read(n)，n 完全由请求头决定，
+        # 且这一步在鉴权**之前**——一个不带 token 的 POST 报 Content-Length: 1e9 就能让服务边读边吃内存。
+        # 现在超上限直接 413 不读；上限 16MB（合法请求里最大的是 /perceive 的图，实测 <8MB）。
+        if n < 0 or n > _BODY_MAX:
+            self._send({"ok": False, "error": "请求体过大：%d 字节（上限 %d）" % (n, _BODY_MAX)}, 413)
+            return
+        try:
             body = json.loads(self.rfile.read(n) or b"{}")
         except Exception as e:
             self._send({"ok": False, "error": "body 不是 JSON：" + str(e)}, 400)
@@ -4553,35 +4253,10 @@ class H(BaseHTTPRequestHandler):
         # 放在读 body 之后：先把请求体读完再回，客户端才不会撞上连接被提前关掉（那时它看不到 503）。
         # /shutdown 放行（要幂等），/authcheck 只验 token 不动手，也放行。
         if DRAINING and path != "/shutdown" and not path.startswith("/authcheck"):
-            # 2026-12-07 节点 ec8afb28：503 要带明确重试指引（body retry_after + Retry-After 头），
-            # 否则调用方只知道「被打回来了」，不知道该等 1s 还是 30s（换版窗口里最常见的误判）。
-            _ra = _drain_retry_after()
-            _left = max(0.0, _DRAIN_S - (time.time() - (_DRAIN_T0 or time.time())))
-            self._send({"ok": False, "reason": "draining",
-                        # E（fix-5）：retry_after 只是**上界**（剩余排空 + 重新拉起预算），
-                        # 下界是剩余排空窗口；两个数分开给，读的人不必自己猜口径。
-                        "retry_after": _ra, "retry_after_s": _ra,
-                        "retry_after_is_upper": True,
-                        "retry_after_min_s": int(min(30, max(1, int(_left + 0.999)))),
-                        "drain_budget_s": round(_DRAIN_S, 1),
-                        "drain_left_s": round(_left, 1),
-                        # 预算与实测分开报：排空还没结束时实测为 null（不拿预算顶）
-                        "drain_measured_s": _DRAIN_DONE.get("measured_s"),
-                        "drain_s": round(_DRAIN_S, 1),
-                        # 把「下一步该干什么」写进回执：换版排空后重试即可（客户端无需自己判断）
-                        # C1：除了任务，在飞的界面动作（/input /icons /locate…）也在排空等待里，一并说清。
-                        "retry_hint": ("服务正在排空换版（预算 %.0fs，实测结束前不报秒数），"
-                                       "至少等 %.0fs、最多 %ds 后重试；"
-                                       "已在飞的任务会跑完，在飞的界面动作最多再等 %.0fs，"
-                                       "跑到一半的会记进 运行\\任务中断.jsonl"
-                                       % (_DRAIN_S, _left, _ra, _DRAIN_S)),
-                        # m4（review-5）：排空结束后还有一段「释放→拉起」的拒连窗口。
-                        # 不写这句，调用方会把 conn refused 当成服务挂了。
-                        "reload_connect_refused_s": RELOAD_REFUSED_S,
-                        "reload_hint": ("排空结束后还有约 %.1fs 是端口释放→新进程 listen，"
-                                        "这段新连接直接拒连（TCP 层无 Retry-After）；"
-                                        "整轮换版按 4–5s 退避重试即可" % RELOAD_REFUSED_S)},
-                       503, headers={"Retry-After": str(_ra), "Connection": "close"})
+            # 2026-12-14（act-jsonline-duplicate-transport）：载荷收进 _drain_body()，
+            # 与 8814 JSON-lines 共用一份（原来两条入口对「排空」的说服力不一样）。
+            self._send(_drain_body(), 503,
+                       headers={"Retry-After": str(_drain_retry_after()), "Connection": "close"})
             return
         # 2026-12-11（A1 act-auth-per-branch-drift）：鉴权从「逐分支记得调」改成「入口判一次」。
         # 原来 _auth() 分散写在每个分支里，/perceive /vision /icons /locate2 /locate 五条直接 serial
@@ -4687,20 +4362,7 @@ class H(BaseHTTPRequestHandler):
             self._send(info, 200 if ok else (503 if _code in ("owner_degraded", "owner_store_bad",
                                                              "owner_store_error") else 409))
             return
-        if path == "/release":
-            hwnd = body.get("hwnd")
-            _ev = _ev_open("release", target_hwnd=(int(hwnd) if hwnd else None))
-            n, _rok, _rwhy = _own_release_ex(hwnd=int(hwnd) if hwnd else None,
-                                             owner=str(body.get("owner") or "") or None)
-            log("OWN-RELEASE hwnd=%s owner=%s 释放 %d 条%s" % (hwnd, body.get("owner"), n,
-                                                             "" if _rok else "（失败：" + _rwhy + "）"))
-            record(None, "release", _rok, None, ev=_ev, why=("" if _rok else _rwhy))
-            if not _rok:
-                self._send({"ok": False, "code": "owner_store_error", "released": 0,
-                            "why": _rwhy, "owners": _own_stats()}, 503)
-                return
-            self._send({"ok": True, "released": n, "owners": _own_stats()})
-            return
+        if path == "/release": return self._h_release(body)
         # /job：提交一个「多步任务对象」（落盘 + 可续跑）。/task 一字不动，两条路并存。
         if path == "/job":
             try:
@@ -4894,36 +4556,9 @@ class H(BaseHTTPRequestHandler):
                 self._send({"ok": False, "error": str(e)}, 500)
             return
         if path == "/task":
-            owner = _req_owner(self, body)   # t30：不传 owner 自动认（header / 会话端口）
-            verb = str(body.get("verb") or "").strip()
-            if not verb:
-                self._send({"ok": False, "error": "task 需要 verb"}, 400)
-                return
-            # 2026-12-05 --test-verbs：__sleep__ 只在测试口打开时存在；关着就明确回 unknown_verb
-            # （不让它落到 脊髓统 去跑一个不存在的动词，回执才说得清是「没这个动词」）。
-            if verb == "__sleep__" and not TEST_VERBS:
-                self._send({"ok": False, "error": "unknown_verb",
-                            "why": "未知动词：__sleep__（--test-verbs 未打开）"}, 400)
-                return
-            snap = _task_submit(owner, verb, body.get("args") or [], body.get("window") or "")
-            self._send({"ok": True, "task_id": snap["task_id"], "status": "queued",
-                        "owner": owner, "verb": verb, "window": snap["window"],
-                        "poll": "/task/" + snap["task_id"]})
-            return
-        # /do：一次 HTTP 串起一串动作（25.24）。原来 N 个动作 = N 次提交 + N 次轮询，
-        # 现在是 1 个 task（verb=ops），逐步回执在 result.steps 里；每步仍各自过 STOP/归属/让位闸。
+            return self._h_task(body)
         if path == "/do":
-            ops = body.get("ops")
-            if not isinstance(ops, list) or not ops:
-                self._send({"ok": False, "error": "需要 ops 数组，形如 [{\"do\":\"click\",\"window\":\"计算器\",\"name\":\"7\"}]"}, 400)
-                return
-            owner = _req_owner(self, body)
-            snap = _task_submit(owner, "ops", {"ops": json.dumps(ops, ensure_ascii=False)},
-                                body.get("window") or "")
-            self._send({"ok": True, "task_id": snap["task_id"], "status": "queued",
-                        "owner": owner, "verb": "ops", "n_ops": len(ops),
-                        "poll": "/task/" + snap["task_id"]})
-            return
+            return self._h_do(body)
         if path.startswith("/input"):
             act = str(body.get("action", "probe"))
             # 2026-12-13（service-events-no-emit-on-service-paths）：动作开口。start 行在入队前
@@ -5061,9 +4696,12 @@ def _gen_token():
             os.chmod(TOKEN_FILE, 0o600)
         except Exception:
             pass
-        with open(TOKEN_META, "w", encoding="utf-8") as f:
-            json.dump({"pid": os.getpid(), "port": PORT, "version": VERSION, "token_len": len(tok),
-                       "at": time.strftime("%Y-%m-%dT%H:%M:%S+08:00"), "file": TOKEN_FILE}, f, ensure_ascii=False, indent=2)
+        # 2026-12-14（act-write-helper-duplication）：原来这里 open(...,"w") + json.dump 直写，
+        # 读到写到一半就解析失败；改走 落盘.write_json_atomic（临时名 + fsync + replace）。
+        _落盘.write_json_atomic(TOKEN_META, {
+            "pid": os.getpid(), "port": PORT, "version": VERSION, "token_len": len(tok),
+            "at": time.strftime("%Y-%m-%dT%H:%M:%S+08:00"), "file": TOKEN_FILE},
+            fsync=True, indent=2)
     except Exception as e:
         log("token 写盘失败：" + str(e))
     return tok
@@ -5180,15 +4818,74 @@ def _start_prewarm():
 # 复用 _task_submit → _task_run → serial → _task_exec → _task_exec_inproc，一条都不绕过，
 # STOP / epoch / 归属 / 鉴权照旧。响应：{"ok":..,"ms":..,"rc":..,"result":{...}}
 JSONLINE_PORT = int(os.environ.get("SPINE_JSONLINE_PORT", "8814"))
-_JSONLINE_MAX = 8 * 1024 * 1024   # 单行上限 8MB（ops 大数组也够）
+_JSONLINE_MAX = int(os.environ.get("SPINE_JSONLINE_MAX") or (8 * 1024 * 1024))
+# 单行上限 8MB（ops 大数组也够）；SPINE_JSONLINE_MAX 可调。2026-12-14 起真被读循环使用。
+# 2026-12-14（service-events-jsonline-waiter-per-conn）：长连接每格式一条线程，
+# 但线程数必须有上限、等待必须能被「客户端断开」打断——否则半途断开的连接会把线程
+# 与那条已排队的活一起挂到 300s。
+JSONLINE_MAX_CONN = int(os.environ.get("SPINE_JSONLINE_MAX_CONN", "32"))
+_JL_LOCK = threading.Lock()
+_JL = {"conns": 0, "waiting": 0, "refused": 0, "abandoned": 0,
+       "max_conn": JSONLINE_MAX_CONN}
+
+
+# 2026-12-14（service-events-jsonline-waiter-per-conn）：等终态的两个数原来是字面量 0.1 / 300，
+# 收成具名常量并允许 env 覆盖——吐量大的客户端可以调大上限，压测时可以调小让弃等更快发生。
+JSONLINE_POLL_S = float(os.environ.get("SPINE_JSONLINE_POLL_S") or 0.1)
+JSONLINE_WAIT_MAX_S = float(os.environ.get("SPINE_JSONLINE_WAIT_S") or 300.0)
+
+
+def _jl_stats():
+    """长连接面的计数：当前连接数 / 正在等终态的行数 / 超额拒过几次 / 弃等过几次。"""
+    with _JL_LOCK:
+        return dict(_JL)
+
+
+# 2026-12-14（service-events-jsonline-waiter-per-conn）：断连检测**默认关闭**。
+# 实测这台机器上判不出来：①`socket.socketpair()`（AF_UNIX）不支持 MSG_PEEK，抛 OSError；
+# ②真 TCP 上客户端 close 之后 `select` 报可读、`recv(1, MSG_PEEK)` 返回 b"" 这条本该成立，
+# 实测却仍返回 b"x"/超时——两次探针都拿不到稳定读数，所以**不拿它当判据**（误判成「断了」
+# 会把活着连接上正在跑的请求丢掉）。留着开关，等真有可靠判据再打开。
+JSONLINE_PEER_CHECK = os.environ.get("SPINE_JSONLINE_PEER_CHECK") == "1"
+
+
+def _jl_peer_gone(conn):
+    """对端是否已断开（**实验性，默认不调用**）。判不了时一律 False＝没断。
+
+    只在 `SPINE_JSONLINE_PEER_CHECK=1` 时才被 `_jl_run` 使用；docstring 与常量上面那段写了
+    为什么默认关（实测拿不到稳定判据）。
+    """
+    try:
+        r, _w, _x = select.select([conn], [], [], 0)
+        if not r:
+            return False
+        try:
+            b = conn.recv(1, socket.MSG_PEEK)
+        except (AttributeError, OSError, ValueError):
+            return False
+        return b == b""
+    except Exception:
+        return False
 
 
 def _jl_send(conn, obj):
     conn.sendall((json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8"))
 
 
-def _jl_run(owner, verb, args, window=""):
-    """把一条 8814 请求提交进现有任务队列，阻塞等它终态，返回 dict（与 HTTP 的 /task/<id> result 同源）。"""
+def _jl_401(conn, addr, kind=""):
+    """8814 的 401 回执只写一遍：日志一行 + 回一行。kind 只进日志（ping / 空）。"""
+    log("JSONLINE-AUTH-401%s 来自 %s" % ("(%s)" % kind if kind else "", str(addr)))
+    _jl_send(conn, {"ok": False, "ms": 0, "rc": 401, "result": None,
+                    "why": "无 token 或 token 不对（token 在 " + TOKEN_FILE + "）"})
+
+
+def _jl_run(owner, verb, args, window="", conn=None):
+    """把一条 8814 请求提交进现有任务队列，等它终态，返回 dict（与 HTTP 的 /task/<id> result 同源）。
+
+    2026-12-14（service-events-jsonline-waiter-per-conn）：等待改成 **100ms 步进**，每步看一眼
+    对端是否还活着（`_jl_peer_gone`）——客户端半途断开就立刻弃等，不再陪着挂满 300s。
+    任务本身仍在队列里跑完（结果没人收，计进 `abandoned`），不因为客户端走了就撤单。
+    """
     t0 = time.time()
     snap = _task_submit(owner, verb, args, window)
     tid = snap["task_id"]
@@ -5196,7 +4893,26 @@ def _jl_run(owner, verb, args, window=""):
         rec = TASKS.get(tid)
         ev = rec.get("ev") if rec else None
     if ev:
-        ev.wait(timeout=300)
+        with _JL_LOCK:
+            _JL["waiting"] += 1
+        try:
+            while True:
+                if ev.wait(timeout=JSONLINE_POLL_S):
+                    break
+                if JSONLINE_PEER_CHECK and conn is not None and _jl_peer_gone(conn):
+                    with _JL_LOCK:
+                        _JL["abandoned"] += 1
+                    log("JSONLINE-ABANDON 客户端已断开，弃等（task=%s verb=%s）" % (tid, verb))
+                    break
+                if time.time() - t0 > JSONLINE_WAIT_MAX_S:
+                    with _JL_LOCK:
+                        _JL["abandoned"] += 1
+                    log("JSONLINE-TIMEOUT 等满 %.0fs 仍未终态，放弃等待（task=%s verb=%s）"
+                        % (JSONLINE_WAIT_MAX_S, tid, verb))
+                    break
+        finally:
+            with _JL_LOCK:
+                _JL["waiting"] -= 1
     with _TASK_LOCK:
         rec = TASKS.get(tid)
     ms = int((time.time() - t0) * 1000)
@@ -5211,6 +4927,16 @@ def _jl_run(owner, verb, args, window=""):
 
 def _jsonline_handle(conn, addr):
     """一条连接的读循环：逐行读 JSON、逐行回 JSON。任何一行坏了只断这条连接，不影响服务。"""
+    with _JL_LOCK:
+        _JL["conns"] += 1
+    try:
+        _jsonline_loop(conn, addr)
+    finally:
+        with _JL_LOCK:
+            _JL["conns"] -= 1
+
+
+def _jsonline_loop(conn, addr):
     conn.settimeout(600)   # 空闲 10 分钟自动断（客户端自己重连）
     try:
         f = conn.makefile("rb")
@@ -5221,7 +4947,19 @@ def _jsonline_handle(conn, addr):
             pass
         return
     try:
-        for raw in f:
+        while True:
+            # 2026-12-14 债（千问审查 S2）：原来 `for raw in f:` 会一直读到换行为止——
+            # 本机任意未认证进程发一条 1GB 的单行就把服务读死；`_JSONLINE_MAX`（:4787）
+            # 定义了却从未被使用。改成 readline(上限+1)：读满上限还没遇到换行即判超长，
+            # 回 413 后断开（连接里剩余的字节不再读，也不进 json.loads 吃内存）。
+            raw = f.readline(_JSONLINE_MAX + 1)
+            if not raw:
+                break
+            if len(raw) > _JSONLINE_MAX and not raw.endswith(b"\n"):
+                log("JSONLINE-413 单行超过 %d 字节，断开 %s" % (_JSONLINE_MAX, str(addr)))
+                _jl_send(conn, {"ok": False, "ms": 0, "rc": 413, "result": None,
+                                "why": "单行超过 %d 字节（SPINE_JSONLINE_MAX 可调）" % _JSONLINE_MAX})
+                break
             line = raw.decode("utf-8", "replace").strip()
             if not line:
                 continue
@@ -5237,23 +4975,21 @@ def _jsonline_handle(conn, addr):
                 continue
             if req.get("ping"):
                 if not _token_ok_str(req.get("token")):
-                    log("JSONLINE-AUTH-401(ping) 来自 %s" % str(addr))
-                    _jl_send(conn, {"ok": False, "ms": 0, "rc": 401, "result": None,
-                                    "why": "无 token 或 token 不对（token 在 " + TOKEN_FILE + "）"})
+                    _jl_401(conn, addr, "ping")
                     continue
                 _jl_send(conn, {"ok": True, "ms": 0, "rc": 0, "result": None,
                                 "pong": 1, "epoch": EPOCH["n"], "version": VERSION})
                 continue
             if not _token_ok_str(req.get("token")):
-                log("JSONLINE-AUTH-401 来自 %s" % str(addr))
-                _jl_send(conn, {"ok": False, "ms": 0, "rc": 401, "result": None,
-                                "why": "无 token 或 token 不对（token 在 " + TOKEN_FILE + "）"})
+                _jl_401(conn, addr)
                 continue
             # 2026-12-05 C2：排空窗口内 8814 与 HTTP 同口径——token 已过、执行之前一律 503。
             # ping 已在上面的分支放行（活探针语义），这里只挡真正会开始新工作的 verb/ops。
             if DRAINING:
                 log("JSONLINE-DRAINING-503 来自 %s verb=%s" % (str(addr), req.get("verb") or "ops"))
-                _jl_send(conn, {"ok": False, "ms": 0, "rc": 503, "result": None, "why": "draining"})
+                # 2026-12-14：与 HTTP 那条同一份载荷（含 retry_after/drain_left_s/reload_hint），
+                # 不再只回一句 why=draining 让调用方自己猜等多久。
+                _jl_send(conn, dict(_drain_body(), ms=0, rc=503, result=None))
                 continue
             owner = str(req.get("owner") or "").strip() or ("jsonline-%s" % str(addr[1]))
             window = str(req.get("window") or "")
@@ -5276,7 +5012,7 @@ def _jsonline_handle(conn, addr):
                 args = []
             elif not isinstance(args, (dict, str, list)):
                 args = [str(args)]
-            _jl_send(conn, _jl_run(owner, verb, args, window))
+            _jl_send(conn, _jl_run(owner, verb, args, window, conn))
     except Exception as e:
         try:
             _jl_send(conn, {"ok": False, "ms": 0, "rc": -1, "result": None,
@@ -5336,6 +5072,22 @@ def _jsonline_serve(port=None):
         try:
             conn, addr = srv.accept()
         except Exception:
+            continue
+        st = _jl_stats()
+        if st["conns"] >= JSONLINE_MAX_CONN:
+            with _JL_LOCK:
+                _JL["refused"] += 1
+            log("JSONLINE-FULL 连接数已到上限 %d，拒掉 %s" % (JSONLINE_MAX_CONN, str(addr)))
+            try:
+                _jl_send(conn, {"ok": False, "ms": 0, "rc": 503, "result": None,
+                                "why": "长连接数已达上限 %d（SPINE_JSONLINE_MAX_CONN 可调）"
+                                       % JSONLINE_MAX_CONN})
+            except Exception:
+                pass
+            try:
+                conn.close()
+            except Exception:
+                pass
             continue
         threading.Thread(target=_jsonline_handle, args=(conn, addr),
                          name="spine-jl-" + str(addr[1]), daemon=True).start()

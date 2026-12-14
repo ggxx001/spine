@@ -11,6 +11,7 @@ URL 里含 :8811 且没显式给 Authorization 时，自动读 token.txt 补上�
 不开 on 时也完全无害：服务端 auto 不校验，多一个头而已。
 """
 import os
+import urllib.parse as _up
 import urllib.request as _ur
 
 _DIR = os.path.dirname(os.path.abspath(__file__))
@@ -32,8 +33,44 @@ def token(paths=None):
     return ""
 
 
+def _auth_ports():
+    """哪些端口算「本机反射服务」。默认 8811；
+    SPINE_AUTH_PORTS=8811,8814 可加（8814 长连接那路不走 urllib，加着备用无害）。"""
+    raw = os.environ.get("SPINE_AUTH_PORTS", "")
+    out = {8811}
+    for s in raw.split(","):
+        s = s.strip()
+        if s.isdigit():
+            out.add(int(s))
+    return out
+
+
+_LOOPBACK_HOSTS = frozenset(("127.0.0.1", "localhost", "::1", "[::1]"))
+
+
 def _needs(url):
-    return isinstance(url, str) and ":8811" in url
+    """只有「本机回环 + 反射服务端口」才配附 token。
+
+    2026-12-14 债（千问审查 S1）：原来这里是 `":8811" in url`——
+    `http://evil.example.com/?x=:8811` 这种 URL 也会命中，
+    等于把 Bearer token 主动送给任意外部站点（路径/查询串里带 :8811 即可）。
+    改成解析 scheme+host+port 逐项判。
+    """
+    if not isinstance(url, str):
+        return False
+    try:
+        u = _up.urlsplit(url)
+    except Exception:
+        return False
+    if (u.scheme or "").lower() not in ("http", "https"):
+        return False
+    if (u.hostname or "").lower() not in _LOOPBACK_HOSTS:
+        return False
+    try:
+        port = u.port
+    except ValueError:          # 端口非法（如 :99999）→ 不附
+        return False
+    return port in _auth_ports()
 
 
 if not getattr(_ur.Request, "_token_patched", False):

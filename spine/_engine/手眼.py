@@ -8,6 +8,8 @@ BASE = _os_spine.environ.get("SPINE_HOME") or _os_spine.path.join(_os_spine.path
 #   python 手眼.py click <模板> [--dry]      # 定位后点中心；--dry 只报坐标
 #   python 手眼.py click <模板> --judge=region [--min-blob 800] [--judge-ratio 0.0015] [--judge-settle-ms 120]
 #                                           # 判据档：region = 点击处窗口客户区 + 面积阈值 + 单帧（默认仍是 hash，行为不变）
+import 画面判据  # 2026-12-14：四个画布判据的唯一实现（叶子，只依赖 numpy）
+import 打扰规则 as _打扰
 import sys, os, json, time, subprocess, urllib.request
 import os as _os, sys as _sys
 _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
@@ -40,84 +42,15 @@ sys.path.insert(0, HERE)
 import 视觉契约 as VC   # 2026-12-13：模板通道的超时/回执形状/失败分类收口（叶子模块）
 import 抓屏  # 2026-12-13（sense-screenshot-three-impls）：抓屏唯一实现（叶子模块）
 import 图哈希  # 债 flow-phash-duplicated-from-spine：hash 唯一实现在 图哈希.py
+import 窗口表  # 2026-12-14（act-handeye-god-module 十三层）：client_roi 的实现搬去那里
 VIA = "template"        # 三出口统一用 via 区分：ocr-cli / worker / template
 
 def log(m): print(m, flush=True)
 
-def changed_coarse_paths(a_path, b_path, pixel_thresh=12, ratio_thresh=0.01):
-    """路径版「有没有变」：桌面上一直有桌宠/别的窗口在动，实测静止两帧也有 ~0.28% 像素差，
-       所以阈值取 1%（低于这个的差别分不出来——真要判「点对了」必须用 点到位.py --expect）。
-       2026-11-20 红队第二轮：原来把 capture() 返回的**路径字符串**当图像传进来，直接 AttributeError。
-      2026-11-25（t29-2）：**点击判据别再走这个 1%**——它是整屏比例，2560x1368 上等于 35020px，
-      600x400 客户区里 1680px 的真变化永远判不到（t5 B 类 0/30 的根）。点击主路改走
-      changed_coarse_roi（ROI 面积口径）；这个函数留给「整屏粗看」类调用。"""
-    import numpy as _np
-    import cv2 as _cv
-    if not a_path or not b_path:
-        return True
-    try:
-        a = _cv.imdecode(_np.fromfile(a_path, dtype=_np.uint8), _cv.IMREAD_COLOR)
-        b = _cv.imdecode(_np.fromfile(b_path, dtype=_np.uint8), _cv.IMREAD_COLOR)
-    except Exception:
-        return True
-    if a is None or b is None or a.shape != b.shape:
-        return True
-    d = _np.abs(a.astype(_np.int16) - b.astype(_np.int16)).max(axis=2)
-    return bool((d > pixel_thresh).mean() > ratio_thresh)
 
 
-def changed_coarse(a, b, pixel_thresh=12, ratio_thresh=0.002, min_pixels=24):
-    """粗判「有没有变」：占比过阈 或 变化的像素数≥24（小目标也能被抓到）。
-       注意这是**粗信号**，要判定「点对了」请用 点到位.py --expect。"""
-    if a is None or b is None or getattr(a, "shape", None) != getattr(b, "shape", None):
-        return True
-    d = np.abs(a.astype(np.int16) - b.astype(np.int16)).max(axis=2)
-    mask = (d > pixel_thresh)
-    return bool(mask.mean() > ratio_thresh or int(mask.sum()) >= min_pixels)
 
 
-def changed_coarse_roi(a_path, b_path, roi, pixel_thresh=12, min_blob=None, ratio_thresh=None):
-    """ROI 口径的变化判定（2026-11-25 t29-2 修）。
-
-    旧口径 changed_coarse_paths 的 1% 是**整屏**比例：2560x1368 上等于 35020px 阈值，
-    600x400 客户区里 1680px 的真变化（t5 B 类）永远到不了线——这就是 B 类 0/30 漏检的根。
-    新口径：只裁 ROI（默认 = 点击点所在窗口客户区），面积和占比都按 ROI 算；
-    ratio_thresh=None 时取 JUDGE_RATIO（默认 0.0015，可用 SHRE_JUDGE_RATIO 覆盖），
-    ratio_thresh=0 时保留「blob ≥ min_blob 就算变」的老语义。
-    返回 (changed, info)，info 回显全部参数与 ROI 来源，便于对账。
-    """
-    import numpy as _np
-    import cv2 as _cv
-    min_blob = JUDGE_MIN_BLOB if min_blob is None else int(min_blob)
-    ratio_thresh = JUDGE_RATIO if ratio_thresh is None else float(ratio_thresh)
-    info = {"judge": "roi", "roi": [int(v) for v in roi], "min_blob": min_blob,
-            "ratio_thresh": ratio_thresh, "pixel_thresh": pixel_thresh}
-    if not a_path or not b_path:
-        info.update({"changed": True, "why": "缺图路径，保守算变了"})
-        return True, info
-    try:
-        a = _cv.imdecode(_np.fromfile(a_path, dtype=_np.uint8), _cv.IMREAD_COLOR)
-        b = _cv.imdecode(_np.fromfile(b_path, dtype=_np.uint8), _cv.IMREAD_COLOR)
-    except Exception:
-        a = b = None
-    if a is None or b is None or a.shape != b.shape:
-        info.update({"changed": True, "why": "读不到图或尺寸不一致，保守算变了"})
-        return True, info
-    h, w = a.shape[:2]
-    x0, y0, x1, y1 = [int(v) for v in roi]
-    x0, x1 = max(0, min(x0, w)), max(0, min(x1, w))
-    y0, y1 = max(0, min(y0, h)), max(0, min(y1, h))
-    if x1 - x0 < 2 or y1 - y0 < 2:
-        info.update({"changed": True, "why": "ROI 越界（%s）" % ([x0, y0, x1, y1],)})
-        return True, info
-    ca = a[y0:y1, x0:x1]
-    cb = b[y0:y1, x0:x1]
-    changed, sub = region_judge(_np.ascontiguousarray(ca), _np.ascontiguousarray(cb),
-                                (0, 0, x1 - x0, y1 - y0), pixel_thresh, min_blob, ratio_thresh)
-    info.update(sub)
-    info["roi"] = [x0, y0, x1, y1]
-    info["judge"] = "roi"
-    return changed, info
 
 
 # ==== 2026-11-24 判据可切换档（t7）====
@@ -127,11 +60,31 @@ def changed_coarse_roi(a_path, b_path, roi, pixel_thresh=12, min_blob=None, rati
 #   面积阈值 800 px（可用区间 (84,1680]）、窗口占比 0.0015（可用区间 (0.00025,0.00292]）。
 # 想换档：环境变量 SHRE_JUDGE=region，或命令行 --judge=region（还有 --min-blob / --judge-ratio / --judge-settle-ms）。
 JUDGE_MODE = (os.environ.get("SHRE_JUDGE") or "hash").strip().lower()
-JUDGE_MIN_BLOB = int(os.environ.get("SHRE_MIN_BLOB") or 800)
-JUDGE_RATIO = float(os.environ.get("SHRE_JUDGE_RATIO") or 0.0015)
 JUDGE_SETTLE_MS = int(os.environ.get("SHRE_JUDGE_SETTLE_MS") or 120)
-JUDGE_PIXEL_THRESH = int(os.environ.get("SHRE_JUDGE_DELTA") or 12)
 _LAST_JUDGE = None   # 最近一次 region 判定的明细（main 里复用，不再多抓两帧）
+
+
+# 2026-12-14（act-handeye-god-module 第二刀）：四个画布判据搬进 画面判据.py，
+# 这里留同名转发让 40+ 个调用点一行不改。新代码请直接 import 画面判据。
+JUDGE_MIN_BLOB = 画面判据.MIN_BLOB()        # 兼容旧名：CLI 显示用，判定走 画面判据
+JUDGE_RATIO = 画面判据.RATIO()
+JUDGE_PIXEL_THRESH = 画面判据.PIXEL_THRESH()
+
+
+def changed_coarse_paths(a_path, b_path, pixel_thresh=12, ratio_thresh=0.01):
+    return 画面判据.changed_coarse_paths(a_path, b_path, pixel_thresh, ratio_thresh)
+
+
+def changed_coarse(a, b, pixel_thresh=12, ratio_thresh=0.002, min_pixels=24):
+    return 画面判据.changed_coarse(a, b, pixel_thresh, ratio_thresh, min_pixels)
+
+
+def changed_coarse_roi(a_path, b_path, roi, pixel_thresh=12, min_blob=None, ratio_thresh=None):
+    return 画面判据.changed_coarse_roi(a_path, b_path, roi, pixel_thresh, min_blob, ratio_thresh)
+
+
+def region_judge(a, b, roi, pixel_thresh=None, min_blob=None, ratio_thresh=None):
+    return 画面判据.region_judge(a, b, roi, pixel_thresh, min_blob, ratio_thresh)
 
 
 def _grab_image(all_screens=True, tag="capture"):
@@ -171,73 +124,11 @@ def grab_array():
     return np.array(img.convert("RGB"))
 
 
-def client_roi(x, y):
-    """点击点所在顶层窗口的客户区 (x0,y0,x1,y1)，物理像素。
-    返回 (roi, roi_src, window_title)；取不到就退回整屏并标 roi_src="screen"（不装作拿到了 ROI）。"""
-    try:
-        import ctypes
-        from ctypes import wintypes
-        u = ctypes.windll.user32
-        hwnd = u.WindowFromPoint(wintypes.POINT(int(x), int(y)))
-        root = u.GetAncestor(hwnd, 2)   # GA_ROOT
-        if root:
-            hwnd = root
-        rc = wintypes.RECT()
-        if not u.GetClientRect(hwnd, ctypes.byref(rc)):
-            raise ValueError("GetClientRect failed")
-        w, h = rc.right - rc.left, rc.bottom - rc.top
-        if w <= 0 or h <= 0:
-            raise ValueError("empty client rect")
-        tl = wintypes.POINT(0, 0)
-        u.ClientToScreen(hwnd, ctypes.byref(tl))
-        n = u.GetWindowTextLengthW(hwnd)
-        buf = ctypes.create_unicode_buffer(n + 2)
-        u.GetWindowTextW(hwnd, buf, n + 2)
-        return (tl.x, tl.y, tl.x + w, tl.y + h), "client", buf.value
-    except Exception:
-        try:
-            sw, sh = ImageGrab.grab(all_screens=True).size
-        except Exception:
-            sw, sh = 2560, 1440
-        return (0, 0, sw, sh), "screen", ""
+# client_roi 已彻底搬到 抓屏.client_roi（十三层搬进窗口表、十四层挪到抓屏、十五层删掉本模块转发）。
+# 本模块内部两个调用点（:536 / :1081）已改成 抓屏.client_roi——不再留同名转发，
+# 免得三处同名各是不同 __module__，读回执的人分不清哪个是真身。
 
 
-def region_judge(a, b, roi, pixel_thresh=None, min_blob=None, ratio_thresh=None):
-    """单帧区域判据：ROI 内逐像素差 > pixel_thresh 的最大连通域面积 ≥ min_blob 且占 ROI 比 ≥ ratio_thresh。
-    返回 (changed, info)。info 里所有参数都回显，便于日志对齐口径。"""
-    pixel_thresh = JUDGE_PIXEL_THRESH if pixel_thresh is None else pixel_thresh
-    min_blob = JUDGE_MIN_BLOB if min_blob is None else min_blob
-    ratio_thresh = JUDGE_RATIO if ratio_thresh is None else ratio_thresh
-    info = {"judge": "region", "roi": [int(v) for v in roi], "min_blob": int(min_blob),
-            "ratio_thresh": ratio_thresh, "pixel_thresh": pixel_thresh}
-    if a is None or b is None or getattr(a, "shape", None) != getattr(b, "shape", None):
-        info.update({"changed": True, "why": "拿不到图或尺寸不一致，保守算变了"})
-        return True, info
-    h, w = a.shape[:2]
-    x0, y0, x1, y1 = [int(v) for v in roi]
-    x0, x1 = max(0, min(x0, w)), max(0, min(x1, w))
-    y0, y1 = max(0, min(y0, h)), max(0, min(y1, h))
-    if x1 - x0 < 2 or y1 - y0 < 2:
-        info.update({"changed": True, "why": "ROI 越界（%s）" % ([x0, y0, x1, y1],)})
-        return True, info
-    d = np.abs(a[y0:y1, x0:x1].astype(np.int16) - b[y0:y1, x0:x1].astype(np.int16)).max(axis=2)
-    mask = d > pixel_thresh
-    roi_px = int(mask.shape[0] * mask.shape[1])
-    blob, method = 0, "pixel.sum"
-    try:
-        import cv2
-        n, lab, stats, cents = cv2.connectedComponentsWithStats(mask.astype(np.uint8), 8)
-        for i in range(1, n):
-            blob = max(blob, int(stats[i, cv2.CC_STAT_AREA]))
-        method = "cv2.blob"
-    except Exception:
-        blob = int(mask.sum())
-    ratio = blob / float(roi_px) if roi_px else 0.0
-    changed = bool(blob >= min_blob and ratio >= ratio_thresh)
-    info.update({"changed": changed, "blob": int(blob), "ratio": round(ratio, 6),
-                 "roi_px": roi_px, "method": method,
-                 "roi_wh": [x1 - x0, y1 - y0]})
-    return changed, info
 
 
 def capture(path=None):
@@ -485,245 +376,15 @@ LEARNED = (os.environ.get("SPINE_LEARNED_PATH") or os.environ.get("SPINE_LEARNED
            or os.path.join(HERE, "学习到的元素.json"))
 
 
-def _learned_path():
-    """库路径**每次现读** env：import 时锁定的话，换了 SPINE_LEARNED_PATH 也指不走（回归要能隔离真库）。"""
-    return (os.environ.get("SPINE_LEARNED_PATH") or os.environ.get("SPINE_LEARNED")
-            or os.path.join(HERE, "学习到的元素.json"))
+# 2026-12-14（act-handeye-god-module 第四刀）：元素库那六个函数整块搬进 元素学习.py
+# （它们只依赖 元素库/os/time，跟截屏/点击/闸门无关）。这里保留同名绑定，调用点一字未改。
+import 元素学习  # noqa: E402  （下面 from ... import 拿具体名字，这里要模块本身给 SHOTS）
+from 元素学习 import (  # noqa: E402
+    _learned_path, _learned_write_atomic, learn_element, bump_score,
+    is_disabled, touch_learned, prune_learned, remember_point, _res,
+)
+SHOTS = 元素学习.SHOTS
 
-
-def _learned_warn_file():
-    """元素库告警日志的落点。**每次现读** env（回归要能把告警指到副本，别污染生产那本）。
-
-    2026-12-14（act-learned-store-forward-contract）：测试_元素库原子写 一直按这个名字取「生产告警
-    日志」记窗口起点 offset，但生产这边没有这个函数——前向契约缺一条。补上后由调用方决定拿它干什么，
-    这里只回答「路径是哪本」，不判存在、不建文件。
-    """
-    return (os.environ.get("SPINE_WARN_FILE")
-            or os.path.join(BASE, "运行", "spine-warn.jsonl"))
-
-
-def _res(ok, **kw):
-    """统一回执：dict + bool(回执) 跟随 ok（元素库.Result）。"""
-    r = 元素库.Result(ok=bool(ok))
-    r.update(kw)
-    return r
-
-
-def _learned_write_atomic(data, path=None):
-    """元素库落盘的唯一原子写：唯一临时名（pid+微秒）→ flush/fsync → os.replace。
-
-    2026-12-13（element-store-bare-writes / 静态扫描 WHITELIST 点名的就是这个函数）：
-    手眼.py 里所有写库路径都把它当 writer 交给 元素库.edit()，别再各自 open(...,"w")。
-    """
-    p = path or _learned_path()
-    d = os.path.dirname(p)
-    if d:
-        try:
-            os.makedirs(d, exist_ok=True)
-        except Exception:
-            pass
-    tmp = "%s.tmp.%d.%d" % (p, os.getpid(), int(time.time() * 1000000))
-    try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=1)
-            f.flush()
-            try:
-                os.fsync(f.fileno())
-            except Exception:
-                pass
-        os.replace(tmp, p)
-    finally:
-        if os.path.exists(tmp):
-            try:
-                os.remove(tmp)
-            except Exception:
-                pass
-    return p
-
-
-def learn_element(tpl_path, box, cx, cy):
-    """点成功后自动记一条「元素」：模板 + 中心点 + 时间。下次不用再裁模板。
-
-    2026-12-13：读-改-写统一走 元素库.edit —— 跨进程文件锁 + 唯一临时名 + os.replace，
-    多进程并发 learn 同一元素时不再互相整份覆盖（改前是「后写覆盖前写」）。
-    回执 {"ok","created","template","used_count"}；created 区分「新建」与「已存在」，
-    拿不到锁时 ok=False + reason=lock_timeout（不再把自己当写成功）。
-    """
-    name = os.path.splitext(os.path.basename(tpl_path))[0]
-    tpl_copy = os.path.join(SHOTS, name + ".png")
-    try:
-        if os.path.abspath(tpl_path) != os.path.abspath(tpl_copy):
-            with open(tpl_path, "rb") as a, open(tpl_copy, "wb") as b:
-                b.write(a.read())
-    except Exception:
-        tpl_copy = tpl_path
-    p = _learned_path()
-    state = {"created": False, "used_count": 0}
-    try:
-        with 元素库.edit(p, create=True, writer=_learned_write_atomic) as data:
-            data.setdefault("items", [])
-            existed = False
-            for it in data["items"]:
-                if os.path.basename(it.get("template", "")) == os.path.basename(tpl_copy):
-                    it["used_count"] = int(it.get("used_count", 0)) + 1
-                    it["last_used"] = time.strftime("%Y-%m-%dT%H:%M:%S+08:00")
-                    state["used_count"] = it["used_count"]
-                    existed = True
-            if not existed and not any(i.get("template") == tpl_copy for i in data["items"]):
-                data["items"].append({"template": tpl_copy, "box": box, "center": [cx, cy],
-                                      "learned_at": time.strftime("%Y-%m-%dT%H:%M:%S+08:00"),
-                                      "used_count": 1, "last_used": time.strftime("%Y-%m-%dT%H:%M:%S+08:00")})
-                state["created"] = True
-                state["used_count"] = 1
-    except 元素库.LockBusy as e:
-        return _res(False, reason="lock_timeout", lock_timeout=True, template=tpl_copy,
-                    holder=e.holder, retry_after_s=e.retry_after_s, why=str(e)[:160])
-    except 元素库.LockBroken as e:
-        return _res(False, reason="write_failed", template=tpl_copy, why=str(e)[:160])
-    except 元素库.BadStore as e:
-        return _res(False, reason="bad_store", template=tpl_copy, why=str(e)[:120])
-    except Exception as e:
-        # 改前口径：不让写盘异常漏进点击链路，但这次不算记上了（ok=False 才能和 created 分开）
-        return _res(False, reason="write_failed", template=tpl_copy, why=str(e)[:120])
-    return _res(True, created=state["created"], template=tpl_copy, used_count=state["used_count"])
-
-
-def bump_score(tpl_path, ok):
-    """脊髓自评：成功 +1、失败 -1；score<=-3 自动停用（不需要我判断）
-
-    2026-12-13：整段读-改-写在 元素库.edit 的锁里，四路进程同时 bump 不再丢分。
-    回执 {"ok","attempts","success","score","score_gate","disabled"}；score_gate 取
-    ok / disabled（score<=-3 置停用）/ unknown（没读到条目或没拿到锁，分数没变）。
-    """
-    name = os.path.basename(tpl_path)
-    p = _learned_path()
-    hit = None
-    try:
-        with 元素库.edit(p, writer=_learned_write_atomic) as data:
-            for it in data.get("items", []):
-                if os.path.basename(it.get("template", "")) == name:
-                    it["attempts"] = int(it.get("attempts", 0)) + 1
-                    it["success"] = int(it.get("success", 0)) + (1 if ok else 0)
-                    it["score"] = int(it.get("score", 0)) + (1 if ok else -1)
-                    it["last_try"] = time.strftime("%Y-%m-%dT%H:%M:%S+08:00")
-                    if it["score"] <= -3:
-                        it["disabled"] = True
-                    hit = it
-    except 元素库.LockBusy as e:
-        return _res(False, reason="lock_timeout", lock_timeout=True, score_gate="unknown",
-                    holder=e.holder, retry_after_s=e.retry_after_s, why=str(e)[:160])
-    except 元素库.LockBroken as e:
-        return _res(False, reason="write_failed", score_gate="unknown", why=str(e)[:160])
-    except 元素库.BadStore as e:
-        return _res(False, reason="bad_store", score_gate="unknown", why=str(e)[:120])
-    except Exception as e:
-        return _res(False, reason="write_failed", score_gate="unknown", why=str(e)[:120])
-    if hit is None:
-        return _res(True, score_gate="unknown", disabled=False, why="库里没有这个模板")
-    gate = "disabled" if hit.get("disabled") and int(hit.get("score") or 0) <= -3 else "ok"
-    return _res(True, template=hit.get("template"), attempts=hit.get("attempts"),
-                success=hit.get("success"), score=hit.get("score"), score_gate=gate,
-                disabled=bool(hit.get("disabled")))
-
-
-def is_disabled(tpl_path):
-    # 只读：不起写锁（读不该阻塞写），走 元素库.load 的 v2 视图
-    try:
-        data = 元素库.load(_learned_path())
-    except Exception:
-        return False
-    name = os.path.basename(tpl_path)
-    for it in data.get("items", []):
-        if os.path.basename(it.get("template", "")) == name and it.get("disabled"):
-            return True
-    return False
-
-
-def touch_learned(tpl_path):
-    """用过一次就记账：used_count+1、刷新 last_used；顺带把 30 天没用的沉底。
-
-    2026-12-13：记账那次读-改-写在锁里；prune 放到 with 外面 —— 嵌套 edit 只保证不死锁，
-    不合并两份内存视图（内层读盘时外层还没落盘，会把外层的改动顶掉）。
-    回执 {"ok","used_count","pruned"}；拿不到锁 ok=False + reason=lock_timeout，且不 prune。
-    """
-    name = os.path.basename(tpl_path)
-    p = _learned_path()
-    used = {"n": 0}
-    try:
-        with 元素库.edit(p, writer=_learned_write_atomic) as data:
-            for it in data.get("items", []):
-                if os.path.basename(it.get("template", "")) == name:
-                    it["used_count"] = int(it.get("used_count", 0)) + 1
-                    it["last_used"] = time.strftime("%Y-%m-%dT%H:%M:%S+08:00")
-                    used["n"] = it["used_count"]
-    except 元素库.LockBusy as e:
-        return _res(False, reason="lock_timeout", lock_timeout=True, pruned=0,
-                    holder=e.holder, retry_after_s=e.retry_after_s, why=str(e)[:160])
-    except 元素库.LockBroken as e:
-        return _res(False, reason="write_failed", pruned=0, why=str(e)[:160])
-    except 元素库.BadStore as e:
-        return _res(False, reason="bad_store", pruned=0, why=str(e)[:120])
-    except Exception as e:
-        return _res(False, reason="write_failed", pruned=0, why=str(e)[:120])
-    pr = prune_learned()
-    return _res(True, used_count=used["n"], pruned=int(pr.get("moved") or 0),
-                prune_ok=bool(pr.get("ok")))
-
-
-def prune_learned(stale_days=30, hard_cap=200):
-    """长期没命中的沉底（不删，移到 stale），条目超上限也按 last_used 最旧的沉。
-
-    2026-12-13：整段在 元素库.edit 的锁里；moved==0 时不落盘（与改前 `if moved` 一致）。
-    回执 {"ok","moved","kept","stale"}；拿不到锁 ok=False + reason=lock_timeout。
-    """
-    moved = 0
-    kept = 0
-    p = _learned_path()
-    try:
-        with 元素库.edit(p, writer=_learned_write_atomic) as data:
-            items = data.get("items", [])
-            stale = data.get("stale")
-            stale = stale if isinstance(stale, list) else []
-            now = time.time()
-            keep = []
-            for it in items:
-                try:
-                    ts = time.mktime(time.strptime(it.get("last_used", it.get("learned_at"))[:19], "%Y-%m-%dT%H:%M:%S"))
-                except Exception:
-                    ts = now
-                if (now - ts) > stale_days * 86400:
-                    it["stale_why"] = "%d 天没命中" % stale_days
-                    stale.append(it)
-                    moved += 1
-                else:
-                    keep.append(it)
-            if len(keep) > hard_cap:
-                keep.sort(key=lambda i: i.get("last_used", ""), reverse=True)
-                stale.extend(keep[hard_cap:])
-                moved += len(keep) - hard_cap
-                keep = keep[:hard_cap]
-            data["items"] = keep
-            kept = len(keep)
-            if moved:
-                data["stale"] = stale
-            else:
-                kept = len(items)
-    except 元素库.LockBusy as e:
-        return _res(False, reason="lock_timeout", lock_timeout=True, moved=0,
-                    holder=e.holder, retry_after_s=e.retry_after_s, why=str(e)[:160])
-    except 元素库.LockBroken as e:
-        return _res(False, reason="write_failed", moved=0, why=str(e)[:160])
-    except 元素库.BadStore as e:
-        return _res(False, reason="bad_store", moved=0, why=str(e)[:120])
-    except Exception as e:
-        return _res(False, reason="write_failed", moved=0, why=str(e)[:120])
-    return _res(True, moved=moved, kept=kept)
-
-def remember_point(x, y):
-    try:
-        os.makedirs(SHOTS, exist_ok=True)
-        with open(os.path.join(SHOTS, "_last_point.json"), "w", encoding="utf-8") as fh: json.dump({"x": x, "y": y}, fh)
-    except Exception: pass
 
 # ==== 2026-11-24 t8：动作执行走本地动作层（动作_本地.py），失败才回退 动作.ps1 ====
 # 为什么要换：动作.ps1 每次要起 pwsh（≈370ms）+ Add-Type 编译 C#（≈700ms）+ 两次 python（≈200ms），
@@ -759,39 +420,13 @@ def _ps_action(args):
 
 
 def _elevation_refusal(args, act):
-    """提权闸（fix-4 C2）：这条路径的真点击在 click_at → run_action，静态扫 token 看不见，
-    所以在 run_action 里补一次显式判定。判据只有一份：坐标.elevation_gate_hwnd。
-    目标解析：-Hwnd 优先；click/move/drag 按落点；其余（type/key/scroll）按前台（焦点窗口）。
+    """提权闸（fix-4 C2）：见 提权闸.elevation_refusal 的 docstring。
+
+    2026-12-14（act-handeye-god-module 十二层）实现搬进 提权闸.py（它体内只调 int/str + import 提权闸），
+    这里留同名转发，调用点未动。
     """
-    _moving = ("click", "rclick", "dbl", "move", "hover", "drag", "scroll", "type", "key")
-    if act not in _moving:
-        return None
-    try:
-        import 提权闸 as EG
-    except Exception as e:
-        return {"ok": False, "need_user": True, "reason": "unknown_elevation",
-                "why": "提权闸不可用（%s）——判不了就不动" % str(e)[:120], "via": "手眼"}
-    _h = 0
-    for _n in ("-Hwnd", "--hwnd"):
-        if _n in args:
-            try:
-                _h = int(str(args[args.index(_n) + 1]), 0)
-            except Exception:
-                _h = 0
-    if _h:
-        d = EG.for_hwnd(_h)
-    elif act in ("click", "move", "hover", "rclick", "dbl", "drag"):
-        try:
-            _x = int(str(args[args.index("-X") + 1]))
-            _y = int(str(args[args.index("-Y") + 1]))
-        except Exception:
-            _x = _y = None
-        d = EG.for_point(_x, _y) if (_x is not None and _y is not None) else EG.for_fg()
-    else:
-        d = EG.for_fg()
-    if d:
-        d.setdefault("via", "手眼")
-    return d
+    import 提权闸 as _EG2
+    return _EG2.elevation_refusal(args, act)
 
 
 def run_action(args, action=None):
@@ -867,12 +502,22 @@ def _epoch():
 
 
 def _ep_verdict(e0, e1):
-    """(环境有没有变, 说明)。e0=点前，e1=点后；任一是 None 说明读不到，不硬判"""
-    if e0 is None or e1 is None:
-        return False, "epoch 读不到（服务没起或是旧版），这一跳不判环境变化"
-    if e1 != e0:
-        return True, "环境已变，重定位（epoch %d→%d：点前点后之间有人/别的活动过手）" % (e0, e1)
-    return False, "epoch 没变（%d），这段时间没别人动手" % e0
+    """(环境有没有变, 说明)。实现与文案都在 打扰规则.ep_verdict（2026-12-14 搬出）。"""
+    return _打扰.ep_verdict(e0, e1)
+
+
+def _region_tail(info, roi_src, msg, ms, changed):
+    """region 档的收尾：(成功?, 文案)。成功与失败两段原来是同一条 % 模板抄两遍。
+
+    2026-12-14（act-handeye-god-module 第三刀）：只去重文案，判定与阈值一个字不动——
+    阈值仍来自 画面判据.MIN_BLOB()/RATIO()，这里的数字只是把它们印出来。
+    """
+    _w, _h = info["roi_wh"][0], info["roi_wh"][1]
+    if changed:
+        return True, msg + "（region：blob=%d ≥ %d 且占比 %.5f ≥ %.5f；roi=%s %dx%d；端到端 %.0fms）" % (
+            info["blob"], 画面判据.MIN_BLOB(), info["ratio"], 画面判据.RATIO(), roi_src, _w, _h, ms)
+    return False, msg + "（region：点后 ROI 没到阈值 blob=%d / %d，占比 %.5f / %.5f；roi=%s %dx%d；端到端 %.0fms）" % (
+        info["blob"], 画面判据.MIN_BLOB(), info["ratio"], 画面判据.RATIO(), roi_src, _w, _h, ms)
 
 
 def click_checked(x, y):
@@ -888,7 +533,7 @@ def click_checked(x, y):
     e0 = _epoch()
     roi, roi_src, win_title = (None, "", "")
     if region:
-        roi, roi_src, win_title = client_roi(x, y)
+        roi, roi_src, win_title = 抓屏.client_roi(x, y)
         before = grab_array()
         if before is None:
             return False, "grab_failed：点前截图失败（已重试 1 次 + 降级主屏），这一跳没动手也没判"
@@ -935,13 +580,7 @@ def click_checked(x, y):
                             changed=bool(changed), ok=bool(changed), why=msg, ms=ms)
         except Exception as _e:
             log("REAL-EVT-ERR " + repr(_e)[:200])
-        if changed:
-            return True, msg + "（region：blob=%d ≥ %d 且占比 %.5f ≥ %.5f；roi=%s %dx%d；端到端 %.0fms）" % (
-                info["blob"], JUDGE_MIN_BLOB, info["ratio"], JUDGE_RATIO, roi_src,
-                info["roi_wh"][0], info["roi_wh"][1], ms)
-        return False, msg + "（region：点后 ROI 没到阈值 blob=%d / %d，占比 %.5f / %.5f；roi=%s %dx%d；端到端 %.0fms）" % (
-            info["blob"], JUDGE_MIN_BLOB, info["ratio"], JUDGE_RATIO, roi_src,
-            info["roi_wh"][0], info["roi_wh"][1], ms)
+        return _region_tail(info, roi_src, msg, ms, changed)
     if MODE != "careful":
         return True, msg + "（fast：未验变化；" + env_msg + "）"
     time.sleep(0.6)
@@ -1148,53 +787,20 @@ def _fg_title():
 
 # 2026-11-22（#48d0ac）：短名 tag 与窗口标题的别名表——DSH 是「DeepSeek Harness」的简称，
 # 不认这层会把同一个界面误判成"跨界面"。
-TAG_ALIAS = {
-    "dsh": ["deepseek harness", "deepseek"],
-    "b站": ["bilibili", "哔哩哔哩"],
-    "剪映": ["capcut", "剪映专业版"],
-}
+# 2026-12-14（act-handeye-god-module）：这两张表与三个纯函数已搬进 打扰规则.py，
+# 这里留同名转发让调用点一行不改。新代码请直接 import 打扰规则。
+TAG_ALIAS = _打扰.TAG_ALIAS
+STALE_DAYS = _打扰.STALE_DAYS
 
 
 def _tag_matches(tag, title):
-    """元素所属界面 tag 与当前前台标题是否对得上（互相包含 / 别名 / 去 auto_ 前缀后包含）"""
-    if not tag:
-        return True
-    t = str(tag).lower().strip()
-    w = (title or "").lower()
-    if not w:
-        return False
-    if t in w or w in t:
-        return True
-    for alias in TAG_ALIAS.get(t, []):
-        if alias in w:
-            return True
-    core = t[5:] if t.startswith("auto_") else t
-    core = core.split("(")[0].strip()
-    if not core:
-        return False
-    if core in w or w in core:
-        return True
-    for alias in TAG_ALIAS.get(core, []):
-        if alias in w:
-            return True
-    return False
-
-
-STALE_DAYS = 30
+    """实现与文案都在 打扰规则.tag_matches。"""
+    return _打扰.tag_matches(tag, title)
 
 
 def _item_age_days(e, now=None):
-    """距「最后使用」多少天（last_used 优先，缺则 learned_at）。返回 None 表示无法判断。"""
-    import datetime as _dt
-    s = (e or {}).get("last_used") or (e or {}).get("learned_at") or ""
-    try:
-        t = _dt.datetime.fromisoformat(str(s).replace("Z", "+00:00"))
-        if t.tzinfo is None:
-            t = t.replace(tzinfo=_dt.timezone.utc)
-        n = now if now is not None else _dt.datetime.now(t.tzinfo)
-        return (n - t).days
-    except Exception:
-        return None
+    """实现与文案都在 打扰规则.item_age_days。"""
+    return _打扰.item_age_days(e, now)
 
 
 def find_by_name_ranked(nm):
@@ -1472,7 +1078,7 @@ def main():
             after = capture()
             # 2026-11-25（t29-2）：判据从「整屏 1%」改成「ROI 面积占比」——整屏 1% 在 2560x1368 上
             # 是 35020px 阈值，600x400 里的 1680px 真变化永远判不到（t5 B 类 0/30 的根）。
-            _roi, _rsrc, _rwin = client_roi(cx, cy)
+            _roi, _rsrc, _rwin = 抓屏.client_roi(cx, cy)
             changed, _ci = changed_coarse_roi(before, after, _roi)
             _ci.update({"roi_src": _rsrc, "window": _rwin})
             log("屏幕变化(roi): " + json.dumps(_ci, ensure_ascii=False))

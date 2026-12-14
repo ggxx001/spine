@@ -1,46 +1,46 @@
 {
  "generated_by": "工具/同步开源.py",
  "note": "路径相对工作区根；sha256 是生成物内容（含首行生成物标记），src_sha256 是源文件内容",
- "version": "2026.12.14.1",
- "version_raw": "2026-12-14.1",
- "module_count": 66,
- "generated_at": "2026-12-14T05:09:32",
+ "version": "2026.12.14.2",
+ "version_raw": "2026-12-14.2",
+ "module_count": 76,
+ "generated_at": "2026-12-14T18:29:51",
  "files": [
   {
    "kind": "module",
    "src": "工具/界面反射/反射服务.py",
    "dst": "spine/_engine/反射服务.py",
-   "sha256": "8850721d83f3847c3ad70584a639c4446825a4f645aebf7e3bc5e4897849e817",
-   "bytes": 297938,
-   "src_sha256": "1e5f19a524b5e58b831cb9fc073f9d642e97f88fd34a4c857ada4987f113f955",
-   "src_bytes": 297668
+   "sha256": "e5d91210fc5f61993aa7f46e25f1a349c0aebcdf2050ef1ca4cc434a8f73ab4f",
+   "bytes": 286001,
+   "src_sha256": "61de4b127aa874150ae260966546d1c97c8109a13d72fd5f722d8d3f8fe34530",
+   "src_bytes": 290989
   },
   {
    "kind": "module",
    "src": "工具/界面反射/脊髓统.py",
    "dst": "spine/_engine/脊髓统.py",
-   "sha256": "c78006189bf25756a9fba5f6d1f9fb1f81df4a06a34236162500ba4127ca71fd",
-   "bytes": 810055,
-   "src_sha256": "bb9aed1ced4868cd89ea29823d4897aea38e06e09391f38da3ad551284440cf6",
-   "src_bytes": 809793
+   "sha256": "01a11485b8929ff897febe1d572abf6a9a2c049853642acce67be5b961a87834",
+   "bytes": 774333,
+   "src_sha256": "21d5a6f07d39de2b33fe6150395faa964943794a095c12af3ceecf5ac525eecd",
+   "src_bytes": 787990
   },
   {
    "kind": "module",
    "src": "工具/界面反射/回执.py",
    "dst": "spine/_engine/回执.py",
-   "sha256": "ff2b32c8d4b6b516089bb53ca5ff70d40b4f9cd496420fde0959c83181b7d20c",
-   "bytes": 11174,
-   "src_sha256": "9bd990d7ad3b0bfbeb6f202a4842765a7e514e22b9b5a41a5a950174147a9cc1",
-   "src_bytes": 10904
+   "sha256": "6fc7e7e83bac44467b5f0acaa478c76ee737819ffaed8c454e1e7de37d0de2b7",
+   "bytes": 12018,
+   "src_sha256": "3601c679384ba027475d0f791529e0fea338193754b1862fe49b447a8521bdd8",
+   "src_bytes": 11748
   },
   {
    "kind": "module",
    "src": "工具/界面反射/本地鉴权.py",
    "dst": "spine/_engine/本地鉴权.py",
-   "sha256": "b0dc2482c79e5b7d85558c2d0f279e6717baae3e24b3c54bade65b77c8bb49c2",
-   "bytes": 2210,
-   "src_sha256": "8f308d17ac5e1b26a14eaeb8d3b47a5a215c841ea4bf847e684b12b09656bf2f",
-   "src_bytes": 1973
+   "sha256": "7fa7540a4818fa8586b31ddcfea5c7dc598b92dccb8f6384c4f23404a9a22372",
+   "bytes": 3461,
+   "src_sha256": "e21502c9730406329766bd079054a6c8229c9dd713c52429e807f479af93175c",
+   "src_bytes": 3224
   },
   {
    "kind": "module",
@@ -82,19 +82,19 @@
    "kind": "module",
    "src": "工具/界面反射/目标.py",
    "dst": "spine/_engine/目标.py",
-   "sha256": "fd9d6623f53ee8e5c4935bc5730f101b4bf66ea27682914201fffc86418a5b45",
-   "bytes": 292890,
-   "src_sha256": "9a1bb5a18aec5dff9418fe2d3e13bf136085e9b849225383878e6be83441a4c1",
-   "src_bytes": 292740
+   "sha256": "3b5e375a969236c1f188d30aa87ac2de50c31167879949d8b80aa96f0fbd04df",
+   "bytes": 296922,
+   "src_sha256": "2793c0905a980a5c2e14ff5c393052d517e38103fa25373f0502c849d43b6fba",
+   "src_bytes": 296772
   },
   {
    "kind": "module",
    "src": "工具/界面反射/解析器v0.py",
    "dst": "spine/_engine/解析器v0.py",
-   "sha256": "1dae71e130542918e6e83e6c7a52a9a57e15ce1ecd94199a3133df045167607f",
-   "bytes": 49282,
-   "src_sha256": "bdb06ce6f6e4e2f29034fa4aa1b7a249749ef93958c993d1cfdc3ea7e6a67c7a",
-   "src_bytes": 49035
+   "sha256": "1e083edc788177019144859e21cd7e0fbd902300b1c7caa855763a021b245c21",
+   "bytes": 50344,
+   "src_sha256": "3e037496050610286b09d7c6752f315f8aae78291cf61601d39129cde78fefe3",
+   "src_bytes": 50097
   },
   {
    "kind": "module",
@@ -109,19 +109,19 @@
    "kind": "module",
    "src": "工具/界面反射/识屏.py",
    "dst": "spine/_engine/识屏.py",
-   "sha256": "31b4f67ee4128d6c96ed85973464dcba9def1092ac860eccfaa4c50d1b22f7a3",
-   "bytes": 24003,
-   "src_sha256": "30472f136d00be5e53b4fdc36cb874d4fcdd945d6a4bfdc2e01aa5a20ea10e8f",
-   "src_bytes": 23761
+   "sha256": "b50b86ade5761a730b77d7199a33fb7a2add10deb125ecb13b931edf0f8ba38b",
+   "bytes": 24285,
+   "src_sha256": "b1e4170647143b4a30808712719ac145d56ce43539a4da7da84c9975b9bfa150",
+   "src_bytes": 24043
   },
   {
    "kind": "module",
    "src": "工具/界面反射/坐标.py",
    "dst": "spine/_engine/坐标.py",
-   "sha256": "09f7f5bad6b9abd858bed0f8e2478abfab48fdb9de691025f7a800193a86a8d2",
-   "bytes": 37061,
-   "src_sha256": "902180214ca47b08e1b3dccd779ab2d63f3440e2b60839c9951453f5ba81fc8b",
-   "src_bytes": 36819
+   "sha256": "1c3151a8e61023bfdcede14092c0a04942ba0ec3ba466c9c07a9a5fe158107d1",
+   "bytes": 39092,
+   "src_sha256": "55ec327636962d6249839aa78ceb7e600fb5ab014d2a0ab3aed7b18d7783ac49",
+   "src_bytes": 39774
   },
   {
    "kind": "module",
@@ -154,28 +154,28 @@
    "kind": "module",
    "src": "工具/界面反射/抓屏.py",
    "dst": "spine/_engine/抓屏.py",
-   "sha256": "0af2fdee83dbf343b2da6a12a163875b141bd8309d38d34bd1d4266f0c89de93",
-   "bytes": 19347,
-   "src_sha256": "7af6a860574dab910f081bda5265aef90f041990ed3c5829b60de22b48636775",
-   "src_bytes": 19105
+   "sha256": "39b4cf031ba517354a82e0a1959c1c2c0d6a0e2115ecd8c02e978b5a8fffe5f4",
+   "bytes": 20583,
+   "src_sha256": "f89d9a3b6b868e1e41661e3c01c71a9363b4bd16aa6f2f7c2b6ba0b6a2e405e6",
+   "src_bytes": 20341
   },
   {
    "kind": "module",
    "src": "工具/界面反射/回执解析.py",
    "dst": "spine/_engine/回执解析.py",
-   "sha256": "2be2fe562a0a3e7cda6cb4892fb74f42cdd1dcef7daa6933e3d5615642fd9ff7",
-   "bytes": 13283,
-   "src_sha256": "f509a71485e461a70f65cbf3e4e1b23b495fa3162020971375372a22dfd39b35",
-   "src_bytes": 13035
+   "sha256": "d45bd5aba245c24baaa3167c27b8d91bec1ceeea64f624faa47fafae1c575073",
+   "bytes": 18555,
+   "src_sha256": "dbc279e0d17336e922c79ff77ba44c8f6cfdb684cd33bc028e6a507116806f69",
+   "src_bytes": 18307
   },
   {
    "kind": "module",
    "src": "工具/界面反射/动词参数.py",
    "dst": "spine/_engine/动词参数.py",
-   "sha256": "327c4650deb0a242152051dec4f8a3e7ca2808901059de4f2129da5599e63e27",
-   "bytes": 28070,
-   "src_sha256": "4cccd22ffef2aadb1d8cfbbc379a5192f0a389bc3abf1aaa71fe9210c228f4ed",
-   "src_bytes": 27822
+   "sha256": "08e6db623434541c7b99f3929ac1c1694f98df3334068ab3e5e107300748145b",
+   "bytes": 30769,
+   "src_sha256": "d455d09f2b8c1882106e728fec960e2d3d7d03378dc94f570cb80463a1278e0a",
+   "src_bytes": 30521
   },
   {
    "kind": "module",
@@ -190,10 +190,10 @@
    "kind": "module",
    "src": "工具/界面反射/提权闸.py",
    "dst": "spine/_engine/提权闸.py",
-   "sha256": "47d33a42e7e3cc3bc9dce51a107d25dd8f7610b5b765da9c67c0a183ad550197",
-   "bytes": 5691,
-   "src_sha256": "2d4cdf10f9bb3b7ce489238cb22b9359af2f80bad3549087e512f82f04a79325",
-   "src_bytes": 5446
+   "sha256": "e28b4406d90b6593ad4134577056958c9624774aa6ff5ade0c3545c9a1b41144",
+   "bytes": 7131,
+   "src_sha256": "9d0bde1da82c295c54766ea020b36f6a0f7d03c8e72b3ce563778c0907a9deca",
+   "src_bytes": 7049
   },
   {
    "kind": "module",
@@ -253,10 +253,10 @@
    "kind": "module",
    "src": "工具/界面反射/恢复.py",
    "dst": "spine/_engine/恢复.py",
-   "sha256": "596f97f6a4633498b730b25d7cd854164ea442ba7a1285dcec106bae72ae5e88",
-   "bytes": 21766,
-   "src_sha256": "d0d8cddc90c6592bd21cb40342cd718b6da16458bd7f296d59b38c177f7ee251",
-   "src_bytes": 21524
+   "sha256": "0787541d19f5a5c024f160c42e588c95f496b4b751745243871b88991faeda1e",
+   "bytes": 26261,
+   "src_sha256": "32cace5cbedbc01095aafe022c7cd857c8017b3fa1d9fac6aa145a3658f8ab20",
+   "src_bytes": 26019
   },
   {
    "kind": "module",
@@ -307,10 +307,10 @@
    "kind": "module",
    "src": "工具/界面反射/指标.py",
    "dst": "spine/_engine/指标.py",
-   "sha256": "1abb5fd4e45427f1de188f2a8f8efa8b51bc7662d18601707e549c7ea8634528",
-   "bytes": 46430,
-   "src_sha256": "390798c527f620ea062a49c3fbe6e6a06587f732c9409bcbecda0843df43c0fc",
-   "src_bytes": 46160
+   "sha256": "a1bfb817d834cc2371383ff8a5a2df8afa97e876874d9e1b7e8f1b5f14a50f60",
+   "bytes": 60081,
+   "src_sha256": "31d5ac298aa52d9322361059223d5382b1292cb6d5f13e52d0e7206c10d60d2c",
+   "src_bytes": 59811
   },
   {
    "kind": "module",
@@ -341,21 +341,30 @@
   },
   {
    "kind": "module",
+   "src": "工具/界面反射/cdp小件.py",
+   "dst": "spine/_engine/cdp小件.py",
+   "sha256": "61b3ea9bf79b316763f91da87518330fdcaf707db5820c7dcc3e73c70b0fa120",
+   "bytes": 2604,
+   "src_sha256": "70129231d3fd97617df823849ad3845432ceda64edad355c03109a48d771e15b",
+   "src_bytes": 2359
+  },
+  {
+   "kind": "module",
    "src": "工具/界面反射/手眼.py",
    "dst": "spine/_engine/手眼.py",
-   "sha256": "08946f74af22d3e979d1a041c4d9c52133335a712e17dcac22617397d3905475",
-   "bytes": 74545,
-   "src_sha256": "54f7b491a696faf1f871e899244fc17a78465a758250ce18a7c0310bbaa7871a",
-   "src_bytes": 74296
+   "sha256": "76ae79e7e8f89c0db98a77a6d08a729ee17652278eeaf41d652dbb848e85e4f5",
+   "bytes": 55804,
+   "src_sha256": "651b44fb5cbbdb1541757de34fca744f19281344ba02f46786a5f6a0b78f4352",
+   "src_bytes": 55555
   },
   {
    "kind": "module",
    "src": "工具/界面反射/元素库.py",
    "dst": "spine/_engine/元素库.py",
-   "sha256": "a9cb84a2c58ffd541fedc9f73300bcb65d8a4201da8ce0066833203acec54ef8",
-   "bytes": 24330,
-   "src_sha256": "5cd25b32074e593d643f5fd458c7c722eddb98029a05c13ed6ca863642d2936a",
-   "src_bytes": 24085
+   "sha256": "5e441787ce8f187529bc4734648455aa096511e48435ee18b3a14114f6c5801d",
+   "bytes": 24874,
+   "src_sha256": "baaa6d8a3c5d6861359b290d0dd23240f9167f3ab698dba58df43ae1a4173b2d",
+   "src_bytes": 24629
   },
   {
    "kind": "module",
@@ -365,6 +374,15 @@
    "bytes": 4727,
    "src_sha256": "414d57dd733235e5e4a910626aafe0ad858f49cb8b7dde980a14133a63febd2f",
    "src_bytes": 4461
+  },
+  {
+   "kind": "module",
+   "src": "工具/界面反射/文字相似.py",
+   "dst": "spine/_engine/文字相似.py",
+   "sha256": "d259b1748369474fcc7a9e990a697f4d1753551cc5d485a1b6afb42666237208",
+   "bytes": 6058,
+   "src_sha256": "9a78a773ee66637f0a90601b1dd31a0b25d90e8bb72b2469acf8ed85e2f2b3c7",
+   "src_bytes": 5810
   },
   {
    "kind": "module",
@@ -379,19 +397,55 @@
    "kind": "module",
    "src": "工具/界面反射/视觉定位.py",
    "dst": "spine/_engine/视觉定位.py",
-   "sha256": "751af7f379c106057362cde65ea3af2915629c177a1d87ba713f93eba22580bf",
-   "bytes": 19694,
-   "src_sha256": "4940bbd5843b53885ba6243aec8d10e751ae698813dfcb8064e8e207d0efaf02",
-   "src_bytes": 19421
+   "sha256": "502856f747be249f258e6e1755d3279c9faa4f510937a3f0aa0c78acdceb8ed1",
+   "bytes": 19326,
+   "src_sha256": "c531c950e39682b2341a51887a1da9456a2ca2a6f06e61976b69ceeeea6b485e",
+   "src_bytes": 19053
   },
   {
    "kind": "module",
    "src": "工具/界面反射/视觉进程.py",
    "dst": "spine/_engine/视觉进程.py",
-   "sha256": "7e306fa6dffb597fd117829488d4959e64406a35df856390ee625ff27ae93290",
-   "bytes": 105686,
-   "src_sha256": "15d495dfc60fb701ca64e5908313b4d72d28aecc6dcb23ed4215b099e07fa68b",
-   "src_bytes": 105470
+   "sha256": "fe4b50f22dc9e90da1922669cb0e79fdedb77ce645d6d4f28cf741b2fe3d42a9",
+   "bytes": 106884,
+   "src_sha256": "e728bda3f6045bebda6513fa2aa800b11dbcc3d19903ee636c45bbb19c33360d",
+   "src_bytes": 106668
+  },
+  {
+   "kind": "module",
+   "src": "工具/界面反射/视觉worker.py",
+   "dst": "spine/_engine/视觉worker.py",
+   "sha256": "fce9e05eaf9232283ddf6d6e0064ff3007b74611f4c29d7518fac2f4a62c9817",
+   "bytes": 31318,
+   "src_sha256": "2638cb3eb2734dfdba377d5f1963f5936544200302bd7595d90a6038b24977f3",
+   "src_bytes": 31017
+  },
+  {
+   "kind": "module",
+   "src": "工具/界面反射/像素判据.py",
+   "dst": "spine/_engine/像素判据.py",
+   "sha256": "6bd5351f2c048eb06a2667e44d67370a883dbf74cbcb21e487bc3d8640f60f75",
+   "bytes": 24711,
+   "src_sha256": "70ebe544227d8f1ef4f49b081e6106b37e04a6d1827a83808caf63935631ee67",
+   "src_bytes": 24463
+  },
+  {
+   "kind": "module",
+   "src": "工具/界面反射/文字定位.py",
+   "dst": "spine/_engine/文字定位.py",
+   "sha256": "98f66341b00685ed8063389ae09ac55f6a13e918a3ae32763c86422601a0a20f",
+   "bytes": 8875,
+   "src_sha256": "d1fdf3cc4469085b93dec5a924869de4ef78c761d196d3542ab6db7241a66dee",
+   "src_bytes": 8627
+  },
+  {
+   "kind": "module",
+   "src": "工具/界面反射/窗口表.py",
+   "dst": "spine/_engine/窗口表.py",
+   "sha256": "2ef0b3aea3b4d8c60d68c58b544bbb907756184d213f7474f6f71f2827430791",
+   "bytes": 25719,
+   "src_sha256": "e214e4123b6e0d24bc4b61b22941665f6ac6de511183473d8077068d4a08dd62",
+   "src_bytes": 26072
   },
   {
    "kind": "module",
@@ -406,19 +460,19 @@
    "kind": "module",
    "src": "工具/界面反射/宏.py",
    "dst": "spine/_engine/宏.py",
-   "sha256": "9f19d059a9a96c59ae42fbc4ad85621c717d4c377355077dba0a6b77b6c4130b",
-   "bytes": 121427,
-   "src_sha256": "54ee3eff8e582f13269a1ac6b03de2e4cfd4f96d05c3c21bc49f3e9b61cb3b26",
-   "src_bytes": 121188
+   "sha256": "35458faa02c6bc47246bd1964d9a8d7762ae9b9c9946b1d1fc1c8dbaea09fcbe",
+   "bytes": 123684,
+   "src_sha256": "caedb24586bb5e5243c8a03a9bb0a37b4d098fa1e1c01df03c5b654e3858f017",
+   "src_bytes": 123445
   },
   {
    "kind": "module",
    "src": "工具/界面反射/弧.py",
    "dst": "spine/_engine/弧.py",
-   "sha256": "b993b839ec4846bfedda0d8a72794ea6661873c96c9d723ddf52f67e88b62981",
-   "bytes": 81146,
-   "src_sha256": "6a2599abf8341673afa215cb2078c3c2fde139fbb1d549f85aff1e69333faff6",
-   "src_bytes": 80900
+   "sha256": "2826e0e0d1713fbb328a118e3f810ab1ff4cc50efbae86c5b9cfda6505579a49",
+   "bytes": 82298,
+   "src_sha256": "6523bad72e3b014296fb09af85bcb5a31e9bf8da25e385a05b05365983f5a87b",
+   "src_bytes": 82052
   },
   {
    "kind": "module",
@@ -433,19 +487,19 @@
    "kind": "module",
    "src": "工具/界面反射/判据验收.py",
    "dst": "spine/_engine/判据验收.py",
-   "sha256": "51c0185d261a7e36ca5403d1ef5260efd9ee8c4c178fc138bc8ce50dddd522ab",
-   "bytes": 91054,
-   "src_sha256": "f67c937f69957d2b566c33e89046e252873819089f786eac0a4aaf362b56688f",
-   "src_bytes": 90806
+   "sha256": "8270c5dea0c760311df2a61cd941bc7b24e568e3dca63a2a7743e8a0692da9b5",
+   "bytes": 92472,
+   "src_sha256": "78e7d28bedbcecab47d4b44f50082247dbe7e6ea66e3755c8cd083c24ee19e33",
+   "src_bytes": 92224
   },
   {
    "kind": "module",
    "src": "工具/界面反射/感官.py",
    "dst": "spine/_engine/感官.py",
-   "sha256": "8c66ec0993569dcdf94e80d23dd67524a1067d75d34283add557baa0489dd05e",
-   "bytes": 47914,
-   "src_sha256": "23b467bc3faf851699768854ff1ea53bc2c84b8a3986982b34abee1da923b440",
-   "src_bytes": 47672
+   "sha256": "2be9384ba30783a87e89b31c42c9760a0ad36fa889c57f3200ee5996ed47f81a",
+   "bytes": 48895,
+   "src_sha256": "b28f25461f6250c4941e04e05d6b972dc264a0d71419ac2f7132335688bccbd0",
+   "src_bytes": 48653
   },
   {
    "kind": "module",
@@ -532,10 +586,10 @@
    "kind": "module",
    "src": "工具/界面反射/画面差.py",
    "dst": "spine/_engine/画面差.py",
-   "sha256": "16be19acc588a7937f4da41f28227094b959282098bfc436c5be94e8b3f91cc0",
-   "bytes": 5782,
-   "src_sha256": "142fa4a9daf6fc8a71d7d91ad96329516240d049581e7bedaa0120c3d92cd78f",
-   "src_bytes": 5537
+   "sha256": "5e2189ed7a0e3944e5e9a4a0682d464938ba77a27076f4f149e9a04c398763e8",
+   "bytes": 9245,
+   "src_sha256": "171fa192e8357239b1754933e0cd50d6a17a53e5cc9f54da2fa0ea4909cdaf85",
+   "src_bytes": 9000
   },
   {
    "kind": "module",
@@ -601,6 +655,42 @@
    "src_bytes": 1870
   },
   {
+   "kind": "module",
+   "src": "工具/界面反射/元素学习.py",
+   "dst": "spine/_engine/元素学习.py",
+   "sha256": "4ac44eb8e5a588a28258fde5de6c7f61dd659776d61e67cb4f0ae2da9dd417c6",
+   "bytes": 12622,
+   "src_sha256": "6f1e883f9adda14bb6e63a765cfb0bd38b1316defcbef10f4ecd9e6495830a3f",
+   "src_bytes": 12313
+  },
+  {
+   "kind": "module",
+   "src": "工具/界面反射/打扰规则.py",
+   "dst": "spine/_engine/打扰规则.py",
+   "sha256": "3386e26d8bb9853aa27cee0f09bbd211af13a42e25396d006126d41ba89981f2",
+   "bytes": 3265,
+   "src_sha256": "6b0a2ec50117f5f3f4a7f86d0037ab2fee41c826f98367c179880b8156f54c05",
+   "src_bytes": 3017
+  },
+  {
+   "kind": "module",
+   "src": "工具/界面反射/画面判据.py",
+   "dst": "spine/_engine/画面判据.py",
+   "sha256": "5817a81058b254a2fcfb3dcc99508da791262a53573936d89c2fa1f9b1d3c0a2",
+   "bytes": 7714,
+   "src_sha256": "44060bef7fb9941b33fb95b05f4e36186d87f70ccfe433a56f549b359eee712e",
+   "src_bytes": 7466
+  },
+  {
+   "kind": "module",
+   "src": "工具/界面反射/回环服务.py",
+   "dst": "spine/_engine/回环服务.py",
+   "sha256": "8e9ef0094466722a3198f6f0195cfe39dbf3caad2f7b9c7d0c9f1089a2bfbc4c",
+   "bytes": 2162,
+   "src_sha256": "11ae83c23a7ba577e208187a9a246034ada40ee2344983e1b46e82debdd9d3fc",
+   "src_bytes": 1914
+  },
+  {
    "kind": "asset",
    "src": "工具/界面反射/uia_helper.exe",
    "dst": "spine/_engine/uia_helper.exe",
@@ -632,21 +722,21 @@
    "kind": "version",
    "src": "工具/界面反射/VERSION",
    "dst": "spine/VERSION",
-   "sha256": "a380f083f5d9c3d6aafe6c4d3514a5df80f07a49688ea09326e1e073264d8feb",
+   "sha256": "bcbf0d296644213df0c7ddd3eb0e6b52f61056072b93e4435fcb8d3f22ac7314",
    "bytes": 13
   },
   {
    "kind": "version",
    "src": "工具/界面反射/VERSION",
    "dst": "spine/_engine/VERSION",
-   "sha256": "a380f083f5d9c3d6aafe6c4d3514a5df80f07a49688ea09326e1e073264d8feb",
+   "sha256": "bcbf0d296644213df0c7ddd3eb0e6b52f61056072b93e4435fcb8d3f22ac7314",
    "bytes": 13
   },
   {
    "kind": "version",
    "src": "工具/界面反射/VERSION",
    "dst": "VERSION",
-   "sha256": "a380f083f5d9c3d6aafe6c4d3514a5df80f07a49688ea09326e1e073264d8feb",
+   "sha256": "bcbf0d296644213df0c7ddd3eb0e6b52f61056072b93e4435fcb8d3f22ac7314",
    "bytes": 13
   }
  ]

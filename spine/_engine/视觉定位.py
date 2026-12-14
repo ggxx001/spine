@@ -22,6 +22,7 @@ BASE = _os_spine.environ.get("SPINE_HOME") or _os_spine.path.join(_os_spine.path
 #   rect = [x, y, w, h] 屏幕物理像素
 #   src: "yolo+ocr"（文本行且被 YOLO 候选框覆盖）| "ocr_only"（文本行，YOLO 没框住）
 
+import 文字相似 as _文字相似
 import argparse
 import difflib
 import json
@@ -145,26 +146,13 @@ def _box_of(window_title, box):
 
 
 def _norm_loose(s):
-    """宽松归一化：去标点/空白后 lower，只用于相似度比较。
-
-    不返回下标映射（要映射去用 识屏._norm_with_index）——两者原本同名不同义，
-    2026-12-14 改名分开（债 locate-ocr-grab-norm-duplicate）。
-    """
-    s = str(s or "")
-    for ch in " \t\r\n　:：·.,，。-—_|/\\()（）[]【】'\"“”‘’":
-        s = s.replace(ch, "")
-    return s.lower()
+    """归一唯一实现在 文字相似.norm（2026-12-14 locate-ocr-engine-singletons）。"""
+    return _文字相似.norm(s)
 
 
 def _sim(want, text):
-    a, b = _norm_loose(want), _norm_loose(text)
-    if not a or not b:
-        return 0.0
-    if a == b:
-        return 1.0
-    if a in b or b in a:
-        return min(len(a), len(b)) / float(max(len(a), len(b)))
-    return difflib.SequenceMatcher(None, a, b).ratio()
+    """相似度唯一实现在 文字相似.score（相等 1.0 / 包含 0.9 / 否则 SequenceMatcher）。"""
+    return _文字相似.score(want, text)
 
 
 def _yolo_rects(im, model, dev):

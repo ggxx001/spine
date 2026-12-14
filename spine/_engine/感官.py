@@ -1052,6 +1052,29 @@ def _parse_kinds(kinds):
     return items
 
 
+def _snapshot(evs=True):
+    """锁内**一次取齐**的状态快照。**调用方必须已持 _LOCK**（本函数不自己取锁）。
+
+    2026-12-14（sense-sense-state-snapshot-quad）：`query` 与 `cursor_info` 原先各写一段
+    「拿锁 → 逐个读 _SEQ/_EVICTED/_STATS/_SAMPLES/_BYTES/_RING_LINES → 算 oldest」，
+    字段一旦增删两边就分叉（cursor_info 一度少 `samples`）。这里只做「取数与算 oldest」，
+    各出口要哪些键仍由各出口自己决定——四个出口的**字段集**本来就不同（query 带事件、
+    healthz 带持久化计数且要非阻塞、metrics 是 Prometheus 文本），那部分不合并。
+    """
+    d = {
+        "cursor": _SEQ,
+        "evicted": _EVICTED,
+        "stats": dict(_STATS),
+        "samples": dict(_SAMPLES),
+        "cache_bytes": _BYTES,
+        "ring_lines": _RING_LINES,
+    }
+    if evs:
+        d["events"] = list(_EV)
+        d["oldest"] = int(_EV[0]["seq"]) if _EV else _SEQ + 1
+    return d
+
+
 def query(since=0, kinds=None, limit=None, full=True):
     """自 since 以来（seq > since）的事件。
 
@@ -1068,14 +1091,12 @@ def query(since=0, kinds=None, limit=None, full=True):
     ks = _parse_kinds(kinds)
     lim = MAX_EVENTS if not limit else max(1, min(int(limit), MAX_EVENTS))
     with _LOCK:
-        evs = list(_EV)
-        cursor = _SEQ
-        evicted = _EVICTED
-        stats = dict(_STATS)
-        samples = dict(_SAMPLES)
-        cache_bytes = _BYTES
-        ring_lines = _RING_LINES
-    oldest = int(evs[0]["seq"]) if evs else (cursor + 1)
+        _s = _snapshot()
+    evs = _s["events"]
+    cursor, evicted = _s["cursor"], _s["evicted"]
+    stats, samples = _s["stats"], _s["samples"]
+    cache_bytes, ring_lines = _s["cache_bytes"], _s["ring_lines"]
+    oldest = _s["oldest"]
     picked = [e for e in evs if int(e["seq"]) > since and e["kind"] in ks]
     total = len(picked)
     picked = picked[:lim]
@@ -1114,17 +1135,15 @@ def query(since=0, kinds=None, limit=None, full=True):
 def cursor_info():
     _touch_warm()
     with _LOCK:
-        evs = list(_EV)
-        cursor = _SEQ
-        evicted = _EVICTED
-        stats = dict(_STATS)
-        samples = dict(_SAMPLES)
-        cache_bytes = _BYTES
-        ring_lines = _RING_LINES
+        _s = _snapshot()
         warm = _warm()
         periods = {k: _period_ms(k) for k in KINDS}
+    evs = _s["events"]
+    cursor, evicted = _s["cursor"], _s["evicted"]
+    stats, samples = _s["stats"], _s["samples"]
+    cache_bytes, ring_lines = _s["cache_bytes"], _s["ring_lines"]
     return {"ok": True, "verb": "sense", "state": "ok", "cursor": cursor,
-            "oldest": int(evs[0]["seq"]) if evs else cursor + 1,
+            "oldest": _s["oldest"],
             "count": len(evs), "evicted": evicted, "truncated_hint": evicted > 0,
             "cache_bytes": cache_bytes, "ring_lines": ring_lines, "ring": RING_PATH,
             "events_total": stats, "samples": samples,

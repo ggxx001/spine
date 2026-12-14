@@ -19,6 +19,7 @@ v0.1 相对 v0 的改动（依据 交接\\脊髓-融合设计-Kimi意见-2026112
 
 rc：0 可点；1 拒点；2 用法；3 STOP。
 """
+import 文字相似 as _文字相似
 import difflib
 import subprocess
 import json
@@ -99,22 +100,17 @@ def _names_of(g, limit=3):
 
 
 def _norm_name(a):
-    """名字规范化（只做空白/大小写/省略号）：用于判「精确同名」。"""
-    s = " ".join((a or "").split()).strip().lower()
-    return s.rstrip("….")
+    """名字规范化唯一实现在 文字相似.norm（2026-12-14 locate-ocr-engine-singletons）。"""
+    return _文字相似.norm(a)
 
 
 def _name_sim(a, b):
-    """名字相似度（只用于否决，不用于加票）。"""
-    a = (a or "").strip().lower()
-    b = (b or "").strip().lower()
-    if not a or not b:
-        return 1.0                      # 一方无名 → 不否决
-    if a == b:
-        return 1.0
-    if a in b or b in a:
-        return 0.9
-    return round(difflib.SequenceMatcher(None, a, b).ratio(), 3)
+    """名字相似度唯一实现在 文字相似.score（只用于否决，不用于加票）。
+
+    2026-12-14：原来两边都空给 1.0（「一方无名不否决」）——这条语义留在调用方，
+    本函数只回答「这两串有多像」，任一侧空 → 0.0。
+    """
+    return _文字相似.score(a, b)
 
 
 def veto_names(q, cands):
@@ -562,14 +558,34 @@ def _conflict(per):
     return None
 
 
-def _icon_shaped(rect):
-    """形状先验：12–200px 且 0.3≤宽高比≤3.3。用于在单组通过时避开整块面板矩形。"""
+ICON_MIN_PX = 12
+ICON_MAX_PX = 200
+ICON_AR_MIN = 0.3
+ICON_AR_MAX = 3.3
+
+
+def _icon_shape(rect):
+    """形状先验的**唯一**判据：返回 (是不是, w, h, ar)。拿不到矩形 → (False, 0, 0, 0.0)。
+
+    2026-12-14（sense-icon-shape-two-copies）：原来 投票阶段 `_icon_shaped` 与 单源形状闸
+    各写一遍「12–200px 且 0.3≤ar≤3.3」，阈值分叉时两边认成 icon 的候选就不是同一批，
+    而且不会报错。现在两个阈值、四个边界只在上面四个常量里各写一次。
+    """
     try:
         _l, _t, w, h = rect
+        w = int(w)
+        h = int(h)
     except Exception:
-        return False
+        return (False, 0, 0, 0.0)
     ar = w / float(max(1, h))
-    return 12 <= w <= 200 and 12 <= h <= 200 and 0.3 <= ar <= 3.3
+    ok = ICON_MIN_PX <= w <= ICON_MAX_PX and ICON_MIN_PX <= h <= ICON_MAX_PX \
+        and ICON_AR_MIN <= ar <= ICON_AR_MAX
+    return (ok, w, h, ar)
+
+
+def _icon_shaped(rect):
+    """只问「像不像图标」。判定走 _icon_shape，别在这里重写阈值。"""
+    return _icon_shape(rect)[0]
 
 
 def confidence_hint(g, n_groups):
@@ -765,6 +781,55 @@ def _pick_cluster(cl, verdict):
     return cl[0] if cl else None
 
 
+def _collect(T, win, q, opt, s1, s2, only=None):
+    """两段探针收集（stage2 只在需要时）。only=("text",) → 只重跑那一路（t26-② 重感知不重跑整个 stage1）。
+
+    2026-12-14（sense-resolve-v0-mega）：原先是 resolve_v0 里的闭包，捕获 T/win/q/opt/s1/s2 六个外部变量，
+    现在全部作参数传入——它能被单独 import 调、单独测，不用先造一个 resolve_v0 的上下文。
+    返回 (kept, cl, probes_st1, probes_st2, vetoed, need2, strong)。
+    """
+    """跑两段（stage2 只在需要时）。only=("text",) → 只重跑那一路（t26-② 重感知不重跑整个 stage1）。
+    返回 (kept, cl, probes_st1, probes_st2, vetoed, need2, strong)。"""
+    only = set(only) if only else None
+    # ① l0 是缓存校验（ControlFromPoint 1–3ms + 字典读），放在 stage1 预算**之外**，
+    #    否则它自己就能把 60ms 吃穿，uia/web 直接被 skipped（生产会话实测 l0 172ms）。
+    c1, st1_ = {}, {}
+    if (only is None or "l0" in only) and "l0" in PROBES:
+        l0c, l0m = PROBES["l0"](T, win, q, s1)
+        st1_["l0"] = l0m
+        if l0c:
+            c1["l0"] = l0c
+    plan = [(n, b) for n, b in STAGE1_PLAN if only is None or n in only]
+    if opt.get("stage1_ms"):     # 显式 --stage1-ms 时压 uia/web 的独立预算（text 仍有自己的 900ms）
+        plan = [(n, int(opt["stage1_ms"])) if n in ("uia", "web") else (n, b) for n, b in plan]
+    if plan:
+        c1b, st1b = _run_par_map(T, plan, win, q)
+    else:
+        c1b, st1b = {}, {}
+    c1.update(c1b)
+    st1_.update(st1b)
+    raw = [c for v in c1.values() for c in (v or [])]
+    kept, vetoed_ = veto_names(q, raw)
+    cl_ = cluster(kept)
+    strong_ = _strong_anchor(cl_, st1_, q)
+    want2 = (only is None) or bool(only & set(SOURCES2))
+    need2_ = want2 and not strong_ and (
+        (not cl_) or (not _structure_sources(cl_[0])) or cl_[0]["vision_votes"] == 0)
+    st2_ = {}
+    if need2_:
+        # t28：stage2 按探针各自预算（yolo 800ms，其余 400ms），并行跑；显式 --stage2-ms 时统一压到该值。
+        plan2 = [(n, b) for n, b in STAGE2_PLAN if only is None or n in only]
+        if opt.get("stage2_ms"):
+            plan2 = [(n, s2) for n, _b in plan2]
+        c2, st2_ = _run_par_map(T, plan2, win, q)
+        raw2 = [c for v in c2.values() for c in (v or [])]
+        kept2, veto2 = veto_names(q, raw2)
+        kept = kept + kept2
+        vetoed_ = vetoed_ + veto2
+        cl_ = cluster(kept)
+    return kept, cl_, st1_, st2_, vetoed_, need2_, strong_
+
+
 def resolve_v0(T, q, opt=None):
     opt = opt or {}
     t0 = _now()
@@ -788,49 +853,9 @@ def resolve_v0(T, q, opt=None):
     s1 = int(opt.get("stage1_ms") or STAGE1_MS)
     s2 = int(opt.get("stage2_ms") or STAGE2_MS)
 
-    def collect(only=None):
-        """跑两段（stage2 只在需要时）。only=("text",) → 只重跑那一路（t26-② 重感知不重跑整个 stage1）。
-        返回 (kept, cl, probes_st1, probes_st2, vetoed, need2, strong)。"""
-        only = set(only) if only else None
-        # ① l0 是缓存校验（ControlFromPoint 1–3ms + 字典读），放在 stage1 预算**之外**，
-        #    否则它自己就能把 60ms 吃穿，uia/web 直接被 skipped（生产会话实测 l0 172ms）。
-        c1, st1_ = {}, {}
-        if (only is None or "l0" in only) and "l0" in PROBES:
-            l0c, l0m = PROBES["l0"](T, win, q, s1)
-            st1_["l0"] = l0m
-            if l0c:
-                c1["l0"] = l0c
-        plan = [(n, b) for n, b in STAGE1_PLAN if only is None or n in only]
-        if opt.get("stage1_ms"):     # 显式 --stage1-ms 时压 uia/web 的独立预算（text 仍有自己的 900ms）
-            plan = [(n, int(opt["stage1_ms"])) if n in ("uia", "web") else (n, b) for n, b in plan]
-        if plan:
-            c1b, st1b = _run_par_map(T, plan, win, q)
-        else:
-            c1b, st1b = {}, {}
-        c1.update(c1b)
-        st1_.update(st1b)
-        raw = [c for v in c1.values() for c in (v or [])]
-        kept, vetoed_ = veto_names(q, raw)
-        cl_ = cluster(kept)
-        strong_ = _strong_anchor(cl_, st1_, q)
-        want2 = (only is None) or bool(only & set(SOURCES2))
-        need2_ = want2 and not strong_ and (
-            (not cl_) or (not _structure_sources(cl_[0])) or cl_[0]["vision_votes"] == 0)
-        st2_ = {}
-        if need2_:
-            # t28：stage2 按探针各自预算（yolo 800ms，其余 400ms），并行跑；显式 --stage2-ms 时统一压到该值。
-            plan2 = [(n, b) for n, b in STAGE2_PLAN if only is None or n in only]
-            if opt.get("stage2_ms"):
-                plan2 = [(n, s2) for n, _b in plan2]
-            c2, st2_ = _run_par_map(T, plan2, win, q)
-            raw2 = [c for v in c2.values() for c in (v or [])]
-            kept2, veto2 = veto_names(q, raw2)
-            kept = kept + kept2
-            vetoed_ = vetoed_ + veto2
-            cl_ = cluster(kept)
-        return kept, cl_, st1_, st2_, vetoed_, need2_, strong_
+    # 收集逻辑已提到模块级 _collect（见 resolve_v0 上方），这里只留下面的调用。
 
-    kept, cl, st1, st2, vetoed, need2, strong = collect()
+    kept, cl, st1, st2, vetoed, need2, strong = _collect(T, win, q, opt, s1, s2)
     verdict = decide(q, cl, {}, {"s1": s1, "s2": s2}, t0)
     # t33：structure 精确唯一命中时，vision 分歧只记录、不拦点。
     # 不覆盖 name_ambiguous（同名多处分不清点哪个）与 vision_only（根本没有 structure 证据）。
@@ -863,7 +888,7 @@ def resolve_v0(T, q, opt=None):
         else:
             reperceive_sources = sorted(best.get("votes") or {})
         only = tuple(n for n in reperceive_sources if n in PROBES) or None
-        kept_r, cl_r, st1_r, st2_r, veto_r, _n2, _s2 = collect(only=only)
+        kept_r, cl_r, st1_r, st2_r, veto_r, _n2, _s2 = _collect(T, win, q, opt, s1, s2, only=only)
         reperceive_count = 1
         v_r = decide(q, cl_r, {}, {"s1": s1, "s2": s2}, t0)
         b_r = _pick_cluster(cl_r, v_r)
@@ -883,9 +908,8 @@ def resolve_v0(T, q, opt=None):
 
     # 单源通过再叠一道形状闸：宽条/巨框不是图标，不敢单源放行
     if verdict["gate"] == "click" and verdict.get("single_source") and best:
-        _l, _t, _w, _h = best["rect"]
-        ar = _w / float(max(1, _h))
-        if not (12 <= _w <= 200 and 12 <= _h <= 200 and 0.3 <= ar <= 3.3):
+        _ok, _w, _h, _ar = _icon_shape(best["rect"])
+        if not _ok:
             verdict = {"gate": "refuse", "reason": "single_source_not_icon", "single_source": True,
                        "verify_after": False, "confidence_hint": verdict.get("confidence_hint"),
                        "detail": "唯一来源给的是 %dx%d 的宽条/巨框，不是图标尺寸，不敢单源放行" % (_w, _h)}

@@ -303,3 +303,91 @@ if __name__ == "__main__":
             bad += 1
     print("自测：%s" % ("失败 %d 条" % bad if bad else "全过"))
     sys.exit(1 if bad else 0)
+
+
+def reason_from_receipt(d):
+    """失败回执的 reason 兜底（2026-12-12，节点 1a12a1ca）。
+
+    只在这一种情况下被调用：回执 ok=false 且自己没写 reason。以前一律写 "failed"，
+    于是「窗口根本不在」「弧不存在」「页面路由没记录」「任务句柄过期」这些**目标不在现场**
+    的失败全被读成「执行失败」，判据与实际现场对不上（示例自证 14 条红就是这么来的）。
+    判据只读回执里已有的文本，一个字都不改写；命中不了仍落 "failed"。
+    """
+    _txt = " ".join(str(d.get(_k) or "") for _k in
+                    ("why", "error", "raw", "state_why", "detail", "hint", "msg"))
+    # 先分「坐标不对」和「目标不在」：坐标不对是调用方给错了点（bad_coords），
+    # 目标不在是名字找不到（target_missing）——两者读起来都是「没点到」，但改法完全不同。
+    for _h in ("坐标不在窗口", "算不出窗口", "不知道滚在哪"):
+        if _h in _txt:
+            return "bad_coords"
+    # 界面子系统自己抛了（UIA/COM 事件订户失效之类）：不是调用方给错参数，也不是名字找不到，
+    # 是「那边这次没应答」——按 no_response 落，重试通常就好（judge 侧 no_response 也在目标类里）。
+    for _h in ("COMError", "事件无法调用任何订户", "UIA provider", "uiautomation"):
+        if _h in _txt:
+            return "no_response"
+    for _h in ("解析失败", "找不到窗口", "没找到窗口", "没有这条弧", "没有这个任务",
+               "没记录这个页面的路由", "句柄无效或窗口已关闭", "没有同名",
+               "没有匹配", "不存在"):
+        if _h in _txt:
+            return "target_missing"
+    return "failed"
+
+
+HINTS = {
+    "empty_text": "补 --text <内容>（不能为空）",
+    "empty_keys": "补 --keys <键名>（如 {F5} 或 ^s）",
+    "focus_not_editable": "先 --name <输入框> 定位到可编辑控件再打字",
+    "window_minimized": "先恢复窗口（任务栏图标或 Alt+Tab）再重试",
+    "window_not_found": "用 --window <更精确标题>，或先 status/see 看当前有哪些窗口",
+    "not_on_window": "把目标窗口切前台，或补 --window 指定",
+    "use_cdp": "网页壳改走 CDP 名字层：find --by web，别走像素",
+    "no_display": "目标窗口可能最小化/已关，先恢复再试",
+    "bad_point": "补有效 --x --y 或 --name，坐标需落在窗口内",
+    "bad_dir": "--dir 只支持 up/down/left/right",
+    "text_unreadable": "目标字回读不到，换更清晰的窗口或先切前台",
+    "timeout": "目标没在预算内就位，加大 --budget-ms 或换窗口",
+    "rel_window_missing": "补 --window <目标窗口标题>，相对定位要有基准窗口",
+    "rel_window_dead": "基准窗口已关，重新打开后再定位",
+    "foreground_not_target": "先 --window <目标窗口> 切前台再发动作",
+    "idle_ge_4s": "刚有键鼠操作，等她停手满 4 秒再发",
+}
+
+
+# 2026-12-11（节点 208059c3）：next 是失败回执的契约字段，缺它等于回执说假话。
+# 认不出该建议什么时也必须给一句能动手的话——空串不许再出现在失败回执里。
+FALLBACK = ("先看回执的 why/error 字段，按提示补参数；仍不行跑 "
+                  "selfcheck --window <标题> 取一次诊断")
+
+
+def next_for(d):
+    """失败回执补 next：按 reason/code/why/error/hint 给一句「下一步能做什么」；认不出给兜底句。"""
+    reason = str(d.get("reason") or "")
+    code = str(d.get("code") or "")
+    why = str(d.get("why") or "")
+    error = str(d.get("error") or "")
+    hint = str(d.get("hint") or "")
+    blob = " ".join(x for x in (reason, code, why, error, hint) if x)
+    if d.get("stopped") or d.get("blocked"):
+        return "STOP 急停已触发，先确认原因并清 STOP 标记再重试"
+    if d.get("guard_step"):
+        return "守卫拦下，先看 guard_step 是哪一步、补齐参数/前置再重试"
+    if code == "owner_busy":
+        return "目标窗口正被别人操作，等她停手 4 秒再试"
+    if reason in HINTS:
+        return HINTS[reason]
+    if reason.startswith("handle_"):
+        return "句柄失效，用 find 重新定位，别复用旧 H1 句柄"
+    if "window_not_found" in code or "rel_window" in code:
+        return "用 --window <更精确标题>，或先 status/see 看当前窗口"
+    for k, hint2 in (("解析失败", "名字没解析出来，换更精确 --name 或加 --by uia"),
+                     ("窗口没定位", "用 --window <更精确标题> 定位窗口"),
+                     ("找不到窗口", "先 status/see 看当前窗口，再给精确标题"),
+                     ("请写更精确的名字", "换更精确 --name，或 --by uia 走 UIA 名字层"),
+                     ("缺坐标或坐标非法", "补 --x --y 或 --name 定位"),
+                     ("坐标越界", "给落在屏幕内的 --x --y，或 --name 按名字定位"),
+                     ("方向非法", "--dir 只支持 up/down/left/right")):
+        if k in blob:
+            return hint2
+    if hint:
+        return hint
+    return FALLBACK

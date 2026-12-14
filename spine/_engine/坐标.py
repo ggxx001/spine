@@ -42,6 +42,7 @@ BASE = _os_spine.environ.get("SPINE_HOME") or _os_spine.path.join(_os_spine.path
 
 自检：`python 坐标.py` 打印本机显示器清单、虚拟屏、自身完整性。
 """
+import contextlib  # 2026-12-14（十七层）：thread_pmv2 用 @contextlib.contextmanager
 import ctypes
 import os
 import sys
@@ -872,3 +873,55 @@ if __name__ == "__main__":
     if _argv and _argv[0] == "gate":
         sys.exit(_cli_gate(_argv[1:]))
     sys.exit(_selfcheck())
+
+
+@contextlib.contextmanager
+def thread_pmv2():
+    """临时把**当前线程**抬到 per-monitor v2，退出复位上一档。
+
+    2026-12-14（债 core-dpi-three-sites）：`_ev_rect_of` 与 `_ev_start_target` 原来各写一遍
+    `SetThreadDpiAwarenessContext(c_void_p(-4))` + 复位，抬档逻辑一模一样——收成这一处。
+    -4 是 DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 的伪句柄；进程级档位归 `坐标.ensure_aware`，
+      这里只动当前线程（跨线程无效），也只在「量/反查坐标」这种局部动作用。
+    `old` 可能是 0 / 无效句柄，**不能**用 `if old` 判；只要调用返回过就复位。
+    """
+    u32 = None
+    old = None
+    try:
+        import ctypes as _ct
+        u32 = _ct.windll.user32
+        old = u32.SetThreadDpiAwarenessContext(_ct.c_void_p(-4))
+    except Exception:
+        u32 = None
+        old = None
+    try:
+        yield
+    finally:
+        if u32 is not None and old is not None:
+            try:
+                import ctypes as _ct2
+                u32.SetThreadDpiAwarenessContext(_ct2.c_void_p(old))
+            except Exception:
+                pass
+
+
+def win_exe_full(hwnd):
+    """窗口所属进程的 exe 全路径 + 修改时间 → 身份里的 build。
+    为什么需要 build：pid/hwnd 只能证明「这个进程还活着」；exe 被换掉（重装 / 更新 /
+    同名替身）时 pid 可能照样对得上，build 会变。返回 (path, pid, mtime)。
+
+    2026-12-14（债 core-exe-name-clones）：取 pid/exe 的实现搬进 坐标（`pid_of_hwnd` /
+    `exe_path_of_pid`），这里只剩「加 mtime」这一步。
+    """
+    import 坐标 as _C
+    pid = _C.pid_of_hwnd(hwnd)
+    if not pid:
+        return "", 0, 0.0
+    path = _C.exe_path_of_pid(pid)
+    if not path:
+        return "", pid, 0.0
+    try:
+        mt = os.path.getmtime(path)
+    except Exception:
+        mt = 0.0
+    return path, pid, mt
