@@ -121,12 +121,9 @@ def grab_array():
     return np.array(img.convert("RGB"))
 
 
-def client_roi(x, y):
-    """点击点所在顶层窗口的客户区 (x0,y0,x1,y1)，物理像素。2026-12-14（act-handeye-god-module 十三层）
-
-    实现搬进 窗口表.client_roi（ctypes 几何 + 取不到时退整屏）；这里留同名转发，调用点未动。
-    """
-    return 窗口表.client_roi(x, y)
+# client_roi 已彻底搬到 抓屏.client_roi（十三层搬进窗口表、十四层挪到抓屏、十五层删掉本模块转发）。
+# 本模块内部两个调用点（:536 / :1081）已改成 抓屏.client_roi——不再留同名转发，
+# 免得三处同名各是不同 __module__，读回执的人分不清哪个是真身。
 
 
 
@@ -533,7 +530,7 @@ def click_checked(x, y):
     e0 = _epoch()
     roi, roi_src, win_title = (None, "", "")
     if region:
-        roi, roi_src, win_title = client_roi(x, y)
+        roi, roi_src, win_title = 抓屏.client_roi(x, y)
         before = grab_array()
         if before is None:
             return False, "grab_failed：点前截图失败（已重试 1 次 + 降级主屏），这一跳没动手也没判"
@@ -1078,7 +1075,7 @@ def main():
             after = capture()
             # 2026-11-25（t29-2）：判据从「整屏 1%」改成「ROI 面积占比」——整屏 1% 在 2560x1368 上
             # 是 35020px 阈值，600x400 里的 1680px 真变化永远判不到（t5 B 类 0/30 的根）。
-            _roi, _rsrc, _rwin = client_roi(cx, cy)
+            _roi, _rsrc, _rwin = 抓屏.client_roi(cx, cy)
             changed, _ci = changed_coarse_roi(before, after, _roi)
             _ci.update({"roi_src": _rsrc, "window": _rwin})
             log("屏幕变化(roi): " + json.dumps(_ci, ensure_ascii=False))

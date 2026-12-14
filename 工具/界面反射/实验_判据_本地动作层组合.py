@@ -32,7 +32,7 @@ def run():
     for i in range(N):
         cls = ["A", "B", "C"][i % 3]; truth = (cls == "B")
         x, y = PTS[cls]
-        roi, src, win = h.client_roi(x, y)
+        roi, src, win = h.抓屏.client_roi(x, y)
         before = h.grab_array()
         t0 = time.time()
         rc, out = motor.run_cli(["-Action", "click", "-X", str(x), "-Y", str(y)])
