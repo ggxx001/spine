@@ -675,10 +675,17 @@ def fail_snap():
     except Exception:
         pass
     try:
-        from PIL import ImageGrab
+        # 2026-12-14 core-monolith-scope-creep 第三十六层：改调 抓屏（唯一实现），
+        # 不再自己 from PIL import ImageGrab 另抓一遍——那样拿不到 抓屏 的坐标规整与
+        # 全黑保护，也绕过了 _norm_box。抓屏.抓成PIL(None) = 整屏。
+        # 注意 抓屏.抓 的 img 是 ndarray，要 PIL 得用 抓成PIL。
+        import 抓屏 as _GR
         os.makedirs(FAIL_DIR, exist_ok=True)
         p = os.path.join(FAIL_DIR, time.strftime("%Y%m%d-%H%M%S") + "-" + str(_T.get("verb") or "x") + ".png")
-        ImageGrab.grab(all_screens=True).save(p)
+        _im = _GR.抓成PIL(None)
+        if _im is None:
+            return None
+        _im.save(p)
         return os.path.relpath(p, BASE).replace("\\", "/")
     except Exception:
         return None
