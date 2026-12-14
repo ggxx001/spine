@@ -271,3 +271,25 @@ def _main(argv):
 
 if __name__ == "__main__":
     sys.exit(_main(sys.argv[1:]))
+
+
+
+def apply_schema_check(d):
+    """SPINE_SCHEMA_CHECK=1 时才做全量校验；默认只注入字段、不拖慢热路径。
+
+    2026-12-14（债 core-monolith-scope-creep 二十一层）：从 脊髓统 搬来，原 _receipt_schema_check。
+    开关口径只认本模块的 check_enabled()（ENV_CHECK + CHECK_ENABLED_VALUES），不再内联一份。
+    校验失败不吞：把 schema_error + 字段名写进回执，回执照旧返回。
+    """
+    try:
+        if not check_enabled():
+            return
+    except Exception:
+        return
+    try:
+        _errs = validate(d)
+    except Exception as _e:
+        _errs = [{"field": None, "error": "validator_error: %s" % str(_e)[:160]}]
+    if _errs:
+        d["schema_error"] = _errs[:20]
+        d["schema_error_fields"] = [x.get("field") for x in _errs if x.get("field")][:20]

@@ -7708,29 +7708,12 @@ def _receipt_api_version():
 
 
 def _receipt_schema_check(d):
-    """SPINE_SCHEMA_CHECK=1 时才做全量校验；默认只注入字段、不拖慢热路径。
-    校验失败不吞：把 schema_error + 字段名写进回执，回执照旧返回。
-
-    2026-12-14（债 core-schema-switch-duplicated）：开关口径只认 回执.check_enabled()
-    （ENV_CHECK + CHECK_ENABLED_VALUES），这里不再内联一份 ("1","true","yes","on")——
-    两处口径一旦分叉就会出现「开关说开、校验没跑」。
-    """
+    """2026-12-14（二十一层）：实现搬进 回执.apply_schema_check；这里留转发，调用点未动。"""
     try:
         import 回执 as _R
     except Exception:
         return
-    try:
-        if not _R.check_enabled():
-            return
-    except Exception:
-        return
-    try:
-        _errs = _R.validate(d)
-    except Exception as _e:
-        _errs = [{"field": None, "error": "validator_error: %s" % str(_e)[:160]}]
-    if _errs:
-        d["schema_error"] = _errs[:20]
-        d["schema_error_fields"] = [x.get("field") for x in _errs if x.get("field")][:20]
+    return _R.apply_schema_check(d)
 
 
 def _receipt_point(d):
