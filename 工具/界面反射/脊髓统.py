@@ -3839,7 +3839,7 @@ def _ctrl_at_deepest(x, y, depth=6):
     列表容器/首项，不是 (x,y) 真正压着的那一项——导致 control_before == control_after 的假失败。
     2026-11-29：Unity 窗口（类名 Engine）没有 UIA 树，GetChildren/GetNextSibling 每次 0.2~0.5s，
     一次 drag 四趟白等 2.3s——先按类名短路，直接返回 None（判定本来也只会得到 WindowControl）。"""
-    if _CUR_WIN_CLASS in _UIA_SKIP_CLASSES or _class_at_point(x, y) in _UIA_SKIP_CLASSES:
+    if _getg("_CUR_WIN_CLASS") in _UIA_SKIP_CLASSES or _class_at_point(x, y) in _UIA_SKIP_CLASSES:
         return None
     u = _uia()
     c = u.ControlFromPoint(int(x), int(y))
@@ -3859,7 +3859,7 @@ def control_chain_at(x, y, depth=6):
     2026-11-22（#cddedc）：单看最深一层会被按钮里的 Text 标签骗（点按钮最深是 TextControl:7，
     而焦点落在 ButtonControl:七）；单看最浅一层会把容器里换项当成「没变」。
     判定要用整条链——焦点只要落在这条链上就算点中，链变了就算身份变了。"""
-    if _CUR_WIN_CLASS in _UIA_SKIP_CLASSES or _class_at_point(x, y) in _UIA_SKIP_CLASSES:
+    if _getg("_CUR_WIN_CLASS") in _UIA_SKIP_CLASSES or _class_at_point(x, y) in _UIA_SKIP_CLASSES:
         return []
     try:
         u = _uia()
