@@ -12733,7 +12733,7 @@ def _main_impl(argv=None):
                 if _gc.get(_k) is not None:
                     _d6[_k] = _gc[_k]
             if _getg("_RES_CLICK"):
-                _d6["resolved"] = _RES_CLICK
+                _d6["resolved"] = _getg("_RES_CLICK")
             _d6["channel"] = "cdp" if ((_getg("_RES_CLICK") or {}).get("by") == "web") else "win32"
             _attach_handle(_d6)
             return 0, json.dumps(_d6, ensure_ascii=False)
@@ -13298,7 +13298,7 @@ def _main_impl(argv=None):
         except Exception as _es:
             d6["sample"] = {"err": str(_es)[:80]}
         if _getg("_RES_CLICK"):
-            d6["resolved"] = _RES_CLICK
+            d6["resolved"] = _getg("_RES_CLICK")
         _attach_handle(d6)
         # 2026-12-05 fix-4（复审 minor 4）：click 以前不看 ok 直接把动作层 rc 返回，
         # type/menu 却在 ok=false 时返回 9——同一份 ok=false 在 CLI 层语义不一致。
