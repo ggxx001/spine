@@ -10700,6 +10700,22 @@ _QUICK_DISPATCH = (
 )
 
 
+def _click_fail(msg, reason="", **extra):
+    """click 的失败出口（2026-12-14，core-main-impl-god-if 八层）。
+
+    现状：click 分支里有 4 处各手拼 `return 2, json.dumps({"ok": False, "why": ...})`，
+    有的带 `reason`、有的带 `source`/`score`/`what`——形状不一致，读回执的一方要挨个试键。
+
+    这里先立唯一构造点，**不改既有 4 处**（它们各自嵌在不同早退分支里，逐个换要重新确认
+    变量在作用域内）。新加的失败出口一律走它：`ok` 与 `why` 一定有，`reason` 给了才写，其余透传。
+    """
+    d = {"ok": False, "why": msg}
+    if reason:
+        d["reason"] = reason
+    d.update(extra)
+    return 2, json.dumps(d, ensure_ascii=False)
+
+
 def _main_impl(argv=None):
     global MODE, _DRY_OB
     # 2026-11-22（独立验收 #222403 实测发现）：这里以前**没**设 DPI awareness。
