@@ -4889,9 +4889,24 @@ def guard_common(cx, cy, want_win, rel=False, allow_covering=False, verb="click"
             d.setdefault("guard_step", step)
         if phase != "start":
             d["phase"] = phase
+        # 2026-12-14：把「遮挡判定拿到的排除集」记进回执。
+        # 为什么：skip_hwnd/skip_set/same_pid 三个 keyword 决定「目标窗口自己算不算遮挡」，
+        # 取错句柄会让真遮挡静默漏判，而测试只看 rc/guard_step 看不出来。这里把三个值
+        # 原样透出，让 C 系用例能断言「排除集确实是目标窗口」。
+        try:
+            d.setdefault("guard_skip", {"hwnd": int(_hw_t or 0),
+                                        "ancestors_n": len(_skip_set or ()),
+                                        "same_pid": _skip_pid})
+        except Exception:
+            pass
         return code, d
 
     would_focus = None
+    # 2026-12-14：_ret 会读这三个（见 _ret 内 guard_skip）——必须在任何 _ret 调用之前有值，
+    # 否则 :4890 之前那些「缺 --window / 让位闸」早退会 NameError。
+    _hw_t = 0
+    _skip_set = None
+    _skip_pid = None
     _fg_empty_ok = False   # 2026-11-29：前台为空、但落点命中目标 → 按「点得到」放行（不是真抢到前台）
     if want_win and not (verb == "drag" and phase == "end"):
         _fg0 = fg_title() or ""
@@ -5000,7 +5015,8 @@ def guard_common(cx, cy, want_win, rel=False, allow_covering=False, verb="click"
     dismissed = None
     _hw_t = _hwnd_for_title(want_win) if want_win else 0
     _skip_set = _ancestors(_hw_t) if _hw_t else None
-    cover = None if allow_covering else _covering_popup(cx, cy, skip_hwnd=_hw_t, skip_set=_skip_set, same_pid=_hwnd_pid(_hw_t) if _hw_t else None)
+    _skip_pid = _hwnd_pid(_hw_t) if _hw_t else None
+    cover = None if allow_covering else _covering_popup(cx, cy, skip_hwnd=_hw_t, skip_set=_skip_set, same_pid=_skip_pid)
     if cover:
         if has("--dismiss"):
             if _dry:

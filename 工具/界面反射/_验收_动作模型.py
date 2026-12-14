@@ -690,8 +690,13 @@ else:
         why = str(d.get("why") or "")
         check("C6", "弹窗盖住落点时先说「挡住」，不说「坐标不在窗口」（优先级前置，guard_step=no_covering_popup）",
               rc == 2 and "挡住" in why and "坐标不在窗口" not in why
-              and d.get("guard_step") == "no_covering_popup",
-              "rc=%s step=%r why=%r" % (rc, d.get("guard_step"), why[:130]))
+              and d.get("guard_step") == "no_covering_popup"
+              # 2026-12-14：遮挡判定的排除集必须就是目标窗口——guard_offline 把
+              # _hwnd_for_title 打了桩回 hwnd=0，所以这里期望 hwnd=0、无祖先集、无同 pid。
+              # 这条把回执里新加的 guard_skip 用起来：将来 _hw_t 取错窗口，这里就红。
+              and d.get("guard_skip") == {"hwnd": 0, "ancestors_n": 0, "same_pid": None},
+              "rc=%s step=%r skip=%r why=%r"
+              % (rc, d.get("guard_step"), d.get("guard_skip"), why[:110]))
     except Exception as e:
         check("C6", "弹窗覆盖优先于落点归属", False, "异常：%r" % (e,))
 
