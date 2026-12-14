@@ -2496,3 +2496,60 @@ if __name__ == "__main__":
                 _H.end()
         except Exception:
             pass
+
+
+DANGER_SKIP_KEYS = ("title", "notes", "note", "post_note", "desc", "why", "hint",
+                     "business", "id", "post", "expect", "assert")
+
+
+def macro_danger(chain):
+    """扫链里**所有替换后会被发出去**的字符串叶子，params.*.default 一并扫。
+
+    2026-12-10 fix-1（复审 C2）：原来只扫 steps[].text/arc/verb、steps[].args、ops 的
+    五个键，而 `{{t}}` 是**之后**才被替换的（宏.py:1154-1158 `_merge_params` → `_ph_fill`）：
+    闸看到的是 "{{t}}"，默认值或 --set 给的「发布视频」在替换后才出现，闸已经放行了。
+    这里改成递归扫整条 chain 的字符串（含 params 默认值），命中就在替换之前拦下；
+    替换之后再扫一遍由 宏.py 的同一份词表负责（那条路连 脊髓统 的闸都不经过）。
+    """
+    try:
+        import 恢复 as _R
+        words = tuple(getattr(_R, "DANGER_WORDS", ()) or ())
+    except Exception:
+        words = ("发布", "提交", "支付", "下单", "登录", "删除")
+    hits, seen = [], set()
+
+    def _one(val, path):
+        s = val.strip()
+        if not s:
+            return
+        for w in words:
+            if w in s:
+                k = (path, w, s[:60])
+                if k not in seen:
+                    seen.add(k)
+                    hits.append({"step": None, "path": path, "field": path,
+                                 "word": w, "text": s[:60]})
+                break
+
+    def _walk(o, path):
+        if isinstance(o, str):
+            _one(o, path)
+        elif isinstance(o, dict):
+            for k, v in o.items():
+                if str(k) in DANGER_SKIP_KEYS:
+                    continue
+                _walk(v, "%s.%s" % (path, k) if path else str(k))
+        elif isinstance(o, list):
+            for i, v in enumerate(o, 1):
+                _walk(v, "%s[%d]" % (path, i))
+
+    _walk(chain, "")
+    # 命中的路径里带 steps[N]，把步号填回 step 字段（保持旧回执字段仍在）
+    for h in hits:
+        p = h.get("path") or ""
+        if p.startswith("steps[") and "]" in p:
+            try:
+                h["step"] = int(p[len("steps["):p.index("]")])
+            except Exception:
+                pass
+    return hits, words
