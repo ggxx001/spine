@@ -2421,9 +2421,23 @@ def _arg_spec_table():
 
 def _verb_of_argv():
     """当前这条命令的动词（`_main_impl` 失败时兜底，也供默认值查询用）。
-    `python 脊髓统.py --help` 这种**没动词**的调用返回空串——不能把 `--help` 当动词。"""
-    if len(sys.argv) > 1 and not str(sys.argv[1]).startswith("-"):
-        return sys.argv[1]
+    `python 脊髓统.py --help` 这种**没动词**的调用返回空串——不能把 `--help` 当动词。
+
+    2026-12-14 债（千问审查 B3）：原来只读 `sys.argv`。而 `main(argv)` 注入时
+    走的是 `_VP.set_src(argv)`，它按自己的注释「只影响本模块的取值/有/解析/位置」，
+    脊髓统里直接读 `sys.argv` 的手扫点不在范围内——于是
+    `main(['spine.py','click'])`（进程 argv 是 `find`）真执行 click，
+    回执的 `verb` 却标成 `find`，下游 `验收` 也挂到 find 上。
+    改成：注入源在就先读它，否则退回 `sys.argv`（旧行为一字不变）。
+    """
+    av = _VP.src()
+    if av is None:
+        av = sys.argv
+    try:
+        if len(av) > 1 and not str(av[1]).startswith("-"):
+            return str(av[1])
+    except TypeError:
+        pass
     return ""
 
 
@@ -13668,6 +13682,15 @@ def main(argv=None):
     """
     argv = sys.argv if argv is None else argv
     _t0 = time.time()
+    # 2026-12-14 债（千问审查 B3，第二半）：回执的 verb 从这里**显式**传给 _receipt_wrap。
+    # 原来靠 `_receipt_cmd()` 现场读 argv，而它在 finally 的 `_VP.set_src(None)` **之后**才跑——
+    # 注入的 argv 那时已经清掉，回执就标成真实进程的动词（`main(['spine.py','click'])`
+    # 执行 click、回执却写 find）。`_receipt_wrap` 本来就有 cmd 参数，只是没人传。
+    try:
+        _cmd_main = (str(argv[1]) if len(argv) > 1 and not str(argv[1]).startswith("-")
+                     else "status")
+    except Exception:
+        _cmd_main = "status"
     _rec_depth = len(_REC_PENDING)
     try:
         rc, blob = _main_impl(argv)
@@ -13721,7 +13744,11 @@ def main(argv=None):
     # find 回执本身没有 matched 字段，验查找 会退到 candidates / rect / action 上取证据，
     # 一条都取不到 → 严格_至少命中 判 0 → 红。
     try:
-        _cmd0 = (sys.argv[1] if len(sys.argv) > 1 else "").strip().lower()
+        # 2026-12-14 债（千问审查 B3）：这里原来读 `sys.argv`，而同一个 main() 开头
+        # 已经 `argv = sys.argv if argv is None else argv`（:13669）。于是
+        # `main(['spine.py','status'])` 这种注入调用里，`:13680` 拿到注入的 cmd，
+        # 这一行却拿到**真实进程**的 sys.argv——参数闸回执的 `验收` 就挂到了错的动词上。
+        _cmd0 = (argv[1] if len(argv) > 1 else "").strip().lower()
     except Exception:
         _cmd0 = ""
     if _cmd0 and _cmd0 != "find":
@@ -13780,7 +13807,8 @@ def main(argv=None):
     except Exception:
         pass
     try:
-        return rc, _receipt_wrap(rc, blob, elapsed_ms=int((time.time() - _t0) * 1000))
+        return rc, _receipt_wrap(rc, blob, cmd=_cmd_main,
+                                 elapsed_ms=int((time.time() - _t0) * 1000))
     except Exception as e:
         try:
             sys.stderr.write("[receipt] 包装失败，补最小契约头后返回：%s\n" % str(e)[:200])
