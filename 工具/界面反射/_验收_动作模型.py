@@ -632,7 +632,8 @@ def unpatch_all():
 
 def guard_offline(fg="记事本 - 验收.txt", landed="计算器", idle=999.0, cover=None,
                   argv_extra=(), x=P[0], y=P[1], want="记事本", allow_covering=False,
-                  rel=False, hwnd=0, focus_rec=None, ancestors=(), hw_pid=None, cover_rec=None):
+                  rel=False, hwnd=0, focus_rec=None, ancestors=(), hw_pid=None, cover_rec=None,
+                  elev="real"):
     """离线跑一次 guard_common。
 
     2026-12-14：`ancestors` / `hw_pid` 是给「目标窗口有祖先链、且有 pid」这条路径准备的——
@@ -654,8 +655,22 @@ def guard_offline(fg="记事本 - 验收.txt", landed="计算器", idle=999.0, c
         patch("_hwnd_for_title", lambda t, **k: hwnd)
         patch("_ancestors", lambda h, **k: tuple(ancestors))
         patch("_hwnd_pid", lambda h, **k: hw_pid)
+        # 2026-12-14：提权闸真身在 坐标.elevation_gate_hwnd（不是 脊髓统._hwnd_pid），
+        # 夹具里 patch 前者才管用。elev="real" 表示不干预；传 None 表示「判不出」→ 放行。
+        if elev != "real":
+            _xy = getattr(spine, "_XY", None)
+            if _xy is not None and hasattr(_xy, "elevation_gate_hwnd"):
+                _saved_eg = _xy.elevation_gate_hwnd
+                _xy.elevation_gate_hwnd = lambda h, **k: elev
         return spine.guard_common(x, y, want, rel=rel, allow_covering=allow_covering, verb="click")
     finally:
+        try:
+            if elev != "real":
+                _xy2 = getattr(spine, "_XY", None)
+                if _xy2 is not None and "_saved_eg" in dir():
+                    _xy2.elevation_gate_hwnd = _saved_eg
+        except Exception:
+            pass
         unpatch_all()
         sys.argv = saved_argv
 
@@ -722,7 +737,8 @@ else:
     # C8：逃逸口 --allow-covering 能放行被弹窗盖住的落点
     try:
         _cov = {"title": "保存修改？", "cls": "#32770", "pid": 4321, "rect": [800, 500, 1200, 800], "allowed": False}
-        rc, d = guard_offline(landed="记事本 - 验收.txt", cover=_cov, allow_covering=True)
+        rc, d = guard_offline(landed="记事本 - 验收.txt", cover=_cov, allow_covering=True,
+                              hw_pid=4242, elev=None)
         check("C8", "逃逸口：--allow-covering 放行被弹窗盖住的落点（rc=0，covering=None）",
               rc == 0 and "cx" in d and d.get("covering") is None,
               "rc=%s keys=%s" % (rc, list(d)[:6]))
@@ -788,8 +804,11 @@ else:
     # C12（t5 F7）：--dry 时目标不在前台也不抢前台，只回报 would_focus
     try:
         _fr = []
-        rc, d = guard_offline(fg="计算器", landed="记事本 - 验收.txt", idle=1.0,
-                              argv_extra=("--dry",), focus_rec=_fr)
+        # 2026-12-14：原来 idle=1.0，让位闸（idle_ge_4s）先把它拦了，
+        # 于是 rc=2、would_focus=None——测到的不是「干跑不抢前台」而是「她正在用键鼠」。
+        # C12 的前提是「让位闸放行」，所以 idle 必须 >= 4s。
+        rc, d = guard_offline(fg="计算器", landed="记事本 - 验收.txt", idle=5.0,
+                              argv_extra=("--dry",), focus_rec=_fr, hw_pid=4242, elev=None)
         check("C12", "--dry 目标不在前台：不调 focus_window（不抢前台），回执 would_focus",
               rc == 0 and not _fr and bool(d.get("would_focus")),
               "rc=%s focus_calls=%r would_focus=%r" % (rc, _fr, d.get("would_focus")))
