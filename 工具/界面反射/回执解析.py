@@ -328,3 +328,63 @@ def reason_from_receipt(d):
         if _h in _txt:
             return "target_missing"
     return "failed"
+
+
+HINTS = {
+    "empty_text": "补 --text <内容>（不能为空）",
+    "empty_keys": "补 --keys <键名>（如 {F5} 或 ^s）",
+    "focus_not_editable": "先 --name <输入框> 定位到可编辑控件再打字",
+    "window_minimized": "先恢复窗口（任务栏图标或 Alt+Tab）再重试",
+    "window_not_found": "用 --window <更精确标题>，或先 status/see 看当前有哪些窗口",
+    "not_on_window": "把目标窗口切前台，或补 --window 指定",
+    "use_cdp": "网页壳改走 CDP 名字层：find --by web，别走像素",
+    "no_display": "目标窗口可能最小化/已关，先恢复再试",
+    "bad_point": "补有效 --x --y 或 --name，坐标需落在窗口内",
+    "bad_dir": "--dir 只支持 up/down/left/right",
+    "text_unreadable": "目标字回读不到，换更清晰的窗口或先切前台",
+    "timeout": "目标没在预算内就位，加大 --budget-ms 或换窗口",
+    "rel_window_missing": "补 --window <目标窗口标题>，相对定位要有基准窗口",
+    "rel_window_dead": "基准窗口已关，重新打开后再定位",
+    "foreground_not_target": "先 --window <目标窗口> 切前台再发动作",
+    "idle_ge_4s": "刚有键鼠操作，等她停手满 4 秒再发",
+}
+
+
+# 2026-12-11（节点 208059c3）：next 是失败回执的契约字段，缺它等于回执说假话。
+# 认不出该建议什么时也必须给一句能动手的话——空串不许再出现在失败回执里。
+FALLBACK = ("先看回执的 why/error 字段，按提示补参数；仍不行跑 "
+                  "selfcheck --window <标题> 取一次诊断")
+
+
+def next_for(d):
+    """失败回执补 next：按 reason/code/why/error/hint 给一句「下一步能做什么」；认不出给兜底句。"""
+    reason = str(d.get("reason") or "")
+    code = str(d.get("code") or "")
+    why = str(d.get("why") or "")
+    error = str(d.get("error") or "")
+    hint = str(d.get("hint") or "")
+    blob = " ".join(x for x in (reason, code, why, error, hint) if x)
+    if d.get("stopped") or d.get("blocked"):
+        return "STOP 急停已触发，先确认原因并清 STOP 标记再重试"
+    if d.get("guard_step"):
+        return "守卫拦下，先看 guard_step 是哪一步、补齐参数/前置再重试"
+    if code == "owner_busy":
+        return "目标窗口正被别人操作，等她停手 4 秒再试"
+    if reason in HINTS:
+        return HINTS[reason]
+    if reason.startswith("handle_"):
+        return "句柄失效，用 find 重新定位，别复用旧 H1 句柄"
+    if "window_not_found" in code or "rel_window" in code:
+        return "用 --window <更精确标题>，或先 status/see 看当前窗口"
+    for k, hint2 in (("解析失败", "名字没解析出来，换更精确 --name 或加 --by uia"),
+                     ("窗口没定位", "用 --window <更精确标题> 定位窗口"),
+                     ("找不到窗口", "先 status/see 看当前窗口，再给精确标题"),
+                     ("请写更精确的名字", "换更精确 --name，或 --by uia 走 UIA 名字层"),
+                     ("缺坐标或坐标非法", "补 --x --y 或 --name 定位"),
+                     ("坐标越界", "给落在屏幕内的 --x --y，或 --name 按名字定位"),
+                     ("方向非法", "--dir 只支持 up/down/left/right")):
+        if k in blob:
+            return hint2
+    if hint:
+        return hint
+    return FALLBACK
