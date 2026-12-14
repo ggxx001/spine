@@ -1149,9 +1149,9 @@ else:
         _base = _Im.fromarray(_np.zeros((60, 60, 3), _np.uint8))
         _after = _base.copy()
         if pixel_changed:
-            _arr = _np.zeros((60, 60, 3), _np.uint8)
-            _arr[20:40, 20:40] = 255
-            _after = _Im.fromarray(_arr)
+            # 整帧全白：_img_diff 比的是 _near_thumb_box 限定的 near 区域，不是整窗，
+            # 局部白块可能落在 near 之外。全帧变化保证 near 区域一定也变。
+            _after = _Im.fromarray(_np.full((60, 60, 3), 255, _np.uint8))
         _frames = [_base, _after]
 
         def _fake_snap(hwnd=None):
