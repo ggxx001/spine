@@ -1230,10 +1230,19 @@ def _e2e_probe(service_dir=None, auth_file="on"):
              "--state-file", os.path.join(tmp, "state.json"),
              "--interrupt-log", os.path.join(tmp, "interrupt.log"),
              "--log-file", os.path.join(tmp, "service.log")],
-            cwd=work, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            cwd=work, env=env, stdout=subprocess.DEVNULL,
+            # 2026-12-14：stderr 原来也丢进 DEVNULL，服务起不来时拿不到真异常，只能看到
+            # 「25 秒没起来」。改成落到 work 目录的 _stderr.log，失败时报错里带上它的尾巴。
+            stderr=io.open(os.path.join(work, "_stderr.log"), "wb"),
             creationflags=creationflags)
         if not _wait_port(port, time.time() + 25):
-            raise RuntimeError("服务 25 秒内没起来（端口 %d）" % port)
+            _tail = ""
+            try:
+                _tail = io.open(os.path.join(work, "_stderr.log"), encoding="utf-8",
+                                errors="replace").read()[-1500:]
+            except Exception:
+                pass
+            raise RuntimeError("服务 25 秒内没起来（端口 %d）\n--- stderr 尾 ---\n%s" % (port, _tail))
 
         # 2026-12-13（修债 fix-pins）：`auth_mode()` 有 2 秒缓存，而启动期的 `_auth_read()`
         # 会把「从文件读到的值」写进 `_AUTH_CACHE`。如果一上来就量，量到的是启动缓存里的
@@ -3753,15 +3762,23 @@ _SEC = ["static"]
 _SEG = {"static": [], "selfprove": [], "runtime": []}
 
 
+FAILS = []   # 模块级总账：_f() 在模块层，main() 里的 fails 是局部，两者不能靠裸名共享
+
+
 def _f(why):
-    """记一条失败：既进总账（fails），也进当前段账。"""
-    fails.append(why)
+    """记一条失败：既进总账（FAILS，与 main 里那个 fails 是同一对象），也进当前段账。
+
+    2026-12-14：`fails` 原来直接裸引用——`_f` 在模块层、`fails` 在 main() 里，
+    第一次触发就是 `NameError: name 'fails' is not defined`（gun missed 那条路径刚踩到）。
+    """
+    FAILS.append(why)
     _SEG[_SEC[0]].append(why)
 
 
 def main():
     src = io.open(SERVICE, encoding="utf-8").read()
-    fails = []
+    del FAILS[:]
+    fails = FAILS          # 同一列表对象：_f() 往里加，main() 读到的就是它
 
     print("[1] 真源码：结构性守卫（gate 必须是纯鉴权，业务分支全在 gate 之后）")
     bad = check(src)
