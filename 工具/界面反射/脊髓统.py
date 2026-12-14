@@ -84,6 +84,7 @@ import 抓屏  # 2026-12-13（sense-screenshot-three-impls）：抓屏唯一实�
 import 画面差  # 2026-12-14 债 core-pixel-diff-clones：像素差判据只此一份
 import 日志  # 2026-12-14（core-log-file-two-writers-no-rotation）：反射日志.txt 的唯一写入口（叶子模块，带轮转、认 SPINE_LOG_FILE）
 import 动词参数 as _VP  # 2026-12-13（core-argv-side-parsers）：CLI 参数的唯一解析入口（叶子模块）
+import 窗口表  # 2026-12-14（core-monolith-scope-creep 四层）：窗口归属判据 point_hits_window 的家
 
 # ==== 脊髓控制台 v2（2026-11-22）：结构化轨迹 / 失败归类 / 模型开关 / 动作编排 ====
 # 轨迹是**给界面看的**：每次动作落一条 JSONL，带每个阶段的耗时与结果；
@@ -2671,57 +2672,9 @@ _FOCUS_EMPTY_OK = False   # 2026-11-29：这次置前是「前台为空、按落
 
 
 def _point_hits_window(hwnd, title):
-    """前台为空时的替代判据：目标可见、没最小化、它的中心点落下去命中的就是它自己。
-    不看 GetForegroundWindow（那时它恒为 0），只看「点得到吗」。UWP 会包一层
-    ApplicationFrameHost，所以从命中窗口往上爬几层，比标题也比进程。"""
-    try:
-        import ctypes
-        from ctypes import wintypes
-        u = ctypes.windll.user32
-        h = ctypes.c_void_p(int(hwnd))
-        if not hwnd or not u.IsWindow(h):
-            return False, "句柄无效"
-        if not u.IsWindowVisible(h):
-            return False, "窗口不可见"
-        if u.IsIconic(h):
-            return False, "窗口最小化"
-        r = wintypes.RECT()
-        if not u.GetWindowRect(h, ctypes.byref(r)):
-            return False, "拿不到窗口矩形"
-        px, py = (r.left + r.right) // 2, (r.top + r.bottom) // 2
-        u.WindowFromPoint.argtypes = [wintypes.POINT]
-        u.WindowFromPoint.restype = ctypes.c_void_p
-        u.GetAncestor.argtypes = [ctypes.c_void_p, wintypes.UINT]
-        u.GetAncestor.restype = ctypes.c_void_p
-        hit = u.WindowFromPoint(wintypes.POINT(px, py))
-        if not hit:
-            return False, "落点没有窗口"
-
-        def _wtitle(hh):
-            n = u.GetWindowTextLengthW(ctypes.c_void_p(int(hh)))
-            if not n:
-                return ""
-            b = ctypes.create_unicode_buffer(n + 1)
-            u.GetWindowTextW(ctypes.c_void_p(int(hh)), b, n + 1)
-            return b.value
-
-        def _pid(hh):
-            p = wintypes.DWORD()
-            u.GetWindowThreadProcessId(ctypes.c_void_p(int(hh)), ctypes.byref(p))
-            return int(p.value)
-
-        cur, seen = hit, 0
-        while cur and seen < 8:
-            t = _wtitle(cur)
-            if title.lower() in t.lower():
-                return True, "中心点命中 %r" % t[:30]
-            cur = u.GetAncestor(cur, 1)   # GA_PARENT
-            seen += 1
-        if _pid(hit) and _pid(hit) == _pid(hwnd):
-            return True, "中心点命中同进程窗口"
-        return False, "中心点落在 %r 上" % (_wtitle(hit)[:30] or "无标题窗口")
-    except Exception as e:
-        return False, "判定异常：%s" % str(e)[:60]
+    """前台为空时的替代判据。2026-12-14（core-monolith-scope-creep 四层）实现已搬进
+    窗口表.point_hits_window（只依赖 ctypes，不碰 argv）；这里留同名转发，调用点未动。"""
+    return 窗口表.point_hits_window(hwnd, title)
 
 
 def _spec_hwnd(want):

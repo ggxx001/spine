@@ -450,3 +450,57 @@ if __name__ == "__main__":
                                           w["title"][:60]))
     if "--json" in sys.argv:
         print(json.dumps(ws, ensure_ascii=False, indent=1))
+
+
+def point_hits_window(hwnd, title):
+    """前台为空时的替代判据：目标可见、没最小化、它的中心点落下去命中的就是它自己。
+    不看 GetForegroundWindow（那时它恒为 0），只看「点得到吗」。UWP 会包一层
+    ApplicationFrameHost，所以从命中窗口往上爬几层，比标题也比进程。"""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        u = ctypes.windll.user32
+        h = ctypes.c_void_p(int(hwnd))
+        if not hwnd or not u.IsWindow(h):
+            return False, "句柄无效"
+        if not u.IsWindowVisible(h):
+            return False, "窗口不可见"
+        if u.IsIconic(h):
+            return False, "窗口最小化"
+        r = wintypes.RECT()
+        if not u.GetWindowRect(h, ctypes.byref(r)):
+            return False, "拿不到窗口矩形"
+        px, py = (r.left + r.right) // 2, (r.top + r.bottom) // 2
+        u.WindowFromPoint.argtypes = [wintypes.POINT]
+        u.WindowFromPoint.restype = ctypes.c_void_p
+        u.GetAncestor.argtypes = [ctypes.c_void_p, wintypes.UINT]
+        u.GetAncestor.restype = ctypes.c_void_p
+        hit = u.WindowFromPoint(wintypes.POINT(px, py))
+        if not hit:
+            return False, "落点没有窗口"
+
+        def _wtitle(hh):
+            n = u.GetWindowTextLengthW(ctypes.c_void_p(int(hh)))
+            if not n:
+                return ""
+            b = ctypes.create_unicode_buffer(n + 1)
+            u.GetWindowTextW(ctypes.c_void_p(int(hh)), b, n + 1)
+            return b.value
+
+        def _pid(hh):
+            p = wintypes.DWORD()
+            u.GetWindowThreadProcessId(ctypes.c_void_p(int(hh)), ctypes.byref(p))
+            return int(p.value)
+
+        cur, seen = hit, 0
+        while cur and seen < 8:
+            t = _wtitle(cur)
+            if title.lower() in t.lower():
+                return True, "中心点命中 %r" % t[:30]
+            cur = u.GetAncestor(cur, 1)   # GA_PARENT
+            seen += 1
+        if _pid(hit) and _pid(hit) == _pid(hwnd):
+            return True, "中心点命中同进程窗口"
+        return False, "中心点落在 %r 上" % (_wtitle(hit)[:30] or "无标题窗口")
+    except Exception as e:
+        return False, "判定异常：%s" % str(e)[:60]
