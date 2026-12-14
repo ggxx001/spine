@@ -4784,7 +4784,8 @@ def _start_prewarm():
 # 复用 _task_submit → _task_run → serial → _task_exec → _task_exec_inproc，一条都不绕过，
 # STOP / epoch / 归属 / 鉴权照旧。响应：{"ok":..,"ms":..,"rc":..,"result":{...}}
 JSONLINE_PORT = int(os.environ.get("SPINE_JSONLINE_PORT", "8814"))
-_JSONLINE_MAX = 8 * 1024 * 1024   # 单行上限 8MB（ops 大数组也够）
+_JSONLINE_MAX = int(os.environ.get("SPINE_JSONLINE_MAX") or (8 * 1024 * 1024))
+# 单行上限 8MB（ops 大数组也够）；SPINE_JSONLINE_MAX 可调。2026-12-14 起真被读循环使用。
 # 2026-12-14（service-events-jsonline-waiter-per-conn）：长连接每格式一条线程，
 # 但线程数必须有上限、等待必须能被「客户端断开」打断——否则半途断开的连接会把线程
 # 与那条已排队的活一起挂到 300s。
@@ -4912,7 +4913,19 @@ def _jsonline_loop(conn, addr):
             pass
         return
     try:
-        for raw in f:
+        while True:
+            # 2026-12-14 债（千问审查 S2）：原来 `for raw in f:` 会一直读到换行为止——
+            # 本机任意未认证进程发一条 1GB 的单行就把服务读死；`_JSONLINE_MAX`（:4787）
+            # 定义了却从未被使用。改成 readline(上限+1)：读满上限还没遇到换行即判超长，
+            # 回 413 后断开（连接里剩余的字节不再读，也不进 json.loads 吃内存）。
+            raw = f.readline(_JSONLINE_MAX + 1)
+            if not raw:
+                break
+            if len(raw) > _JSONLINE_MAX and not raw.endswith(b"\n"):
+                log("JSONLINE-413 单行超过 %d 字节，断开 %s" % (_JSONLINE_MAX, str(addr)))
+                _jl_send(conn, {"ok": False, "ms": 0, "rc": 413, "result": None,
+                                "why": "单行超过 %d 字节（SPINE_JSONLINE_MAX 可调）" % _JSONLINE_MAX})
+                break
             line = raw.decode("utf-8", "replace").strip()
             if not line:
                 continue
