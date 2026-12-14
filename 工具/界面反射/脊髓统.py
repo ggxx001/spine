@@ -11332,7 +11332,7 @@ def _apply_min_score(d, lo=None):
     return d
 
 
-def _main_impl():
+def _main_impl(argv=None):
     global MODE, _DRY_OB
     # 2026-11-22（独立验收 #222403 实测发现）：这里以前**没**设 DPI awareness。
     # 动作.ps1/输入序列.ps1 都是 DPI-aware 物理坐标，而本进程不是 —— 于是：
@@ -11344,7 +11344,10 @@ def _main_impl():
         _dpi()
     if has("--careful"):
         MODE = "careful"   # 2026-11-19：环境变量在 import 后改不了，命令行 --careful 也得真生效
-    cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
+    # 2026-12-14（core-argv-rewrite-reentry 五层）：动词识别可注入 argv——同进程两处 _main_impl
+    # 并发时各自传自己的 argv，就不会读到对方的动词。不传仍是 sys.argv，行为不变。
+    argv = sys.argv if argv is None else argv
+    cmd = argv[1] if len(argv) > 1 else "status"
     # 2026-11-22：急停开关——STOP 文件存在时，所有会动手的动词一律拒绝（只读动词照常）。
     # 她和我在任何时刻都能 touch 一个文件刹车，不用 kill 进程。
     _stop = os.path.join(HERE, "STOP")
