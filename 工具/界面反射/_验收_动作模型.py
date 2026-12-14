@@ -1137,21 +1137,33 @@ else:
 
     # G8（t7 F1）：跑「点击主流程」5 个场景，钉住 click_verdict 的实参映射。
     # 只测纯函数的旧验收对参数顺序没牙——把实参对调（审查 M12）仍然全绿；G8 必须红。
-    def _click_scenario(hash_seq, chain_before, chain_after, focus_info, focus_changed, focus_rect=None,
+    def _click_scenario(pixel_changed, chain_before, chain_after, focus_info, focus_changed, focus_rect=None,
                         xy=(100, 200)):
         _g_setup()
-        _it = list(hash_seq)
+        # 2026-12-14：pixel_changed 决定点后那一帧画不画白块。_hash_region 那条路现在
+        # 只写展示字段、不参与 ok（真入口是 _snap_state → _img_diff），所以这里直接 patch 取数端。
+        import numpy as _np
+        from PIL import Image as _Im
+        # 真 _thumb 返回 PIL Image；主路有 `_st0.get("win_px") or _st1.get(...)` 这种真值判断，
+        # 直接给 numpy 数组会炸 "truth value of an array is ambiguous"。
+        _base = _Im.fromarray(_np.zeros((60, 60, 3), _np.uint8))
+        _after = _base.copy()
+        if pixel_changed:
+            _arr = _np.zeros((60, 60, 3), _np.uint8)
+            _arr[20:40, 20:40] = 255
+            _after = _Im.fromarray(_arr)
+        _frames = [_base, _after]
 
-        def _h(box):
-            v = _it.pop(0) if len(_it) > 1 else (_it[0] if _it else "h")
-            return v, None
+        def _fake_snap(hwnd=None):
+            _img = _frames.pop(0) if len(_frames) > 1 else _frames[0]
+            return {"fg": 1, "wins": 1, "title": "记事本 - 验收", "win_px": _img, "scr_px": _img}
 
+        patch("_snap_state", _fake_snap)
         _chains = [list(chain_before), list(chain_after)]
 
         def _chain(x, y):
             return _chains.pop(0) if _chains else list(chain_after)
 
-        patch("_hash_region", _h)
         patch("control_chain_at", _chain)
         patch("control_at", lambda x, y: (chain_after[-1] if chain_after else None))
         patch("focused_info", lambda: focus_info)
@@ -1168,11 +1180,11 @@ else:
     try:
         _g8_cases = [
             # (名称, hash 序列, 控件链前, 控件链后, 焦点, 焦点是否变, 焦点矩形, 期望 ok)
-            ("仅像素变", ["h0", "h1"], ["PaneControl:面板"], ["PaneControl:面板"], "", False, None, True),
-            ("仅焦点变", ["h0", "h0", "h0"], ["PaneControl:面板"], ["PaneControl:面板"], "", True, None, False),
-            ("都没变", ["h0", "h0", "h0"], ["PaneControl:面板"], ["PaneControl:面板"], "", False, None, False),
-            ("控件身份变", ["h0", "h0"], ["PaneControl:面板"], ["ButtonControl:按钮"], "", False, None, True),
-            ("点中输入框", ["h0", "h0"], ["EditControl:文本编辑器"], ["EditControl:文本编辑器"],
+            ("仅像素变", True, ["PaneControl:面板"], ["PaneControl:面板"], "", False, None, True),
+            ("仅焦点变", False, ["PaneControl:面板"], ["PaneControl:面板"], "", True, None, False),
+            ("都没变", False, ["PaneControl:面板"], ["PaneControl:面板"], "", False, None, False),
+            ("控件身份变", False, ["PaneControl:面板"], ["ButtonControl:按钮"], "", False, None, True),
+            ("点中输入框", False, ["EditControl:文本编辑器"], ["EditControl:文本编辑器"],
              "EditControl:文本编辑器", False, [90, 190, 300, 260], True),
         ]
         _bad8 = []
