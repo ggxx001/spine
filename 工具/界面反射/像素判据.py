@@ -449,3 +449,37 @@ def win_rect(hwnd):
         return box
     except Exception:
         return None
+
+
+def hit_belongs_to_target(hit, tgt):
+    """采样点最顶层是否属于目标窗口（2026-12-11 假红判据）。
+
+    归属成立任一即可：同 hwnd / GA_ROOT 相等 / 同进程 pid。
+    原来只认「root==目标 且 pid==目标 pid」，把 Chrome_RenderWidgetHostHWND
+    这类目标进程自己的前台子窗判成外人 → click 假红。
+    """
+    if not hit or not tgt:
+        return False
+    try:
+        _h, _t = int(hit.get("hwnd") or 0), int(tgt)
+    except Exception:
+        return False
+    if not _h or not _t:
+        return False
+    if _h == _t:
+        return True
+    import ctypes
+    import 坐标 as _XY
+    u = ctypes.windll.user32
+    try:
+        _rt = int(u.GetAncestor(_t, 2) or _t)
+        if int(u.GetAncestor(_h, 2) or _h) == _rt:
+            return True
+        if hit.get("root") and int(hit.get("root")) == _rt:
+            return True
+        _p1, _p2 = _XY.pid_of_hwnd(_h), _XY.pid_of_hwnd(_t)
+        if _p1 and _p2 and _p1 == _p2:
+            return True
+    except Exception:
+        pass
+    return False
