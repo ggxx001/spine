@@ -4013,12 +4013,11 @@ class H(BaseHTTPRequestHandler):
                         "pid": os.getpid(), "version": VERSION})
             return
         if path == "/tasks":
-            # 2026-12-14（act-http-handler-monolith 二层）：这个分支原来**没有** self._auth()，
-            # 而回执里带窗口标题、owner、human 描述——本机任何脚本 GET /tasks 都能读到。
-            # /status 故意保持免 token（脊髓统 内部三条 urlopen 不带凭据，:2598/:6250/:6322），
-            # /tasks 没有内部调用方，面板走 fetch 带 token，所以这里收紧是安全的。
-            if not self._auth():
-                return
+            # 2026-12-14（act-http-handler-monolith 七层，纠正二层）：这里**故意免 token**。
+            # `测试_服务鉴权.py:1023-1028` 的 PUBLIC_GET_PREFIXES 写明「/task/<id> 与 /tasks 同源同数据，
+            # 只读任务状态、不驱动界面，跟 /tasks 一起算公开（review-16 C1 ①）」。二层我按「回执里
+            # 带窗口标题/owner」给它加了 self._auth()，那是违背既有设计——审计没红只因为白名单只用来
+            # 判「GET 探针命中它算正常」，不测 401。回执里的 window/owner/human 是这条路公开的已知代价。
             with _TASK_LOCK:
                 items = [_task_snap(v) for v in TASKS.values()]
             items.sort(key=lambda x: x.get("at") or "")
@@ -4041,9 +4040,8 @@ class H(BaseHTTPRequestHandler):
                         "humans": _humans, "inflight": _inflight()})
             return
         if path.startswith("/task/"):
-            # 2026-12-14（同 /tasks）：单任务回执带 verb/window/owner/result，同样不该裸奔。
-            if not self._auth():
-                return
+            # 2026-12-14（act-http-handler-monolith 七层，纠正二层）：这里也**故意免 token**——
+            # PUBLIC_GET_PREFIXES 的注释写明「/task/<id> 与 /tasks 同源同数据…跟 /tasks 一起算公开」。
             tid = path[len("/task/"):].strip()
             with _TASK_LOCK:
                 rec = TASKS.get(tid)
