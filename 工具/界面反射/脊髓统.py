@@ -11944,20 +11944,18 @@ def _main_impl(argv=None):
                 _why_c = _d_r.get("why") or (
                     ("同一个名字认到 %d 处，不知道点哪个" % _nh) if _nh > 1
                     else "认到的文字没把握（分数不够或处数未知），没点")
-                return 2, json.dumps({"ok": False,
-                                      "reason": "low_confidence",
-                                      "what": _why_c,
-                                      "why": _why_c,
-                                      "score": _d_r.get("score"),
-                                      "n_hits": _d_r.get("n_hits"),
-                                      "min_score": _LOW_CONF_SCORE,
-                                      "at": _d_r.get("at"),
-                                      "text": _d_r.get("text"),
-                                      "candidates": _d_r.get("candidates"),
-                                      "human_required": True,
-                                      "next": "先 find --by ocr 看一眼原图/坐标，确认后再点；已知就是它可加 --force",
-                                      "source": _src_c,
-                                      "resolved_from": _src_c}, ensure_ascii=False)
+                return _click_fail(_why_c, reason="low_confidence",
+                                   what=_why_c,
+                                   score=_d_r.get("score"),
+                                   n_hits=_d_r.get("n_hits"),
+                                   min_score=_LOW_CONF_SCORE,
+                                   at=_d_r.get("at"),
+                                   text=_d_r.get("text"),
+                                   candidates=_d_r.get("candidates"),
+                                   human_required=True,
+                                   next="先 find --by ocr 看一眼原图/坐标，确认后再点；已知就是它可加 --force",
+                                   source=_src_c,
+                                   resolved_from=_src_c)
             # 2026-11-28.20（不会的不硬闯·元素身份）：同一个名字，位置比例变了就说明不是上次那个控件——
             # 长链跑到一半最容易在这里点错（同名元素被重建/换位置）。按窗口比例比，挪窗口不算变。
             if has("--guard-same") and str(_d_r.get("source") or "") != "web":
