@@ -1124,6 +1124,7 @@ def main():
         if p.returncode != 0:
             bad += 1
     print("SUMMARY cases=%d failed=%d" % (len(names), bad))
+    print("失败 %d 条" % bad)
     return 1 if bad else 0
 
 

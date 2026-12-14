@@ -279,8 +279,10 @@ def main():
         print("FAIL 共 %d 条：" % len(fails))
         for m in fails:
             print("  - " + m)
+        print("失败 %d 条" % len(fails))
         return 1
     print("PASS 全部通过")
+    print("失败 0 条")
     return 0
 
 

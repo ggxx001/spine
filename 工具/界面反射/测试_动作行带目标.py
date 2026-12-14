@@ -333,6 +333,8 @@ check(ev._fg_top is not None and callable(ev._fg_top),
 
 if fails:
     print("\nFAIL %d 项：%s" % (len(fails), "; ".join(fails)))
+    print("失败 %d 条" % len(fails))
 else:
     print("\n全绿（失败 0 项）")
+    print("失败 0 条")
 sys.exit(0 if not fails else 1)

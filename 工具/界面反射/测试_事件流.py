@@ -601,9 +601,11 @@ def main():
         return 2
     if fails:
         print("\n红：%d 项没过" % len(fails))
+        print("失败 %d 条" % len(fails))
         return 1
     print("\n绿：全部判据通过（字节窗口+pid+trace 收窄 / trace 配对 / seq 单调 / 键覆盖 / "
           "强杀续号 / 一行一落 / 真账本只追加）")
+    print("失败 0 条")
     return 0
 
 
