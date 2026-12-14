@@ -174,6 +174,31 @@ class QuantileWindow(object):
         """None = 窗口为空；否则返回窗口内的样本值（不插值）。"""
         return _rank(self.snapshot(), q)
 
+    def buckets(self, les=None):
+        """累计桶计数：[(le, 累计数)]，末尾永远补 (None, 总数)。
+
+        2026-12-14（observability-handrolled-prometheus 第二层）：`_p50/_p95` 是裸命名 gauge，
+        Prometheus 的 `histogram_quantile()` 读不到。这里给出标准直方图需要的累计计数，
+        render 同时输出 `_bucket{le=…}` / `_sum` / `_count` 三件套，两个形状并存不互改。
+        """
+        vals = sorted(self.snapshot())
+        n = len(vals)
+        out = []
+        for le in (les or _BUCKETS):
+            c = 0
+            for v in vals:
+                if v <= le:
+                    c += 1
+                else:
+                    break
+            out.append((le, c))
+        out.append((None, n))
+        return out
+
+    def total(self):
+        """窗口内样本和（标准 histogram 的 `_sum` 用）。空窗回 0.0。"""
+        return sum(self.snapshot())
+
 
 _req_hist = Histogram(_BUCKETS)
 _req_win = QuantileWindow(WINDOW)
@@ -824,6 +849,20 @@ def render(core, version="", pid=0, vision=None, spine=None, lease=None, jsonlin
     L.append("# HELP spine_request_duration_seconds_p95 最近 256 次动词任务耗时的 p95（秒，nearest-rank，不插值）")
     L.append("# TYPE spine_request_duration_seconds_p95 gauge")
     L.append("spine_request_duration_seconds_p95 %s" % _num(req_p95))
+
+    # 2026-12-14：exec 耗时原来只有裸命名 `_p50/_p95`（histogram_quantile 读不到），这里补标准形状；
+    # request / http 两组早有 `_req_hist` / `_http_hist` 输出 `_bucket/_sum/_count`，**不要重复输出**
+    # （同名基名同标签集出两组，`check_prom_shape` 的 le 单调检查会当场红）。
+    for _name, _win in (("spine_exec_duration_seconds", _exec_win),):
+        _bs = _win.buckets()
+        if not _bs[-1][1]:
+            continue
+        L.append("# HELP %s 最近 %d 次耗时（秒），histogram 形状：le 为桶上界" % (_name, _win.cap))
+        L.append("# TYPE %s histogram" % _name)
+        for _le, _c in _bs:
+            L.append('%s_bucket{le="%s"} %d' % (_name, "+Inf" if _le is None else _bnum(_le), _c))
+        L.append("%s_sum %s" % (_name, _num(_win.total())))
+        L.append("%s_count %d" % (_name, _bs[-1][1]))
     L.append("# HELP spine_request_duration_seconds_window 当前分位窗口里的样本数（窗口上限 256）")
     L.append("# TYPE spine_request_duration_seconds_window gauge")
     L.append("spine_request_duration_seconds_window %d" % len(req_win))
