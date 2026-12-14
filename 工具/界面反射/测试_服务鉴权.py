@@ -3654,12 +3654,26 @@ def _mut_do_get_header_branch(src):
 
 
 def _mut_claim_reject(src):
-    """只把 /claim 打死（带 token 也 401）→ write_ok 必须由它自己报红。"""
-    return src.replace(
-        '        if path == "/claim":',
-        '        if path == "/claim":\n'
-        '            self._send({"ok": False, "error": "forced"}, 401)\n'
-        "            return", 1)
+    """只把 /claim 打死（带 token 也 401）→ write_ok 必须由它自己报红。
+
+    2026-12-14（act-http-handler-monolith 四层）：与 `_mut_gate_always_reject` 同一处理——
+    `/claim` 的实现在源码里可能已被抽成 `_h_claim()` 方法，两个锚都试，免得抽走分支后枪打空
+    被误报成「断言被改弱」。
+    """
+    a = '        if path == "/claim":'
+    if a in src:
+        return src.replace(
+            a,
+            '        if path == "/claim":\n'
+            '            self._send({"ok": False, "error": "forced"}, 401)\n'
+            "            return", 1)
+    b = "    def _h_claim(self, body):"
+    if b in src:
+        return src.replace(
+            b,
+            b + '\n        self._send({"ok": False, "error": "forced"}, 401)\n'
+                '        return', 1)
+    return src
 
 
 def _mut_health_noauth_field(src):
