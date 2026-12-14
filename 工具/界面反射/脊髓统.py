@@ -10644,16 +10644,17 @@ def _scope_stats(src=None, path=None, top_n=8):
         # 2026-12-14（十二层追加）：但如果该模块名**只出现在 `or <名>.` 的默认值位置**
         # （即「可注入回调、没传才用真实实现」），它就不再是硬依赖——`_ocr_resolve` 改完之后
         # 正是这种形态，不该再被判 stuck。
-        biz = []
+        hits = {}
         for _m, _alias in _biz.findall(seg):
             if _m.isascii():
                 continue
             name = _alias or _m          # `import 轨迹 as _trace` 之后代码里用的是 _trace.
             uses = seg.count(name + ".")
             soft = seg.count("or " + name + ".")
-            if not uses or uses == soft:
-                continue          # 没用它（只 import 了/走了别名），或全是 `or X.` 默认值：不算编排
-            biz.append(_m)
+            ok = (not uses) or (uses == soft)   # 没用它 / 全是 `or X.` 默认值 → 这条 import 算软
+            # 同一模块可能被 import 两次（不同别名）：**任一条**是软形态就整模块算软。
+            hits[_m] = hits.get(_m, False) or ok
+        biz = [m for m, anysoft in hits.items() if not anysoft]
         if biz:
             hit = hit + ["import " + b for b in biz]
         row = (n.name, n.end_lineno - n.lineno + 1, n.lineno, hit)
