@@ -1410,6 +1410,7 @@ load()
 </script>'''
 
 _SY2 = None
+_SY2_LOCK = threading.Lock()    # 只在「第一次 exec 脊髓2.py」这条路上用，加载完就再没人抢
 def _sy2():
     """懒加载 脊髓2（常驻进程只加载一次，避免每次重开 Python 再加载模型）
 
@@ -1418,7 +1419,14 @@ def _sy2():
     （_reg_dyn → 模块指纹.register_loaded_file），磁盘值由 snapshot 每次现读。
     """
     global _SY2
-    if _SY2 is None:
+    if _SY2 is not None:
+        return _SY2
+    # 2026-12-14 债（千问审查 B6）：下面整段会 exec 一遍 脊髓2.py。
+    # 原来只有 `if _SY2 is None` 的单检，两个线程同时进来会各 exec 一遍——
+    # 重复加载 + `_reg_dyn` 登记两次（指纹快照里同一份文件两条记录）。
+    with _SY2_LOCK:
+        if _SY2 is not None:        # 双检：抢到锁时别人可能已经加载完了
+            return _SY2
         import hashlib
         import importlib.util
         p = os.path.join(SPINE_DIR, "脊髓2.py")   # C4：同上，沙箱只加载自己那份
