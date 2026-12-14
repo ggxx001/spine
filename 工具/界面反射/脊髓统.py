@@ -11976,15 +11976,19 @@ def _main_impl(argv=None):
                         _eg = {"ok": False, "why": "元素指纹不可用：%s" % _egx}
                 _setg("_RES_SAME", _eg)
                 if _eg.get("same") is False and not has("--force"):
-                    return 2, json.dumps({"ok": False, "reason": "element_moved",
-                                          "what": "这个名字上次在 %.3f,%.3f 附近，这次在 %.3f,%.3f——像换了控件"
-                                                  % (_eg["before"][0], _eg["before"][1], _eg["after"][0], _eg["after"][1]),
-                                          "before": _eg.get("before"), "after": _eg.get("after"),
-                                          "delta": _eg.get("delta"), "tol": _eg.get("tol"),
-                                          "window": _wg, "name": _nm_c,
-                                          "human_required": True,
-                                          "next": "先 find 看一眼：是新界面就 --force 过这次，是点错窗口就换 --window",
-                                          "state": "refused"}, ensure_ascii=False)
+                    return _click_fail("这个名字上次在 %.3f,%.3f 附近，这次在 %.3f,%.3f——像换了控件"
+                                   % (_eg["before"][0], _eg["before"][1], _eg["after"][0], _eg["after"][1]),
+                                   reason="element_moved",
+                                   # 原来这条回执只有 what、没有 why；helper 把第一参放进 why，
+                                   # 所以显式补 what，保持原有形状（读的一方还在按 what 读）。
+                                   what="这个名字上次在 %.3f,%.3f 附近，这次在 %.3f,%.3f——像换了控件"
+                                        % (_eg["before"][0], _eg["before"][1], _eg["after"][0], _eg["after"][1]),
+                                   before=_eg.get("before"), after=_eg.get("after"),
+                                   delta=_eg.get("delta"), tol=_eg.get("tol"),
+                                   window=_wg, name=_nm_c,
+                                   human_required=True,
+                                   next="先 find 看一眼：是新界面就 --force 过这次，是点错窗口就换 --window",
+                                   state="refused")
             # 网页元素（source=web）：不要用系统鼠标点换算出来的屏幕坐标——CDP 的
             # Input.dispatchMouseEvent 直接按视口 CSS 坐标点，天然不受窗口边框/标题栏/DPI 影响。
             if str(_d_r.get("source") or "") == "web":
@@ -12165,13 +12169,12 @@ def _main_impl(argv=None):
                     _SRc, _SBc = _ctc.windll.user32.GetSystemMetrics(0), _ctc.windll.user32.GetSystemMetrics(1)
                 _SRc, _SBc = _SL + _SRc, _ST + _SBc
             if not (_SL <= int(_ctr_c[0]) < _SRc and _ST <= int(_ctr_c[1]) < _SBc):
-                return 2, json.dumps({"ok": False,
-                                      "why": "解析命中了，但控件中心在屏幕外（%d,%d 超出虚拟屏 %d..%d / %d..%d）——先把窗口最大化或滚动到可见再点"
-                                             % (int(_ctr_c[0]), int(_ctr_c[1]), _SL, _SRc - 1, _ST, _SBc - 1),
-                                      "screen_rect": [_SL, _ST, _SRc, _SBc],
-                                      "source": _d_r.get("source"), "tier": _d_r.get("tier"),
-                                      "rect": _d_r.get("rect"), "center": _ctr_c,
-                                      "visible": _d_r.get("visible")}, ensure_ascii=False)
+                return _click_fail("解析命中了，但控件中心在屏幕外（%d,%d 超出虚拟屏 %d..%d / %d..%d）——先把窗口最大化或滚动到可见再点"
+                                   % (int(_ctr_c[0]), int(_ctr_c[1]), _SL, _SRc - 1, _ST, _SBc - 1),
+                                   screen_rect=[_SL, _ST, _SRc, _SBc],
+                                   source=_d_r.get("source"), tier=_d_r.get("tier"),
+                                   rect=_d_r.get("rect"), center=_ctr_c,
+                                   visible=_d_r.get("visible"))
             argv += ["--x", str(int(_ctr_c[0])), "--y", str(int(_ctr_c[1]))]
             _setg("_RES_CLICK", {"name": _nm_c, "by": _d_r.get("by") or _by_c,
                                        "source": _d_r.get("source"), "tier": _d_r.get("tier"),
