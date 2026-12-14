@@ -891,7 +891,9 @@ def dry_args(verb):
     if verb == "type":
         return ["type", "--text", "验收DRY不该出现", "--dry"]
     if verb == "key":
-        return ["key", "--keys", "ENTER", "--dry"]
+        # 2026-12-14：key 已改成「必给 --window」（键会发给前台，前台可能不是目标），
+        # 老用例没给会被闸拒，不是被测代码的错。
+        return ["key", "--keys", "ENTER", "--window", _PTW, "--dry"]
     return [verb, "--dry"]
 
 
@@ -965,7 +967,7 @@ except Exception as e:
 # E4：key --dry 不发键（F3 只该出现在回执里）——前台标题与鼠标都不许变
 try:
     _fg_before = fg_window()["title"]
-    rc, js, blob, ms, nomove, note = no_move_call(["key", "--keys", "F3", "--dry"], timeout=90)
+    rc, js, blob, ms, nomove, note = no_move_call(["key", "--keys", "F3", "--window", _PTW, "--dry"], timeout=90)
     _fg_after = fg_window()["title"]
     ok = (rc == 0) and js.get("dry") is True and js.get("would_send") == "F3" and nomove
     if _fg_before != _fg_after:
@@ -987,6 +989,16 @@ _G_CALLS = []
 def _fake_run_ps(*a, **k):
     _G_CALLS.append(list(a))
     return 0, "ok"
+
+
+# 2026-12-14：动作层在 2026-11-24 本地化后，真派发走 run_motor（动作_本地.py 的
+# ctypes 实现），run_ps 只在 SPINE_MOTOR=ps 时用。G1–G4 原来只 patch run_ps，
+# 于是桩一次没被调、_G_CALLS 恒空，断言却靠 out["ok"] 通过了——假绿。
+# 这里同时 patch run_motor：它才是默认派发口（绕过闸是有意的，G1–G4 验的是
+# 「参数原样传下去」，闸另有 C 段与 M 段在验）。
+def _fake_run_motor(*a, **k):
+    _G_CALLS.append(list(a))
+    return 0, '{"ok": true}'
 
 
 def _fake_guard(cx, cy, want, rel=False, allow_covering=False, verb="click", phase="start"):
@@ -1013,6 +1025,7 @@ def _g_setup():
     patch("guard_common", _fake_guard)
     patch("mark", lambda *a, **k: None)
     patch("run_ps", _fake_run_ps)
+    patch("run_motor", _fake_run_motor)
     patch("_hash_region", _fake_hash)
     patch("control_chain_at", lambda x, y: ["EditControl:文本编辑器"])
     patch("control_at", lambda x, y: "EditControl:文本编辑器")
@@ -1064,7 +1077,10 @@ else:
         rc, out = spine.cmd_drag(100, 200, 300, 260, "记事本")
         calls = _calls_with("drag")
         want = ["-Action", "drag", "-X", "100", "-Y", "200", "-X2", "300", "-Y2", "260"]
-        ok = (rc == 0) and out.get("ok") is True and bool(calls) and calls[-1] == want
+        _got = calls[-1] if calls else []
+        # 2026-12-14：真派发会在尾部追加 -Ms（动作_本地 的按下时长），
+        # G3 验的是四个坐标原样传下去，只比前九项。
+        ok = (rc == 0) and out.get("ok") is True and len(_got) >= 10 and _got[:10] == want
         check("G3", "drag 注入：-X/-Y/-X2/-Y2 原样传下去、像素变→ok=True", ok,
               "rc=%s ok=%r calls=%r" % (rc, out.get("ok"), calls))
     except Exception as e:
