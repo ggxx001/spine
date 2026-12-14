@@ -2924,6 +2924,10 @@ def _resolve_max_jobs():
     return 4, "default", why
 
 
+# 2026-12-14（act-http-handler-monolith 四层）：POST body 上限。超了就 413、一个字节都不读，
+# 免得「不鉴权也能让服务读完 1GB」。
+_BODY_MAX = 16 << 20
+
 MAX_JOBS, MAX_JOBS_SRC, MAX_JOBS_WHY = _resolve_max_jobs()
 
 
@@ -3760,7 +3764,12 @@ ROUTES = (
     ("GET", "/jobs", "auth"),
     ("GET", "/job/", "auth"),
     ("GET", "/status", "auth"),
-    ("GET", "/interfaces", "auth"),
+    # 2026-12-14（act-http-handler-monolith 三层）：/interfaces 原来是 "auth"，但实现（:4115）
+    # 从来没调 self._auth()，而且 `测试_服务鉴权.py:3401` 把它当「取证面」。实测 `table()` 只是
+    # 读 界面.json，返回 {_说明, version, updated, interfaces} —— **不含 token**（4 个界面的
+    # kind/script/status）。所以免鉴权泄漏的是「界面清单 + 脚本路径」，测试那条守的是「别往表里
+    # 加 token」，与鉴权无关。表跟实现对齐成 "none"。
+    ("GET", "/interfaces", "none"),
     ("POST", "/shutdown", "auth"),
     ("POST", "/authcheck", "none"),
     ("POST", "/claim", "auth"),
@@ -4176,6 +4185,16 @@ class H(BaseHTTPRequestHandler):
         path = self.path.split("?")[0]
         try:
             n = int(self.headers.get("Content-Length") or 0)
+        except Exception:
+            self._send({"ok": False, "error": "Content-Length 不是数字"}, 400)
+            return
+        # 2026-12-14（act-http-handler-monolith 四层）：原来直接 rfile.read(n)，n 完全由请求头决定，
+        # 且这一步在鉴权**之前**——一个不带 token 的 POST 报 Content-Length: 1e9 就能让服务边读边吃内存。
+        # 现在超上限直接 413 不读；上限 16MB（合法请求里最大的是 /perceive 的图，实测 <8MB）。
+        if n < 0 or n > _BODY_MAX:
+            self._send({"ok": False, "error": "请求体过大：%d 字节（上限 %d）" % (n, _BODY_MAX)}, 413)
+            return
+        try:
             body = json.loads(self.rfile.read(n) or b"{}")
         except Exception as e:
             self._send({"ok": False, "error": "body 不是 JSON：" + str(e)}, 400)
