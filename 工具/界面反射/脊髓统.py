@@ -10628,6 +10628,327 @@ def _cmd_text(cmd):
                             "note": _b2[-80:]}, ensure_ascii=False)
 
 
+def _cmd_type(cmd):
+    """`type` 动词（2026-12-14 core-main-impl-god-if 十四层从 _main_impl 抽出）。
+
+    闭环：10 个 return，所有路径都返回；不依赖 _main_impl 的任何局部（只吃 cmd）。
+    抽出的直接用处：这段的「目标窗口变了要不要重定位」「输入框值校验失败怎么退」
+    现在能单独调，不用先起 2500 行 if 链。
+    """
+    # 2026-11-21 修（D4）：type 原来只证明「发了」，不证明「落到了」。
+    # 判据：输入前后焦点控件类型必须一致；变了就判没落到（回执带前后焦点）
+    _txt = str(arg("--text", "") or "")
+    # 2026-11-26（剪辑师实测 BUG 1）：type 只认 --text，位置参数被 arg() 静默吞掉、
+    # 空文本也报 ok:true/chars:0 —— 「什么都没打，回执说成功」。
+    if not _txt:
+        # 2026-12-13（core-argv-side-parsers）：位置参数不再自己 `while sys.argv` 摸
+        # （那两个 `_i += 2` 会把 `--dry x` 里的 x 也跳过去、把 `--text a b` 的 b 当位置参数）。
+        # 现在问唯一解析入口；缺参形状也统一成 missing_arg（改前是 empty_text）。
+        _pos = _VP.解析().位置()
+        _why = "type 没有要打的字（--text 为空）"
+        if _pos:
+            _why = ("type 只认 --text，你给的是位置参数 %r —— 一个字都没打出去"
+                    "（旧版会静默吞掉并报 ok:true）" % _pos[0])
+        _body = _VP.缺参("type", ["text"], _why,
+                         "写法：type --window <标题> --text \"要打的字\"",
+                         _VERB_ARGS.get("type"))[1]
+        _body.update({"chars": 0, "text": _txt, "positional": _pos[:3],
+                      "legacy_reason": "empty_text"})
+        return 2, json.dumps(_body, ensure_ascii=False)
+    # 2026-11-28.34：--by web 走 CDP（Input.insertText），不抢前台键盘。
+    if str(arg("--by", "") or "") == "web":
+        import 目标 as _T
+        _w_t = str(arg("--window", "") or "")
+        if not _w_t:
+            return 2, json.dumps({"ok": False, "reason": "no_window",
+                                  "why": "type --by web 需要 --window（哪个网页）"},
+                                 ensure_ascii=False)
+        _r_t = _T.web_type(_w_t, _txt, selector=arg("--selector") or None)
+        _r_t["text"] = _txt
+        if has("--dry"):
+            _r_t["dry"] = True
+            return (0 if _r_t.get("ok") else 2), json.dumps(_r_t, ensure_ascii=False)
+        # 2026-12-05（C2 ⑧）：网页打字原来「直接 return」——不经过验收关，等于这条路没有判据。
+        # 现在补上：证明「这一轮打的字真落在字段里」，用 严格_差分新命中（基线值 vs 本轮值，
+        # nonce 就是这次要打的字），单看 source=web/changed=True 那种自报不算。
+        _r_t = _验收关卡("web", _r_t,
+                         前值=((_r_t.get("field_before") or {}).get("val")),
+                         后值=((_r_t.get("field_after") or {}).get("val")),
+                         nonce=_txt)
+        mark("验收关", bool(_r_t.get("ok")), why=(_r_t.get("验收_拒因") or "")[:120])
+        return (0 if _r_t.get("ok") else 2), json.dumps(_r_t, ensure_ascii=False)
+    # 2026-11-26（剪辑师 T4）：type 原来完全不看 --window —— 「type --window X」会把字打进
+    # 当时真正有焦点的别人窗口（实测打进了 DSH 输入框）。与 key_cmd 同款前台守卫。
+    _want_t = str(arg("--window", "") or "")
+
+    # 2026-12-13 fix-handle-gate：--handle 路径不再自建闸。改前这一段自己读句柄、自己算阈值
+    # （写死 4.0，与 闸门.MIN_USER_IDLE 形成第二个来源）、自己把 --allow-now 写进 _GATE_OVERRIDE、
+    # 再自己调一次 _yield_gate 并把回执字段起名 guard_step="yield"——与 guard_common 的重叠部分
+    # 一漂开就是闸门漏洞（阈值两套、覆盖优先级两套、回执字段两套）。现在只有一个入口 guard_common：
+    #   · 阈值：它内部取 闸门.MIN_USER_IDLE，本段不出现第二个数；
+    #   · --allow-now：它内部校验 --reason → 问闸 → _set_gate_override（_receipt_wrap 落 gate_override）；
+    #   · 回执：拒绝时原样透出它的 dict，不改 guard_step 名（同一件事它叫 idle_ge_4s）。
+    # 句柄带来的坐标/hwnd 到这里已经是解析好的输入，直接当参数传；want_win 用句柄带的那扇窗口。
+    # 「先点一下输入框」不是闸的一部分，是放行之后的一步（stage 名 聚焦点击，回执 focus_clicked）。
+    _focus_clicked = None
+    _hrec_t = _getg("_HANDLE")
+    _handle_on_t = bool(_hrec_t) and (not has("--dry"))
+    _would_focus_t = None
+    if _want_t and not _handle_on_t:
+        # 只有「没有句柄」时才在这里置前：有句柄＝置前/让位/提权全交给 guard_common 一次做完
+        # （否则同一条命令会问两次闸）。
+        if not fg_is_target(_want_t):
+            if has("--dry"):
+                _would_focus_t = _want_t
+            else:
+                focus_window(_want_t)
+                time.sleep(0.2)
+        if (not has("--dry")) and not fg_is_target(_want_t):
+            return 1, json.dumps({"ok": False, "reason": "foreground_not_target", "chars": 0,
+                                  "want": _want_t, "foreground": fg_title() or "",
+                                  "why": "前台不是目标窗口，拒绝打字（字会打进别人窗口）",
+                                  "hint": "先 spine focus --window，或核对窗口标题"}, ensure_ascii=False)
+    # 2026-11-27（keeper）：句柄带 center 时先点一下聚焦——把焦点落到句柄记的那个控件上，
+    # 这样 type 的字会进对输入框，而不是打到「前台窗口当前焦点」。
+    # 2026-12-13 fix-handle-gate：这段改前自己维护了半套闸（阈值写死 4.0、自己读环境变量、
+    # 自己写覆盖全局、再把回执字段起名 guard_step="yield"），与 guard_common 是同一件事的第二份实现。
+    # 现在这里**没有闸**了：只调一次 guard_common（置前/让位/覆盖/坐标换算/弹窗/落点/控件类型/
+    # 桌面别名/提权闸全部在里面），拒绝就原样吐它的回执。点一下聚焦只是它放行之后的一步。
+    if _handle_on_t:
+        _hc_t = _hrec_t.get("center") or []
+        if len(_hc_t) >= 2:
+            _hwin_t = (str(_hrec_t.get("win") or "").replace("(printwindow)", "").strip()
+                       or _want_t or None)
+            _rc_g_t, _gc_t = guard_common(int(_hc_t[0]), int(_hc_t[1]), _hwin_t,
+                                          allow_covering=has("--allow-covering"), verb="type")
+            if _rc_g_t:
+                mark("点击", False, why=str(_gc_t.get("why") or _gc_t.get("reason") or "")[:120])
+                return _rc_g_t, json.dumps(dict(_gc_t, verb="type", chars=0, text=_txt),
+                                           ensure_ascii=False)
+            _fx_g = int(_gc_t.get("cx", _hc_t[0]))
+            _fy_g = int(_gc_t.get("cy", _hc_t[1]))
+            # 闸之后的一步（不是闸）：把焦点落到句柄记的那个控件上，再打正文。
+            mark("聚焦点击", True, at=[_fx_g, _fy_g],
+                 hwnd=_gc_t.get("window_hwnd") or int(_hrec_t.get("hwnd") or 0),
+                 why="guard_common 放行后的显式一步：聚焦句柄记的控件（回执 focus_clicked）")
+            run_motor("-Action", "click", "-X", str(_fx_g), "-Y", str(_fy_g))
+
+            time.sleep(0.2)
+            _focus_clicked = [_fx_g, _fy_g]
+    f0 = focused_info()
+    if has("--dry"):
+        _dt = {"ok": True, "dry": True, "would_type": _txt,
+               "chars": len(_txt), "focus": f0,
+               "why": "--dry：只判焦点，没有打字"}
+        if _focus_clicked:
+            _dt["would_focus_click"] = _focus_clicked
+        if _would_focus_t:
+            _dt["would_focus"] = _would_focus_t
+        _attach_owner_busy(_dt)
+        _dt = _stamp_handle(_dt)
+        _dt = _验收关卡("type", _dt)   # 2026-12-05：dry 也留一条 check，回执不出现「没走过关卡」的空窗
+        return 0, json.dumps(_dt, ensure_ascii=False)
+    # 2026-11-28（全面测试）：焦点不在可输入控件时，type 原来照样报 ok:true/chars:N。
+    # 实测：把焦点点到 MenuItemControl:文件(F) 上再 type，回 chars:6，截图看一个字没进去。
+    # 与 key_cmd 的 focus_editable 判据对齐：读得到焦点、且不是可输入控件 → 拒打。
+    if f0 and not is_edit(f0):
+        return 2, json.dumps({"ok": False, "reason": "focus_not_editable", "chars": 0,
+                              "text": _txt, "focus": f0,
+                              "why": "焦点不在可输入控件（当前 %s）：字会打进空处，一个都落不进输入框" % f0,
+                              "hint": "先 spine click 输入框（或 --handle 指到输入框）再 type"},
+                             ensure_ascii=False)
+    # 2026-11-28（状态优先）：打字前先读一次焦点控件的文字，打完再读。
+    # 读得到、前后一样 → 不能算成功（字可能打进了只读控件/空处）；读不到就不下结论。
+    _tb = None
+    if not has("--dry"):
+        try:
+            _tb = _read_ui_text()[0]
+        except Exception:
+            _tb = None
+    # 2026-11-30（维修师实测）：输入框里已有 25 字草稿时 type 9 字，25 字被整段替换掉了
+    # （焦点进来时常带全选，粘贴就顶掉原文；撤一步也只撤得掉新打的字）。
+    # 2026-12-05（C2 身份）：打字窗口的身份（pid/hwnd/title/build）打前打后各读一次。
+    # 为什么：字打进了「另一个同名窗口」时回读文字照样对得上，只有窗口身份能分辨；
+    # 没给 --window / --handle 时用当前前台窗口顶上（那一版打的本来就是前台）。
+    # 2026-12-06 fix-4（C1）：算得早一步——紧接着的 ^{END} 与 type 都要带着它进闸
+    # （原来 type 不带 -Hwnd，run_motor 只能靠前台猜目标，管理员窗口就会被静默吞掉）。
+    try:
+        _thw = _spec_hwnd(_want_t) if _want_t else int((_getg("_HANDLE") or {}).get("hwnd") or 0)
+    except Exception:
+        _thw = 0
+    if not _thw:
+        try:
+            _thw = _fg_hwnd() or 0
+        except Exception:
+            _thw = 0
+    _hw_args = (["-Hwnd", str(int(_thw))] if _thw else [])
+    # 2026-12-11 假红判据：追加模式先取输入框原值。取到才敢判「原值没被顶掉」；
+    # 取不到就交给判据按未验证处理（不写绿）。
+    _tval, _tval_ev = None, "not_read"
+    if not has("--dry"):
+        try:
+            _tval, _tval_ev = _read_input_value(_thw)
+        except Exception as _e_tv:
+            _tval, _tval_ev = None, "error:%s" % str(_e_tv)[:60]
+        if _tval is None and _tb is not None:
+            # 2026-12-11（review-2 m7①）：逐控件通道全读不到时，退到聚焦控件文本——但必须
+            # 先证明这个聚焦控件属于目标窗口（同进程 + 同目标 hwnd 链）。改前直接拿
+            # _read_ui_text()[0]（任意焦点控件的字），别的程序的文本会混成「原值」，
+            # 追加判据据此错红错绿，C2 那类假绿会换处复发。
+            _fvb, _fvev = None, "not_read"
+            try:
+                _fvb, _fvev = _focused_input_value(_thw)
+            except Exception as _e_fb:
+                _fvb, _fvev = None, "error:%s" % str(_e_fb)[:60]
+            if _fvb is not None:
+                _tval, _tval_ev = _fvb, _fvev
+            else:
+                _tval_ev = "%s；聚焦文本未采信（%s）" % (_tval_ev, _fvev)
+    # 默认改成「接着写」：先把光标挪到末尾（顺带清选区）；要覆盖请显式 --replace。
+    _append_mode = None
+    if _tb and not has("--replace") and not has("--dry"):
+        _rc_end, _b_end = run_motor(*(("-Action", "key", "-Keys", "^{END}") + tuple(_hw_args)))
+        if _rc_end not in (0,):
+            # 键没发出去就不再往下打正文（fix-4 C1：闸拒绝/锁冲突必须原样透出，不许当成功）
+            # 2026-12-06 fix-5（m1）：闸拒绝时 step 保持 "gate"，不许改写成 select_all——
+            # 改前把「闸拒」伪装成「全选失败」，下游按 step 分类的判据全看错一层。
+            _de = _last_json(_b_end)
+            if str(_de.get("step") or "") != "gate":
+                _de.update({"reason": _de.get("reason") or "key_gated",
+                            "step": "select_all"})
+            _de.update({"ok": False, "sent": False, "target_hwnd": int(_thw or 0)})
+            return _rc_end, json.dumps(_de, ensure_ascii=False)
+        time.sleep(0.08)
+        _append_mode = True
+    _id_before_t = _ident_of_hwnd(_thw) if _thw else {}
+    rc3, b3 = run_motor(*(("-Action", "type", "-Text", _txt) + tuple(_hw_args)))
+    mark("输入", rc3 == 0, n=len(str(arg("--text", ""))))
+    # 2026-12-12（P18 fix-3 / 复审 C1）：这里原来固定等 0.2s 再读焦点，判据是「焦点类型没变」。
+    # 改成轮询同一条判据（上限仍 0.2s）：焦点本来就停在原控件时不再白等 200ms。
+    _t_f2 = time.perf_counter()
+    f2 = focused_info()
+    while True:
+        _k2 = (f2 or "").split(":", 1)[0].strip()
+        if (not f0) or (_k2 == (f0 or "").split(":", 1)[0].strip()):
+            break
+        if (time.perf_counter() - _t_f2) >= 0.2:
+            break
+        time.sleep(0.02)
+        f2 = focused_info()
+    _t0 = (f0 or "").split(":", 1)[0].strip()
+    _t2 = (f2 or "").split(":", 1)[0].strip()
+    kept = (not f0) or (_t0 == _t2)
+    mark("回读焦点", kept, before=f0, after=f2)
+    # 2026-12-13（core-json-scrape-clones）：抓取收到 回执解析（多行 JSON + 尾随行都认）；
+    # 抓不到时保持原来的兜底形状 {"ok": rc==0, "raw": ...}，不改成 None——
+    # 下面 d.get("ok") / d["focus_before"] 直接当 dict 用。
+    _r3 = _回执.解析(b3 if b3 is not None else "", expect="last")
+    if _r3["ok"] and isinstance(_r3["data"], dict):
+        d = _r3["data"]
+    else:
+        d = {"ok": rc3 == 0, "raw": (b3 or "")[-200:], "receipt_kind": _r3["kind"]}
+    d["focus_before"] = f0
+    d["focus_after"] = f2
+    d["focus_kept"] = kept
+    if d.get("ok") and not kept:
+        d["ok"] = False
+        d["why"] = "文字发出去了但焦点变了（" + _t0 + " → " + _t2 + "）：可能没落到目标输入框"
+    if _focus_clicked:
+        d["focus_clicked"] = _focus_clicked
+    if _append_mode:
+        d["append_mode"] = True
+        d["hint_append"] = "原内容已保留，新字接在末尾；要覆盖请加 --replace"
+    # 状态优先：能读到文字就比前后；一样就判「没落地」（这一条不靠像素、不靠 chars 自报）
+    try:
+        _ta = _read_ui_text()[0]
+    except Exception:
+        _ta = None
+    d = _type_state_verdict(d, _tb, _ta)
+    # 2026-11-28（A2）：--expect 时打完立刻回读，读不到就判没落地（不靠 chars 自证）。
+    _exp = str(arg("--expect", "") or "")
+    if _exp and d.get("ok"):
+        _now, _eng, _finfo = _read_ui_text()
+        _hit = bool(_now is not None and _exp in _now)
+        d["verified"] = _hit
+        d["verify_engine"] = _eng
+        d["verify_focus"] = _finfo
+        if _now is not None:
+            d["verify_len"] = len(_now)
+        if not _hit:
+            d["ok"] = False
+            d["why"] = "字发出去了但回读不到期望串（验 %r，读回 %s）——判没落地" % (_exp[:40], ("%d 字" % len(_now)) if _now is not None else _eng)
+    # 2026-12-05（C1）：轮询终态 + 稳定绿。单次回读可能是界面还在刷的中间帧，也可能刚好
+    # 读到上一帧——两次连续读数一致才算稳定（只认稳定绿，不认「读了一次像是对的」）。
+    # 读不到文字就不空转 1.2s，直接记「无终态证据」，交给验收关判红。
+    _stable, _polls = None, 0
+    _t_poll0 = time.time()
+    _last = _ta
+    _reads = [_ta] if _ta is not None else []   # 2026-12-05：整串读数留给判据看（不是只看最后一次）
+    if _last is None:
+        _stable = False
+    else:
+        while (time.time() - _t_poll0) < 1.2:
+            time.sleep(0.03)
+            _polls += 1
+            _now_t = _read_ui_text()[0]
+            if _now_t is not None:
+                _reads.append(_now_t)
+            if _now_t is not None and _now_t == _last:
+                _stable = True
+                break
+            if _now_t is not None:
+                _last = _now_t
+        if _stable is None:
+            _stable = False
+        _ta = _last
+    d["回读稳定"] = _stable
+    d["回读轮询"] = _polls
+    d["回读序列"] = _reads[-6:]
+    # 2026-12-05（C2 身份）：打完再读一次窗口身份 —— 打前打后不是同一个（pid/build 变了，
+    # 窗口号被复用）就不是「打进了这个窗口」，判据那边会按 严格_身份 判红。
+    try:
+        d["fg_after"] = _fg_hwnd()
+    except Exception:
+        d["fg_after"] = None
+    _id_after_t = _ident_of_hwnd(_thw) if _thw else {}
+    # 2026-12-05（节点 4182 C1）：期望不许再取打前那次解析（_id_before_t）——同源即恒绿。
+    # 期望只从侧车（instance.json）来；没声明就是「同源前后比对」，判据里会写明它不是独立核对。
+    try:
+        _贴身份期望(d, str(arg("--expect-instance") or "").strip(),
+                str(arg("--expect-build") or "").strip(), _thw)
+    except Exception as _est:
+        d["sidecar_status"] = "missing"
+        d["identity_expected_source"] = "解析出错：%s" % str(_est)[:100]
+    if _id_before_t:
+        d["identity_before"] = _id_before_t
+        d["identity_actual"] = _id_after_t
+        d["window_pid"] = _id_before_t.get("pid")
+        d["window_hwnd"] = _id_before_t.get("hwnd")
+        d["window_title"] = _id_before_t.get("title")
+        d["window_build"] = _id_before_t.get("build")
+        if not d.get("identity_expected"):
+            d["identity_note"] = ("没有独立信源（侧车）：这条身份只做打前/打后同源比对，能抓「号被复用」，"
+                                  "抓不到「连错环境」。要核环境请传 --expect-instance <注入器写的 tag>。")
+    else:
+        d["identity_note"] = "打字目标窗口查不到（没给 --window，也没有 --handle，前台也读不到）：身份证据缺失"
+    # 生产验收关：字到底落进那个控件没有——只认 UIA 实时回读，执行器自报的 chars 不算证据。
+    d = _验收关卡("type", d, 输入=_txt, 前文本=_tb, 后文本=_ta, 期望=_exp,
+                  替换=has("--replace"), 稳定=_stable, 轮询=_polls, 读数=_reads,
+                  # 2026-12-11 假红判据配套（证据管线）：判据的「自己回读」分支只认
+                  # 回读序列/回读轮询 两个键。回执里本来就有 d["回读序列"]/d["回读轮询"]，
+                  # 以前只把 读数/轮询 传进去，判据拿不到 → 这条必需证据永远停在「未验证」，
+                  # type 的正向永远过不了关。这里把同一份证据按判据认的名字递过去，不放宽任何判决。
+                  回读序列=(list(_reads) if _reads else None), 回读轮询=_polls,
+                  追加原值=_tval, 追加证据=_tval_ev,
+                  目标hwnd=_thw)   # 2026-12-05 fix-4：判据按这个句柄自己读正文（焦点读不到时）
+    mark("验收关", bool(d.get("ok")), why=(d.get("验收_拒因") or "")[:120])
+    d = _stamp_handle(d)
+    # 2026-12-06 fix-5（m2）：闸拒绝统一 rc=2（与 key/menu 同口径），不再笼统给 9。
+    # 9 是「发了但没验过/没打进去」，闸拒是「一个键都没发」，两者不是一个意思。
+    _rc_t = 2 if str(d.get("step") or "") == "gate" else (0 if d.get("ok") else 9)
+    return _rc_t, json.dumps(d, ensure_ascii=False)
+
+
 def _main_impl(argv=None):
     global MODE, _DRY_OB
     # 2026-11-22（独立验收 #222403 实测发现）：这里以前**没**设 DPI awareness。
@@ -12736,318 +13057,7 @@ def _main_impl(argv=None):
         # 2026-11-28（A2）：打字之后必须能把字读回来，否则「报成功但没做」永远发现不了。
         return verify_cmd()
     if cmd == "type":
-        # 2026-11-21 修（D4）：type 原来只证明「发了」，不证明「落到了」。
-        # 判据：输入前后焦点控件类型必须一致；变了就判没落到（回执带前后焦点）
-        _txt = str(arg("--text", "") or "")
-        # 2026-11-26（剪辑师实测 BUG 1）：type 只认 --text，位置参数被 arg() 静默吞掉、
-        # 空文本也报 ok:true/chars:0 —— 「什么都没打，回执说成功」。
-        if not _txt:
-            # 2026-12-13（core-argv-side-parsers）：位置参数不再自己 `while sys.argv` 摸
-            # （那两个 `_i += 2` 会把 `--dry x` 里的 x 也跳过去、把 `--text a b` 的 b 当位置参数）。
-            # 现在问唯一解析入口；缺参形状也统一成 missing_arg（改前是 empty_text）。
-            _pos = _VP.解析().位置()
-            _why = "type 没有要打的字（--text 为空）"
-            if _pos:
-                _why = ("type 只认 --text，你给的是位置参数 %r —— 一个字都没打出去"
-                        "（旧版会静默吞掉并报 ok:true）" % _pos[0])
-            _body = _VP.缺参("type", ["text"], _why,
-                             "写法：type --window <标题> --text \"要打的字\"",
-                             _VERB_ARGS.get("type"))[1]
-            _body.update({"chars": 0, "text": _txt, "positional": _pos[:3],
-                          "legacy_reason": "empty_text"})
-            return 2, json.dumps(_body, ensure_ascii=False)
-        # 2026-11-28.34：--by web 走 CDP（Input.insertText），不抢前台键盘。
-        if str(arg("--by", "") or "") == "web":
-            import 目标 as _T
-            _w_t = str(arg("--window", "") or "")
-            if not _w_t:
-                return 2, json.dumps({"ok": False, "reason": "no_window",
-                                      "why": "type --by web 需要 --window（哪个网页）"},
-                                     ensure_ascii=False)
-            _r_t = _T.web_type(_w_t, _txt, selector=arg("--selector") or None)
-            _r_t["text"] = _txt
-            if has("--dry"):
-                _r_t["dry"] = True
-                return (0 if _r_t.get("ok") else 2), json.dumps(_r_t, ensure_ascii=False)
-            # 2026-12-05（C2 ⑧）：网页打字原来「直接 return」——不经过验收关，等于这条路没有判据。
-            # 现在补上：证明「这一轮打的字真落在字段里」，用 严格_差分新命中（基线值 vs 本轮值，
-            # nonce 就是这次要打的字），单看 source=web/changed=True 那种自报不算。
-            _r_t = _验收关卡("web", _r_t,
-                             前值=((_r_t.get("field_before") or {}).get("val")),
-                             后值=((_r_t.get("field_after") or {}).get("val")),
-                             nonce=_txt)
-            mark("验收关", bool(_r_t.get("ok")), why=(_r_t.get("验收_拒因") or "")[:120])
-            return (0 if _r_t.get("ok") else 2), json.dumps(_r_t, ensure_ascii=False)
-        # 2026-11-26（剪辑师 T4）：type 原来完全不看 --window —— 「type --window X」会把字打进
-        # 当时真正有焦点的别人窗口（实测打进了 DSH 输入框）。与 key_cmd 同款前台守卫。
-        _want_t = str(arg("--window", "") or "")
-
-        # 2026-12-13 fix-handle-gate：--handle 路径不再自建闸。改前这一段自己读句柄、自己算阈值
-        # （写死 4.0，与 闸门.MIN_USER_IDLE 形成第二个来源）、自己把 --allow-now 写进 _GATE_OVERRIDE、
-        # 再自己调一次 _yield_gate 并把回执字段起名 guard_step="yield"——与 guard_common 的重叠部分
-        # 一漂开就是闸门漏洞（阈值两套、覆盖优先级两套、回执字段两套）。现在只有一个入口 guard_common：
-        #   · 阈值：它内部取 闸门.MIN_USER_IDLE，本段不出现第二个数；
-        #   · --allow-now：它内部校验 --reason → 问闸 → _set_gate_override（_receipt_wrap 落 gate_override）；
-        #   · 回执：拒绝时原样透出它的 dict，不改 guard_step 名（同一件事它叫 idle_ge_4s）。
-        # 句柄带来的坐标/hwnd 到这里已经是解析好的输入，直接当参数传；want_win 用句柄带的那扇窗口。
-        # 「先点一下输入框」不是闸的一部分，是放行之后的一步（stage 名 聚焦点击，回执 focus_clicked）。
-        _focus_clicked = None
-        _hrec_t = _getg("_HANDLE")
-        _handle_on_t = bool(_hrec_t) and (not has("--dry"))
-        _would_focus_t = None
-        if _want_t and not _handle_on_t:
-            # 只有「没有句柄」时才在这里置前：有句柄＝置前/让位/提权全交给 guard_common 一次做完
-            # （否则同一条命令会问两次闸）。
-            if not fg_is_target(_want_t):
-                if has("--dry"):
-                    _would_focus_t = _want_t
-                else:
-                    focus_window(_want_t)
-                    time.sleep(0.2)
-            if (not has("--dry")) and not fg_is_target(_want_t):
-                return 1, json.dumps({"ok": False, "reason": "foreground_not_target", "chars": 0,
-                                      "want": _want_t, "foreground": fg_title() or "",
-                                      "why": "前台不是目标窗口，拒绝打字（字会打进别人窗口）",
-                                      "hint": "先 spine focus --window，或核对窗口标题"}, ensure_ascii=False)
-        # 2026-11-27（keeper）：句柄带 center 时先点一下聚焦——把焦点落到句柄记的那个控件上，
-        # 这样 type 的字会进对输入框，而不是打到「前台窗口当前焦点」。
-        # 2026-12-13 fix-handle-gate：这段改前自己维护了半套闸（阈值写死 4.0、自己读环境变量、
-        # 自己写覆盖全局、再把回执字段起名 guard_step="yield"），与 guard_common 是同一件事的第二份实现。
-        # 现在这里**没有闸**了：只调一次 guard_common（置前/让位/覆盖/坐标换算/弹窗/落点/控件类型/
-        # 桌面别名/提权闸全部在里面），拒绝就原样吐它的回执。点一下聚焦只是它放行之后的一步。
-        if _handle_on_t:
-            _hc_t = _hrec_t.get("center") or []
-            if len(_hc_t) >= 2:
-                _hwin_t = (str(_hrec_t.get("win") or "").replace("(printwindow)", "").strip()
-                           or _want_t or None)
-                _rc_g_t, _gc_t = guard_common(int(_hc_t[0]), int(_hc_t[1]), _hwin_t,
-                                              allow_covering=has("--allow-covering"), verb="type")
-                if _rc_g_t:
-                    mark("点击", False, why=str(_gc_t.get("why") or _gc_t.get("reason") or "")[:120])
-                    return _rc_g_t, json.dumps(dict(_gc_t, verb="type", chars=0, text=_txt),
-                                               ensure_ascii=False)
-                _fx_g = int(_gc_t.get("cx", _hc_t[0]))
-                _fy_g = int(_gc_t.get("cy", _hc_t[1]))
-                # 闸之后的一步（不是闸）：把焦点落到句柄记的那个控件上，再打正文。
-                mark("聚焦点击", True, at=[_fx_g, _fy_g],
-                     hwnd=_gc_t.get("window_hwnd") or int(_hrec_t.get("hwnd") or 0),
-                     why="guard_common 放行后的显式一步：聚焦句柄记的控件（回执 focus_clicked）")
-                run_motor("-Action", "click", "-X", str(_fx_g), "-Y", str(_fy_g))
-
-                time.sleep(0.2)
-                _focus_clicked = [_fx_g, _fy_g]
-        f0 = focused_info()
-        if has("--dry"):
-            _dt = {"ok": True, "dry": True, "would_type": _txt,
-                   "chars": len(_txt), "focus": f0,
-                   "why": "--dry：只判焦点，没有打字"}
-            if _focus_clicked:
-                _dt["would_focus_click"] = _focus_clicked
-            if _would_focus_t:
-                _dt["would_focus"] = _would_focus_t
-            _attach_owner_busy(_dt)
-            _dt = _stamp_handle(_dt)
-            _dt = _验收关卡("type", _dt)   # 2026-12-05：dry 也留一条 check，回执不出现「没走过关卡」的空窗
-            return 0, json.dumps(_dt, ensure_ascii=False)
-        # 2026-11-28（全面测试）：焦点不在可输入控件时，type 原来照样报 ok:true/chars:N。
-        # 实测：把焦点点到 MenuItemControl:文件(F) 上再 type，回 chars:6，截图看一个字没进去。
-        # 与 key_cmd 的 focus_editable 判据对齐：读得到焦点、且不是可输入控件 → 拒打。
-        if f0 and not is_edit(f0):
-            return 2, json.dumps({"ok": False, "reason": "focus_not_editable", "chars": 0,
-                                  "text": _txt, "focus": f0,
-                                  "why": "焦点不在可输入控件（当前 %s）：字会打进空处，一个都落不进输入框" % f0,
-                                  "hint": "先 spine click 输入框（或 --handle 指到输入框）再 type"},
-                                 ensure_ascii=False)
-        # 2026-11-28（状态优先）：打字前先读一次焦点控件的文字，打完再读。
-        # 读得到、前后一样 → 不能算成功（字可能打进了只读控件/空处）；读不到就不下结论。
-        _tb = None
-        if not has("--dry"):
-            try:
-                _tb = _read_ui_text()[0]
-            except Exception:
-                _tb = None
-        # 2026-11-30（维修师实测）：输入框里已有 25 字草稿时 type 9 字，25 字被整段替换掉了
-        # （焦点进来时常带全选，粘贴就顶掉原文；撤一步也只撤得掉新打的字）。
-        # 2026-12-05（C2 身份）：打字窗口的身份（pid/hwnd/title/build）打前打后各读一次。
-        # 为什么：字打进了「另一个同名窗口」时回读文字照样对得上，只有窗口身份能分辨；
-        # 没给 --window / --handle 时用当前前台窗口顶上（那一版打的本来就是前台）。
-        # 2026-12-06 fix-4（C1）：算得早一步——紧接着的 ^{END} 与 type 都要带着它进闸
-        # （原来 type 不带 -Hwnd，run_motor 只能靠前台猜目标，管理员窗口就会被静默吞掉）。
-        try:
-            _thw = _spec_hwnd(_want_t) if _want_t else int((_getg("_HANDLE") or {}).get("hwnd") or 0)
-        except Exception:
-            _thw = 0
-        if not _thw:
-            try:
-                _thw = _fg_hwnd() or 0
-            except Exception:
-                _thw = 0
-        _hw_args = (["-Hwnd", str(int(_thw))] if _thw else [])
-        # 2026-12-11 假红判据：追加模式先取输入框原值。取到才敢判「原值没被顶掉」；
-        # 取不到就交给判据按未验证处理（不写绿）。
-        _tval, _tval_ev = None, "not_read"
-        if not has("--dry"):
-            try:
-                _tval, _tval_ev = _read_input_value(_thw)
-            except Exception as _e_tv:
-                _tval, _tval_ev = None, "error:%s" % str(_e_tv)[:60]
-            if _tval is None and _tb is not None:
-                # 2026-12-11（review-2 m7①）：逐控件通道全读不到时，退到聚焦控件文本——但必须
-                # 先证明这个聚焦控件属于目标窗口（同进程 + 同目标 hwnd 链）。改前直接拿
-                # _read_ui_text()[0]（任意焦点控件的字），别的程序的文本会混成「原值」，
-                # 追加判据据此错红错绿，C2 那类假绿会换处复发。
-                _fvb, _fvev = None, "not_read"
-                try:
-                    _fvb, _fvev = _focused_input_value(_thw)
-                except Exception as _e_fb:
-                    _fvb, _fvev = None, "error:%s" % str(_e_fb)[:60]
-                if _fvb is not None:
-                    _tval, _tval_ev = _fvb, _fvev
-                else:
-                    _tval_ev = "%s；聚焦文本未采信（%s）" % (_tval_ev, _fvev)
-        # 默认改成「接着写」：先把光标挪到末尾（顺带清选区）；要覆盖请显式 --replace。
-        _append_mode = None
-        if _tb and not has("--replace") and not has("--dry"):
-            _rc_end, _b_end = run_motor(*(("-Action", "key", "-Keys", "^{END}") + tuple(_hw_args)))
-            if _rc_end not in (0,):
-                # 键没发出去就不再往下打正文（fix-4 C1：闸拒绝/锁冲突必须原样透出，不许当成功）
-                # 2026-12-06 fix-5（m1）：闸拒绝时 step 保持 "gate"，不许改写成 select_all——
-                # 改前把「闸拒」伪装成「全选失败」，下游按 step 分类的判据全看错一层。
-                _de = _last_json(_b_end)
-                if str(_de.get("step") or "") != "gate":
-                    _de.update({"reason": _de.get("reason") or "key_gated",
-                                "step": "select_all"})
-                _de.update({"ok": False, "sent": False, "target_hwnd": int(_thw or 0)})
-                return _rc_end, json.dumps(_de, ensure_ascii=False)
-            time.sleep(0.08)
-            _append_mode = True
-        _id_before_t = _ident_of_hwnd(_thw) if _thw else {}
-        rc3, b3 = run_motor(*(("-Action", "type", "-Text", _txt) + tuple(_hw_args)))
-        mark("输入", rc3 == 0, n=len(str(arg("--text", ""))))
-        # 2026-12-12（P18 fix-3 / 复审 C1）：这里原来固定等 0.2s 再读焦点，判据是「焦点类型没变」。
-        # 改成轮询同一条判据（上限仍 0.2s）：焦点本来就停在原控件时不再白等 200ms。
-        _t_f2 = time.perf_counter()
-        f2 = focused_info()
-        while True:
-            _k2 = (f2 or "").split(":", 1)[0].strip()
-            if (not f0) or (_k2 == (f0 or "").split(":", 1)[0].strip()):
-                break
-            if (time.perf_counter() - _t_f2) >= 0.2:
-                break
-            time.sleep(0.02)
-            f2 = focused_info()
-        _t0 = (f0 or "").split(":", 1)[0].strip()
-        _t2 = (f2 or "").split(":", 1)[0].strip()
-        kept = (not f0) or (_t0 == _t2)
-        mark("回读焦点", kept, before=f0, after=f2)
-        # 2026-12-13（core-json-scrape-clones）：抓取收到 回执解析（多行 JSON + 尾随行都认）；
-        # 抓不到时保持原来的兜底形状 {"ok": rc==0, "raw": ...}，不改成 None——
-        # 下面 d.get("ok") / d["focus_before"] 直接当 dict 用。
-        _r3 = _回执.解析(b3 if b3 is not None else "", expect="last")
-        if _r3["ok"] and isinstance(_r3["data"], dict):
-            d = _r3["data"]
-        else:
-            d = {"ok": rc3 == 0, "raw": (b3 or "")[-200:], "receipt_kind": _r3["kind"]}
-        d["focus_before"] = f0
-        d["focus_after"] = f2
-        d["focus_kept"] = kept
-        if d.get("ok") and not kept:
-            d["ok"] = False
-            d["why"] = "文字发出去了但焦点变了（" + _t0 + " → " + _t2 + "）：可能没落到目标输入框"
-        if _focus_clicked:
-            d["focus_clicked"] = _focus_clicked
-        if _append_mode:
-            d["append_mode"] = True
-            d["hint_append"] = "原内容已保留，新字接在末尾；要覆盖请加 --replace"
-        # 状态优先：能读到文字就比前后；一样就判「没落地」（这一条不靠像素、不靠 chars 自报）
-        try:
-            _ta = _read_ui_text()[0]
-        except Exception:
-            _ta = None
-        d = _type_state_verdict(d, _tb, _ta)
-        # 2026-11-28（A2）：--expect 时打完立刻回读，读不到就判没落地（不靠 chars 自证）。
-        _exp = str(arg("--expect", "") or "")
-        if _exp and d.get("ok"):
-            _now, _eng, _finfo = _read_ui_text()
-            _hit = bool(_now is not None and _exp in _now)
-            d["verified"] = _hit
-            d["verify_engine"] = _eng
-            d["verify_focus"] = _finfo
-            if _now is not None:
-                d["verify_len"] = len(_now)
-            if not _hit:
-                d["ok"] = False
-                d["why"] = "字发出去了但回读不到期望串（验 %r，读回 %s）——判没落地" % (_exp[:40], ("%d 字" % len(_now)) if _now is not None else _eng)
-        # 2026-12-05（C1）：轮询终态 + 稳定绿。单次回读可能是界面还在刷的中间帧，也可能刚好
-        # 读到上一帧——两次连续读数一致才算稳定（只认稳定绿，不认「读了一次像是对的」）。
-        # 读不到文字就不空转 1.2s，直接记「无终态证据」，交给验收关判红。
-        _stable, _polls = None, 0
-        _t_poll0 = time.time()
-        _last = _ta
-        _reads = [_ta] if _ta is not None else []   # 2026-12-05：整串读数留给判据看（不是只看最后一次）
-        if _last is None:
-            _stable = False
-        else:
-            while (time.time() - _t_poll0) < 1.2:
-                time.sleep(0.03)
-                _polls += 1
-                _now_t = _read_ui_text()[0]
-                if _now_t is not None:
-                    _reads.append(_now_t)
-                if _now_t is not None and _now_t == _last:
-                    _stable = True
-                    break
-                if _now_t is not None:
-                    _last = _now_t
-            if _stable is None:
-                _stable = False
-            _ta = _last
-        d["回读稳定"] = _stable
-        d["回读轮询"] = _polls
-        d["回读序列"] = _reads[-6:]
-        # 2026-12-05（C2 身份）：打完再读一次窗口身份 —— 打前打后不是同一个（pid/build 变了，
-        # 窗口号被复用）就不是「打进了这个窗口」，判据那边会按 严格_身份 判红。
-        try:
-            d["fg_after"] = _fg_hwnd()
-        except Exception:
-            d["fg_after"] = None
-        _id_after_t = _ident_of_hwnd(_thw) if _thw else {}
-        # 2026-12-05（节点 4182 C1）：期望不许再取打前那次解析（_id_before_t）——同源即恒绿。
-        # 期望只从侧车（instance.json）来；没声明就是「同源前后比对」，判据里会写明它不是独立核对。
-        try:
-            _贴身份期望(d, str(arg("--expect-instance") or "").strip(),
-                    str(arg("--expect-build") or "").strip(), _thw)
-        except Exception as _est:
-            d["sidecar_status"] = "missing"
-            d["identity_expected_source"] = "解析出错：%s" % str(_est)[:100]
-        if _id_before_t:
-            d["identity_before"] = _id_before_t
-            d["identity_actual"] = _id_after_t
-            d["window_pid"] = _id_before_t.get("pid")
-            d["window_hwnd"] = _id_before_t.get("hwnd")
-            d["window_title"] = _id_before_t.get("title")
-            d["window_build"] = _id_before_t.get("build")
-            if not d.get("identity_expected"):
-                d["identity_note"] = ("没有独立信源（侧车）：这条身份只做打前/打后同源比对，能抓「号被复用」，"
-                                      "抓不到「连错环境」。要核环境请传 --expect-instance <注入器写的 tag>。")
-        else:
-            d["identity_note"] = "打字目标窗口查不到（没给 --window，也没有 --handle，前台也读不到）：身份证据缺失"
-        # 生产验收关：字到底落进那个控件没有——只认 UIA 实时回读，执行器自报的 chars 不算证据。
-        d = _验收关卡("type", d, 输入=_txt, 前文本=_tb, 后文本=_ta, 期望=_exp,
-                      替换=has("--replace"), 稳定=_stable, 轮询=_polls, 读数=_reads,
-                      # 2026-12-11 假红判据配套（证据管线）：判据的「自己回读」分支只认
-                      # 回读序列/回读轮询 两个键。回执里本来就有 d["回读序列"]/d["回读轮询"]，
-                      # 以前只把 读数/轮询 传进去，判据拿不到 → 这条必需证据永远停在「未验证」，
-                      # type 的正向永远过不了关。这里把同一份证据按判据认的名字递过去，不放宽任何判决。
-                      回读序列=(list(_reads) if _reads else None), 回读轮询=_polls,
-                      追加原值=_tval, 追加证据=_tval_ev,
-                      目标hwnd=_thw)   # 2026-12-05 fix-4：判据按这个句柄自己读正文（焦点读不到时）
-        mark("验收关", bool(d.get("ok")), why=(d.get("验收_拒因") or "")[:120])
-        d = _stamp_handle(d)
-        # 2026-12-06 fix-5（m2）：闸拒绝统一 rc=2（与 key/menu 同口径），不再笼统给 9。
-        # 9 是「发了但没验过/没打进去」，闸拒是「一个键都没发」，两者不是一个意思。
-        _rc_t = 2 if str(d.get("step") or "") == "gate" else (0 if d.get("ok") else 9)
-        return _rc_t, json.dumps(d, ensure_ascii=False)
+        return _cmd_type(cmd)
     if cmd == "key":
         # 2026-11-28.34：--by web 走 CDP，不抢前台键盘。
         if str(arg("--by", "") or "") == "web":
