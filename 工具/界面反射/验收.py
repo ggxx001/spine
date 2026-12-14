@@ -301,8 +301,15 @@ def _ensure_win(frag, opener=None, wait=6.0):
 
 def _user_busy():
     """她正在用键鼠时，让位闸会按设计拒绝一切带 --window 的动作；
-    这时候跑前台类用例只会把「守卫正常」记成 FAIL，所以整体标 SKIP。"""
+    这时候跑前台类用例只会把「守卫正常」记成 FAIL，所以整体标 SKIP。
+
+    2026-12-14 债：原来这里裸写 `脊髓统._idle_sec()`，而本文件只在
+    `:174`/`:191` 的函数内有 `import 脊髓统 as _S`——NameError 被
+    下面的 `except Exception: return False` 吞掉，这个守卫从写下那天起
+    就恒返 False（「她不在用键鼠」）。千问 2026-12-14 审查 B1 指出。
+    """
     import time as _t
+    import 脊髓统
     vals = []
     for _ in range(5):
         try:

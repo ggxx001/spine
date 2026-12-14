@@ -16,7 +16,7 @@
 # 2026-12-12（P0 service-auth-default-weakened-in-tree / service-unauth-response-leaks-secret）：
 #   ① 默认值回到 on（spine-auth.txt 缺失时也拦），文档里「默认 auto」的说法一并改掉；
 #   ② 回执出口统一脱敏：没凭证的请求拿不到凭据值，/panel 的活 token 只发给认证通过的一方。
-import argparse, hashlib, hmac, io, itertools, json, os, queue, re, secrets, socket, subprocess, sys, threading, time
+import argparse, hashlib, hmac, io, itertools, json, os, queue, re, secrets, select, socket, subprocess, sys, threading, time
 import urllib.error, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
