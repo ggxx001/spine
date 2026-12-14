@@ -375,6 +375,32 @@ def set_src(argv=None):
     return old
 
 
+def 改写(new):
+    """整条换掉当前参数源：同时写 `_SRC`（arg()/has() 读它）与 `sys.argv`，再清缓存。返回旧值。
+
+    2026-12-14（core-argv-rewrite-reentry 八层）：`_handle_apply` 原来直接 `sys.argv = _args`，
+    而 `arg()` 现在读的是 `_SRC`——传 argv 的场景下改了 sys.argv、arg() 看不到。走这里就一致了。
+    """
+    global _SRC
+    old = _SRC if _SRC is not None else sys.argv
+    sys.argv = list(new)
+    _SRC = sys.argv
+    重置()
+    return old
+
+
+def 追加(pairs):
+    """在当前参数源末尾追加若干 token（原地 extend，不换对象），再清缓存。返回追加后长度。
+
+    原地 extend 是关键：`_main_impl(argv)` 的局部 argv 与 `_SRC` 是同一个列表对象，
+    extend 之后它那边的 `for _t in argv` 也能看到新 token。
+    """
+    tgt = _SRC if _SRC is not None else sys.argv
+    tgt.extend(list(pairs))
+    重置()
+    return len(tgt)
+
+
 def 原始():
     """当前参数源**整条 argv 的副本**（含 argv[0]）。要走「按位置扫全表」的调用方用这个。
 

@@ -5162,23 +5162,22 @@ def _handle_apply(cmd):
                 _skip_idx.add(_idx + 1)      # 它的值
         elif _nm == "refind":
             _skip_idx.add(_idx)
-    _args = [_t for _i, _t in enumerate(sys.argv) if _i not in _skip_idx]
-    sys.argv = _args
-    _VP.重置()
+    _args = [_t for _i, _t in enumerate(_VP.原始()) if _i not in _skip_idx]
+    _VP.改写(_args)
     if _cfg.get("window") and not str(arg("--window", "")).strip() and rec.get("win"):
-        sys.argv += ["--window", str(rec.get("win")).replace("(printwindow)", "").strip()]
+        _VP.追加(["--window", str(rec.get("win")).replace("(printwindow)", "").strip()])
     if _cfg.get("hwnd"):
         _hwnd = int(rec.get("hwnd") or 0)
         if not _hwnd:
             return 2, json.dumps({"ok": False, "reason": "handle_no_hwnd",
                                   "why": "句柄里没有 hwnd，无法执行 msg（msg 需要窗口句柄）"}, ensure_ascii=False)
-        sys.argv += ["--hwnd", str(_hwnd)]
+        _VP.追加(["--hwnd", str(_hwnd)])
     if _cfg.get("point"):
         _hc = rec.get("center") or []
         if len(_hc) < 2:
             return 2, json.dumps({"ok": False, "reason": "handle_no_center",
                                   "why": "句柄里没有 center，无法执行 %s（需要落点坐标）" % cmd}, ensure_ascii=False)
-        sys.argv += ["--x", str(int(_hc[0])), "--y", str(int(_hc[1]))]
+        _VP.追加(["--x", str(int(_hc[0])), "--y", str(int(_hc[1]))])
     _setg("_HANDLE", rec)
     _res = {"name": rec.get("name"), "by": rec.get("by") or "handle",
             "source": rec.get("by") or "handle", "tier": rec.get("tier") or "H1",
