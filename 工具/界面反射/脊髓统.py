@@ -11347,6 +11347,9 @@ def _main_impl(argv=None):
     # 2026-12-14（core-argv-rewrite-reentry 五层）：动词识别可注入 argv——同进程两处 _main_impl
     # 并发时各自传自己的 argv，就不会读到对方的动词。不传仍是 sys.argv，行为不变。
     argv = sys.argv if argv is None else argv
+    # 2026-12-14（core-argv-rewrite-reentry 七层）：arg()/has() 读的是 动词参数 的参数源，
+    # 这里把 argv 登记进去，下面的 argv 改写才会被 arg() 看到（main() 的 finally 会 set_src(None) 收尾）。
+    _VP.set_src(argv)
     cmd = argv[1] if len(argv) > 1 else "status"
     # 2026-11-22：急停开关——STOP 文件存在时，所有会动手的动词一律拒绝（只读动词照常）。
     # 她和我在任何时刻都能 touch 一个文件刹车，不用 kill 进程。
@@ -12801,7 +12804,7 @@ def _main_impl(argv=None):
                                       "source": _d_r.get("source"), "tier": _d_r.get("tier"),
                                       "rect": _d_r.get("rect"), "center": _ctr_c,
                                       "visible": _d_r.get("visible")}, ensure_ascii=False)
-            sys.argv += ["--x", str(int(_ctr_c[0])), "--y", str(int(_ctr_c[1]))]
+            argv += ["--x", str(int(_ctr_c[0])), "--y", str(int(_ctr_c[1]))]
             _setg("_RES_CLICK", {"name": _nm_c, "by": _d_r.get("by") or _by_c,
                                        "source": _d_r.get("source"), "tier": _d_r.get("tier"),
                                        "rect": _d_r.get("rect"), "center": _ctr_c,
@@ -12854,16 +12857,16 @@ def _main_impl(argv=None):
             # 把 `--rel` 和真正读到的那些数字摘掉，别把后面的 --dry 一起吞掉
             _drop = ["--rel"] + _raw_tok
             _news = []
-            # 2026-12-14（core-argv-rewrite-reentry 六层）：这里**故意**读 sys.argv 而不是 argv——
-            # 上面 click 分支已经 `sys.argv += ["--x"/"--y"/"--rel"]` 补过坐标，argv 是函数入口那份、
-            # 没跟着变；要换 argv 得先把那几个写点也改成写 argv，并让 arg()/has() 改读 argv。
-            for _t in sys.argv:
+            # 2026-12-14（七层）：写点已全改成 `argv +=`，这里跟着读 argv。不传 argv 时 argv 就是
+            # sys.argv 那个对象，`+=` 原地扩展对两边都生效；传了 argv 时只改传入那份，进程的不动。
+            for _t in argv:
                 if _drop and _t == _drop[0]:
                     _drop.pop(0)
                     continue
                 _news.append(_t)
-            sys.argv = _news
-            sys.argv += ["--x", str(_absx), "--y", str(_absy)]
+            argv = _news
+            _VP.set_src(argv)      # 换的是整条列表（不是原地扩展），要重新登记
+            argv += ["--x", str(_absx), "--y", str(_absy)]
             _VP.重置()          # argv 换了，解析缓存必须当场失效（否则后面 arg() 还读旧值）
             _setg("_REL_FRAC", {"frac": _rv, "client": [_cw, _ch], "hwnd": int(_rhw),
                                       "abs": [_absx, _absy], "window": _rwin})
@@ -12894,7 +12897,7 @@ def _main_impl(argv=None):
                     _pt[_o[0]], _pt[_o[1]] = _parts
         if _pt:
             for _o, _v in _pt.items():
-                sys.argv += [_o, _v]
+                argv += [_o, _v]
     if cmd == "drag":
         for k in ("--x", "--y", "--x2", "--y2"):
             v = str(arg(k, "")).strip()
@@ -14567,7 +14570,10 @@ def main():
     这样所有动词（含 ops/selfcheck 的每一步）都带 state/contract/layer；失败时落证据包。"""
     _t0 = time.time()
     _rec_depth = len(_REC_PENDING)
-    rc, blob = _main_impl()
+    try:
+        rc, blob = _main_impl()
+    finally:
+        _VP.set_src(None)      # 七层：出口必清，异常路径也不留注入的 argv
     # 2026-12-08（节点 4ebc9ba6）：ps 的交付形态就是「一个 JSON 数组」（没有活任务时是 []）。
     # 套上统一回执后，调用方拿到的是 {ok:false, raw:"[]"} —— 数组被包没了，还平白判成 no_effect。
     # 只放行 ps 这一个只读动词，其余动词照旧过 _receipt_wrap。
