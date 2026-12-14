@@ -2746,7 +2746,7 @@ def web_click(win, name, nth=0, dry=True, fuzzy=False):
     return dict(base, dry=False, clicked=True, click_via="cdp",
                 at=pick["center"], css_point=[round(css[0], 1), round(css[1], 1)],
                 hit_after=_ha, hit_same=_same,
-                ms=_ms(t0))
+                ms=_ms(t0), **WEB_NO_GATE)
 
 
 # ==== L0 目标缓存（2026-11-25）====
