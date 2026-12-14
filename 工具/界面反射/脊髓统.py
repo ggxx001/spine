@@ -4358,9 +4358,9 @@ def _popup_desc(d):
 
 
 def _root_window_at(x, y):
-    """2026-12-14（core-monolith-scope-creep 二十二层）：实现搬进 坐标.root_window_at；这里留转发。"""
-    import 坐标 as _C
-    return _C.root_window_at(x, y)
+    """2026-12-14（core-monolith-scope-creep 二十三层）：实现搬进 窗口表.root_window_at（原在 坐标，按命名归位到窗口几何）。"""
+    import 窗口表 as _WT
+    return _WT.root_window_at(x, y)
 
 
 def _ancestors(hwnd, max_depth=8):

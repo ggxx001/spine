@@ -902,29 +902,6 @@ def thread_pmv2():
                 pass
 
 
-def root_window_at(x, y):
-    """落点最上层的顶层窗口（WindowFromPoint → GetAncestor(GA_ROOT=2)）。
-    2026-11-23（t5 F4）：多个弹窗重叠时按 z-order 判「谁真的挡在这儿」，不再按枚举顺序瞎猜。
-    取不到（老系统 / 注入环境）返回 None，调用方退回旧口径（凡矩形含点就算挡路，宁可拒不可点错）。"""
-    try:
-        import ctypes
-        from ctypes import wintypes
-        u = ctypes.windll.user32
-        try:
-            # 只设 restype（别设 argtypes：WindowFromPoint 的 argtypes 是进程级全局设置，
-            # 设成 wintypes.POINT 会让 window_at 里自己那个 PT 结构体当场 TypeError）
-            u.WindowFromPoint.restype = wintypes.HWND
-            u.GetAncestor.restype = wintypes.HWND
-        except Exception:
-            pass
-        h = u.WindowFromPoint(wintypes.POINT(int(x), int(y)))
-        if not h:
-            return None
-        return int(u.GetAncestor(h, 2) or h)
-    except Exception:
-        return None
-
-
 def win_exe_full(hwnd):
     """窗口所属进程的 exe 全路径 + 修改时间 → 身份里的 build。
     为什么需要 build：pid/hwnd 只能证明「这个进程还活着」；exe 被换掉（重装 / 更新 /
