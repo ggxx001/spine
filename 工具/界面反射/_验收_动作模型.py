@@ -1137,7 +1137,8 @@ else:
 
     # G8（t7 F1）：跑「点击主流程」5 个场景，钉住 click_verdict 的实参映射。
     # 只测纯函数的旧验收对参数顺序没牙——把实参对调（审查 M12）仍然全绿；G8 必须红。
-    def _click_scenario(hash_seq, chain_before, chain_after, focus_info, focus_changed, focus_rect=None):
+    def _click_scenario(hash_seq, chain_before, chain_after, focus_info, focus_changed, focus_rect=None,
+                        xy=(100, 200)):
         _g_setup()
         _it = list(hash_seq)
 
@@ -1158,7 +1159,7 @@ else:
         patch("run_ps", lambda *a, **k: (0, json.dumps({"focus_changed": focus_changed})))
         patch("_click_samples", lambda *a, **k: {})
         _saved = sys.argv
-        sys.argv = [SPINE_PATH, "click", "--x", "100", "--y", "200", "--window", "记事本"]
+        sys.argv = [SPINE_PATH, "click", "--x", str(xy[0]), "--y", str(xy[1]), "--window", "记事本"]
         try:
             return spine.main()
         finally:
@@ -1175,11 +1176,18 @@ else:
              "EditControl:文本编辑器", False, [90, 190, 300, 260], True),
         ]
         _bad8 = []
-        for _name, _hs, _cb, _ca, _fi, _fc, _fr, _want in _g8_cases:
-            rc, blob = _click_scenario(_hs, _cb, _ca, _fi, _fc, _fr)
+        # 2026-12-14：五场景原来全用 (100,200)，撞「同一个点 6.0s 内已点过」的反重复闸，
+        # 三个场景直接被闸挡回、走不到要验的判据。每场景给不同坐标。
+        _xy_seq = [(100, 200), (140, 240), (180, 280), (220, 320), (260, 360)]
+        for _i, (_name, _hs, _cb, _ca, _fi, _fc, _fr, _want) in enumerate(_g8_cases):
+            rc, blob = _click_scenario(_hs, _cb, _ca, _fi, _fc, _fr, _xy_seq[_i])
             d = json.loads(blob)
-            if not (rc == 0 and bool(d.get("ok")) == _want):
-                _bad8.append((_name, rc, d.get("ok"), d.get("why")))
+            # ok 必须真的是 True；「非 True」全是失败（含字符串 need_user）。
+            # 旧写法 bool(ok) == _want 会把 'need_user' 这种真值当成 True，掩盖「闸拦住了」。
+            _okv = d.get("ok")
+            _got = True if _okv is True else False
+            if not (rc == 0 and _got == _want):
+                _bad8.append((_name, rc, _okv, d.get("why")))
             unpatch_all()
         check("G8", "点击主流程 5 场景：ok 与 click_verdict 实参映射一致（像素/焦点/皆无/身份/输入框）",
               not _bad8, "不符=%r" % (_bad8,))
