@@ -632,7 +632,13 @@ def unpatch_all():
 
 def guard_offline(fg="记事本 - 验收.txt", landed="计算器", idle=999.0, cover=None,
                   argv_extra=(), x=P[0], y=P[1], want="记事本", allow_covering=False,
-                  rel=False, hwnd=0, focus_rec=None):
+                  rel=False, hwnd=0, focus_rec=None, ancestors=(), hw_pid=None):
+    """离线跑一次 guard_common。
+
+    2026-12-14：`ancestors` / `hw_pid` 是给「目标窗口有祖先链、且有 pid」这条路径准备的——
+    之前 `_ancestors` 走真 ctypes、`_hwnd_pid` 走真进程，夹具没法控制，于是
+    `guard_skip.ancestors_n > 0` 与 `same_pid` 非 None 这两条**一次都没被验过**。
+    """
     saved_argv = sys.argv
     sys.argv = [SPINE_PATH] + list(argv_extra)
     try:
@@ -646,6 +652,8 @@ def guard_offline(fg="记事本 - 验收.txt", landed="计算器", idle=999.0, c
         patch("_covering_popup", lambda a, b, **k: cover)
         patch("control_at", lambda a, b, **k: "EditControl:文本编辑器")
         patch("_hwnd_for_title", lambda t, **k: hwnd)
+        patch("_ancestors", lambda h, **k: tuple(ancestors))
+        patch("_hwnd_pid", lambda h, **k: hw_pid)
         return spine.guard_common(x, y, want, rel=rel, allow_covering=allow_covering, verb="click")
     finally:
         unpatch_all()
@@ -756,6 +764,18 @@ else:
               "rc=%s would_dismiss=%r run_ps=%r" % (rc, d.get("would_dismiss"), _rs))
     except Exception as e:
         check("C11", "--dry --dismiss 只回执", False, "异常：%r" % (e,))
+
+    # C15（2026-12-14）：目标窗口有祖先链、有 pid 时，排除集必须真的带上它们。
+    # C6 只验了「桩把 _hwnd_for_title 打成 0 → 排除集全空」那条路；这一条走非 0 路径。
+    try:
+        rc, d = guard_offline(landed="记事本 - 验收.txt", hwnd=777,
+                              ancestors=(111, 222), hw_pid=4242)
+        _sk = d.get("guard_skip") or {}
+        check("C15", "遮挡排除集带上目标窗口的祖先链与 pid（guard_skip 非空路径）",
+              _sk.get("hwnd") == 777 and _sk.get("ancestors_n") == 2 and _sk.get("same_pid") == 4242,
+              "skip=%r rc=%s step=%r" % (_sk, rc, d.get("guard_step")))
+    except Exception as e:
+        check("C15", "遮挡排除集非空路径", False, "异常：%r" % (e,))
 
     # C12（t5 F7）：--dry 时目标不在前台也不抢前台，只回报 would_focus
     try:
