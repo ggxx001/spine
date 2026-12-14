@@ -11,6 +11,7 @@ def load(name, fname):
 h = load("shouyan", "手眼.py")
 h.JUDGE_MODE = "region"
 motor = load("dongzuo", "动作_本地.py")
+grab = load("zhuaping", "抓屏.py")   # client_roi 的真身（2026-12-14 十五层后手眼不再转发）
 argv = sys.argv[1:]
 N = int([a.split("=")[1] for a in argv if a.startswith("--n=")][0]) if any(a.startswith("--n=") for a in argv) else 30
 C1, C2 = "#2f6fbf", "#c0392b"; BLOCK = (40, 40, 100, 68)
@@ -32,7 +33,7 @@ def run():
     for i in range(N):
         cls = ["A", "B", "C"][i % 3]; truth = (cls == "B")
         x, y = PTS[cls]
-        roi, src, win = h.抓屏.client_roi(x, y)
+        roi, src, win = grab.client_roi(x, y)
         before = h.grab_array()
         t0 = time.time()
         rc, out = motor.run_cli(["-Action", "click", "-X", str(x), "-Y", str(y)])
