@@ -3366,13 +3366,19 @@ def _scan_window_text(window_title="", want="", limit=14):
     return items[:limit], meta
 
 
-def _ocr_resolve(want, window_title="", exact=False):
+def _ocr_resolve(want, window_title="", exact=False, *,
+                 pick_window=None, trace_recall=None, find_text=None):
     """最后一路：对窗口区域做本地 OCR，按「看得见的字」找落点（自绘区/canvas/图片字）。
     只读，不点不写。返回 (回执 dict 或 None, 失败 dict 或 None)。
     失败 dict 一定带 reason：ocr_unavailable / window_not_found / ocr_error / no_text_match。
     2026-11-28 加：同花顺 K 线/盘口这类自绘区，UIA 和 CDP 都拿不到字，只能看屏幕。
     2026-12-12（节点 f91ef855）：--by ocr 显式要文字时低分不丢（keep_low），带 low_confidence；
-    引擎被强制关掉时回 ocr_unavailable，不许兜底成 UIA/网页成功。"""
+    引擎被强制关掉时回 ocr_unavailable，不许兜底成 UIA/网页成功。
+
+    2026-12-14（core-monolith-scope-creep 十二层）：三个跨界依赖改成**可注入**——
+    `pick_window` / `trace_recall` / `find_text`，不传就用原来的 目标.pick_window、
+    轨迹.recall、识屏.find_text。注入之后这个函数能脱离真实窗口与 OCR 引擎单测，
+    也为将来整块搬出脊髓统铺路（搬走时不用把三个模块跟着搬）。"""
     try:
         import 识屏 as _OCR
         import 目标 as _T
@@ -3390,13 +3396,13 @@ def _ocr_resolve(want, window_title="", exact=False):
                                   "engine": "none"}}
     except Exception:
         pass
-    w, why = _T.pick_window(window_title or "")
+    w, why = (pick_window or _T.pick_window)(window_title or "")
     if not w:
         return None, {"reason": "window_not_found", "why": "找不到窗口：%s" % why}
     # 2026-11-28.13 轨迹缓存：认过的字先验指纹，验过了直接给坐标（OCR 一次 2-4 秒，能省就省）
     try:
         import 轨迹 as _trace
-        _hit = _trace.recall(w, want)
+        _hit = (trace_recall or _trace.recall)(w, want)
         if _hit:
             # 2026-12-12（review-1 C1）：缓存回执把当初的 score 带出来——缓存命中没有重新
             # 识别，把握只能等于当初记下的那份信息。
@@ -3419,7 +3425,8 @@ def _ocr_resolve(want, window_title="", exact=False):
             return _rtr, None
     except Exception:
         pass
-    hits, meta = _OCR.find_text(w["rect"], want, exact=exact, hwnd=w.get("hwnd"), keep_low=True)
+    hits, meta = (find_text or _OCR.find_text)(
+        w["rect"], want, exact=exact, hwnd=w.get("hwnd"), keep_low=True)
     if hits is None:
         _md = meta if isinstance(meta, dict) else {}
         _rsn = _md.get("reason")
