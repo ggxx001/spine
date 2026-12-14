@@ -864,6 +864,9 @@ def render(core, version="", pid=0, vision=None, spine=None, lease=None, jsonlin
         if not _bs[-1][1]:
             continue
         L.append("# HELP %s 最近 %d 次耗时（秒），histogram 形状：le 为桶上界" % (_name, _win.cap))
+        L.append("# 口径：本组 _bucket 是累计桶计数，histogram_quantile() 用这个；"
+                 "上面 spine_exec_duration_seconds_p50/_p95 是最近 %d 次 nearest-rank，"
+                 "样本稀疏时两者会给出不同的 p95（2026-12-14 十二层加的说明）" % _win.cap)
         L.append("# TYPE %s histogram" % _name)
         for _le, _c in _bs:
             L.append('%s_bucket{le="%s"} %d' % (_name, "+Inf" if _le is None else _bnum(_le), _c))
