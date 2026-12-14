@@ -12277,7 +12277,37 @@ def _main_impl(argv=None):
             _d_w.setdefault("hint", "stable=false 只说明这段时间画面一直在变（动画界面常态），不等于等待失败；看 waited_ms 与实际差值")
             mark("等待", bool(_d_w.get("stable")), waited_ms=_d_w["waited_ms"])
             return _rc_w, json.dumps(_d_w, ensure_ascii=False)
-        time.sleep(float(arg("--seconds", str(_VP.默认("wait", "seconds"))))); return 0, "waited"
+        # 2026-12-14 债（千问审查 B7）：原来一行 `float(arg(...))` 直接喂 sleep——
+        # `--seconds 99999999` 挂死三年、`--seconds -5`/`--seconds abc` 抛裸 ValueError
+        # （调用方只看到 traceback，没有回执）。改成：解析失败回结构化回执，
+        # 值钳到 [0, SPINE_WAIT_MAX_S]（默认 300s，与 8814 的 JSONLINE_WAIT_MAX_S 同口径）。
+        _raw_s = arg("--seconds", str(_VP.默认("wait", "seconds")))
+        try:
+            _want_s = float(_raw_s)
+        except (TypeError, ValueError):
+            return _click_fail("--seconds 不是数字：%r" % (_raw_s,),
+                               reason="bad_seconds", arg_gate="seconds")
+        _cap_s = float(os.environ.get("SPINE_WAIT_MAX_S") or 300.0)
+        _sec_s = max(0.0, min(_want_s, _cap_s))
+        if _sec_s != _want_s:
+            # 本文件没有 `log()`，日志唯一写入口是 `日志.append`（:85 import 日志）；
+            # 写日志失败不能连累 wait 本身，所以包一层。
+            try:
+                日志.append("WAIT-CLAMP 请求 %.3fs 钳到 %.3fs（上限 %.0fs，SPINE_WAIT_MAX_S 可调）"
+                            % (_want_s, _sec_s, _cap_s))
+            except Exception:
+                pass
+        time.sleep(_sec_s)
+        # 2026-12-14：原来这里 `return 0, "waited"`——纯字符串，`--json` 时被外层判成
+        # `no_receipt / no_json`（回执契约里 `wait --seconds` 这条路径一直是坏的，
+        # 只是契约测试走的是 `--stable` 分支，从没覆盖到）。改成结构化回执。
+        return 0, json.dumps({"ok": True, "state": "ok", "verb": "wait",
+                              "waited_s": round(_sec_s, 3),
+                              "clamped": _sec_s != _want_s,
+                              "why": "" if _sec_s == _want_s else
+                                     "请求 %.3fs 钳到 %.3fs（上限 %.0fs，SPINE_WAIT_MAX_S 可调）"
+                                     % (_want_s, _sec_s, _cap_s)},
+                             ensure_ascii=False)
     # 2026-11-20 独立验收 F4：不传坐标时 PowerShell 把空串当 0，会真的点屏幕原点 (0,0)。
     # 缺参数或坐标非法 → 直接拒绝，不许下发。
     # 2026-11-25（文本层落地）：click 支持「按名字点」——只给 --name 不给坐标时，
