@@ -300,3 +300,31 @@ if __name__ == "__main__":
             bad += 1
     print("自测：%s" % ("失败 %d 条" % bad if bad else "全过"))
     sys.exit(1 if bad else 0)
+
+
+def reason_from_receipt(d):
+    """失败回执的 reason 兜底（2026-12-12，节点 1a12a1ca）。
+
+    只在这一种情况下被调用：回执 ok=false 且自己没写 reason。以前一律写 "failed"，
+    于是「窗口根本不在」「弧不存在」「页面路由没记录」「任务句柄过期」这些**目标不在现场**
+    的失败全被读成「执行失败」，判据与实际现场对不上（示例自证 14 条红就是这么来的）。
+    判据只读回执里已有的文本，一个字都不改写；命中不了仍落 "failed"。
+    """
+    _txt = " ".join(str(d.get(_k) or "") for _k in
+                    ("why", "error", "raw", "state_why", "detail", "hint", "msg"))
+    # 先分「坐标不对」和「目标不在」：坐标不对是调用方给错了点（bad_coords），
+    # 目标不在是名字找不到（target_missing）——两者读起来都是「没点到」，但改法完全不同。
+    for _h in ("坐标不在窗口", "算不出窗口", "不知道滚在哪"):
+        if _h in _txt:
+            return "bad_coords"
+    # 界面子系统自己抛了（UIA/COM 事件订户失效之类）：不是调用方给错参数，也不是名字找不到，
+    # 是「那边这次没应答」——按 no_response 落，重试通常就好（judge 侧 no_response 也在目标类里）。
+    for _h in ("COMError", "事件无法调用任何订户", "UIA provider", "uiautomation"):
+        if _h in _txt:
+            return "no_response"
+    for _h in ("解析失败", "找不到窗口", "没找到窗口", "没有这条弧", "没有这个任务",
+               "没记录这个页面的路由", "句柄无效或窗口已关闭", "没有同名",
+               "没有匹配", "不存在"):
+        if _h in _txt:
+            return "target_missing"
+    return "failed"
