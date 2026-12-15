@@ -76,13 +76,13 @@ def read_input_value(hwnd, max_len=4096, pid=None):
             try:
                 _v0 = _fc.GetValuePattern().Value
                 if _v0 is not None:
-                    return str(_v0)[:maxlen], "focused/valuepattern"
+                    return str(_v0)[:max_len], "focused/valuepattern"
             except Exception:
                 pass
             try:
-                _t0 = _fc.GetTextPattern().GetText(maxlen)
+                _t0 = _fc.GetTextPattern().GetText(max_len)
                 if _t0 is not None:
-                    return str(_t0)[:maxlen], "focused/textpattern"
+                    return str(_t0)[:max_len], "focused/textpattern"
             except Exception:
                 pass
     except Exception:
@@ -159,13 +159,13 @@ def read_input_value(hwnd, max_len=4096, pid=None):
                     try:
                         v = c.GetValuePattern().Value
                         if v is not None:
-                            return str(v)[:maxlen], "valuepattern/" + _kind
+                            return str(v)[:max_len], "valuepattern/" + _kind
                     except Exception:
                         pass
                     try:
-                        t = c.GetTextPattern().GetText(maxlen)
+                        t = c.GetTextPattern().GetText(max_len)
                         if t is not None:
-                            return str(t)[:maxlen], "textpattern/" + _kind
+                            return str(t)[:max_len], "textpattern/" + _kind
                     except Exception:
                         pass
             finally:
@@ -184,7 +184,7 @@ def read_input_value(hwnd, max_len=4096, pid=None):
             n = int(u.SendMessageW(wintypes.HWND(_h), 0x000E, 0, 0))   # WM_GETTEXTLENGTH
             b = ctypes.create_unicode_buffer(max(1, n + 1))
             u.SendMessageW(wintypes.HWND(_h), 0x000D, n + 1, b)        # WM_GETTEXT
-            return str(b.value or "")[:maxlen], "wm_gettext:" + _cn.value + "/" + _kind
+            return str(b.value or "")[:max_len], "wm_gettext:" + _cn.value + "/" + _kind
         except Exception:
             pass
         try:
@@ -194,7 +194,7 @@ def read_input_value(hwnd, max_len=4096, pid=None):
             _cn2 = ctypes.create_unicode_buffer(128)
             u.GetClassNameW(_h, _cn2, 128)
             if "Edit" in _cn2.value or "RichEdit" in _cn2.value:
-                return str(b2.value or "")[:maxlen], "getwindowtext:" + _cn2.value + "/" + _kind
+                return str(b2.value or "")[:max_len], "getwindowtext:" + _cn2.value + "/" + _kind
         except Exception:
             pass
     return None, "read_failed"

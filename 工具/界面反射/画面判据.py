@@ -63,14 +63,14 @@ def changed_coarse_roi(a_path, b_path, roi, pixel_thresh=12, min_blob=None, rati
     旧口径 changed_coarse_paths 的 1% 是**整屏**比例：2560x1368 上等于 35020px 阈值，
     600x400 客户区里 1680px 的真变化（t5 B 类）永远到不了线——这就是 B 类 0/30 漏检的根。
     新口径：只裁 ROI（默认 = 点击点所在窗口客户区），面积和占比都按 ROI 算；
-    ratio_thresh=None 时取 JUDGE_RATIO（默认 0.0015，可用 SHRE_JUDGE_RATIO 覆盖），
+    min_blob=None 时取 MIN_BLOB()，ratio_thresh=None 时取 RATIO()（默认 0.0015，可用 SHRE_JUDGE_RATIO 覆盖），
     ratio_thresh=0 时保留「blob ≥ min_blob 就算变」的老语义。
     返回 (changed, info)，info 回显全部参数与 ROI 来源，便于对账。
     """
     import numpy as _np
     import cv2 as _cv
-    min_blob = JUDGE_MIN_BLOB if min_blob is None else int(min_blob)
-    ratio_thresh = JUDGE_RATIO if ratio_thresh is None else float(ratio_thresh)
+    min_blob = MIN_BLOB() if min_blob is None else int(min_blob)
+    ratio_thresh = RATIO() if ratio_thresh is None else float(ratio_thresh)
     info = {"judge": "roi", "roi": [int(v) for v in roi], "min_blob": min_blob,
             "ratio_thresh": ratio_thresh, "pixel_thresh": pixel_thresh}
     if not a_path or not b_path:
