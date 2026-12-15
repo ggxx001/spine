@@ -3503,7 +3503,8 @@ class FrameRenderer(object):
 
 
 # ── 主编排 ──────────────────────────────────────────────────────────────────
-STALL_AFTER = 2.0        # 事件流静默超过这么久 → 挂「断流」标记（30fps 下不会误报）
+# 2026-12-15：静默（没有新行）不再算断流 —— 只有真读不到（文件被删/锁住/打不开）
+# 才写 stream_stalled；无新行的等待不再每 2s 打一行假停顿。
 STALL_BADGE_H = 30       # 断流标记的高度（逻辑像素，乘 SCALE）
 # 2026-12-14 17:52 她答「不要了」：断流标记整个不画。原因（实测）：事件流一空闲就
 # `stream_stalled quiet=2.0s`，标记挂 1.5s 再撤、两秒后又挂，屏幕上就是 3.5 秒一轮的
@@ -4049,17 +4050,15 @@ class App(object):
         self.yield_at = None        # 进入 yielded 的时刻（只作读数）
         self.discarded = 0          # 让开期间读到并丢掉的行数（只作读数）
         self._idle_chk = 0.0        # 上次查空闲的时刻（限频到 YIELD_POLL_S）
-        # ── 加速通道（2026-12-13，节点 373c5928）──────────────────────────────
-        # 文件仍是唯一真相：管道只把「已经写进文件的同一份 bytes」提前送进进程。
-        # 收不到/断了就退回 tail —— poll 里两条路每帧都跑，靠 _seen 按整行字节去重。
-        # 管道线程只做「读 → put」，Tk 只碰主线程；队列满了就丢（文件里一定有）。
-        self._pipe_q = queue.Queue(maxsize=20000)
-        # 去重窗口：q 里是 (键, 可淘汰前沿)，set 只做 O(1) 命中（fix-2 m2，见 _evict_seen）
-        self._seen_q = collections.deque()
-        self._seen_set = set()
-        self._seen_max = 8192
-        self._seen_hard = self._seen_max * 4     # 文件彻底停住时的内存兜底
-        self._file_size_now = 0                  # 本轮 poll 读到的账本大小（管道侧算可淘汰前沿）
+        # ── 加速通道（2026-12-13，节点 373c5928；2026-12-15 本节点改通知式）──────
+        # 文件仍是唯一真相。主路径是每 tick 的 stat/size 增量读（无新行立刻返回，
+        # 成本与「有没有新事件」相关）；管道只当唤醒铃，不再决定要不要碰账本。
+        # 通知与按行到达时刻都在 _pipe_lock 内读写，避免 check-and-clear 丢置位。
+        self._pipe_lock = threading.Lock()
+        self._pipe_hint = False
+        self._pipe_ever = False
+        self._pipe_arrivals = collections.deque()   # 探针：[(raw_line, t_arrive)]，按行匹配
+        self._last_sync = 0.0
         self.pipe_live = False
         self.pipe_in = None
         self._probe_rows = 0
@@ -4090,18 +4089,49 @@ class App(object):
         return None
 
     def _pipe_line(self, raw, t_arrive=None):
-        """管道线程回调（非主线程）：只入队，绝不碰 Tk。"""
-        try:
-            self._pipe_q.put_nowait((raw, t_arrive))
-        except queue.Full:
-            pass            # 队列满就丢这一条：那行在文件里，下几帧从文件补
-        except Exception:
-            pass
+        """管道线程回调（非主线程）：只置「有新行」通知，绝不碰 Tk。"""
+        if t_arrive is None:
+            t_arrive = time.perf_counter()
+        with self._pipe_lock:
+            self._pipe_hint = True
+            if PROBE_ON:
+                try:
+                    self._pipe_arrivals.append((bytes(raw), t_arrive))
+                    while len(self._pipe_arrivals) > 4096:
+                        self._pipe_arrivals.popleft()
+                except Exception:
+                    pass
         if WAKE_ON:
             self._wake.set()      # 事件唤醒（见 run()）：收到即画，不等 33ms 节拍
 
     def _pipe_state(self, s):
-        self.pipe_live = (s == "up")
+        with self._pipe_lock:
+            self.pipe_live = (s == "up")
+            if s == "up":
+                self._pipe_ever = True
+            # 连接/断开都戳一次通知：让主循环下一轮补读账本里还没读的字节
+            self._pipe_hint = True
+        if WAKE_ON:
+            self._wake.set()
+
+    def _pipe_take_notice(self):
+        """锁内消费通知位：置位发生在本锁释放前后都不会被这次清零吃掉。"""
+        with self._pipe_lock:
+            notice = self._pipe_hint
+            self._pipe_hint = False
+            return notice
+
+    def _pipe_take_arrival(self, raw):
+        """探针：按原始行从管道到达队列里取它自己的 t_arrive；对不上就标 file。"""
+        with self._pipe_lock:
+            try:
+                for i, (praw, t_arr) in enumerate(self._pipe_arrivals):
+                    if praw == raw:
+                        del self._pipe_arrivals[i]
+                        return t_arr, "pipe"
+            except Exception:
+                pass
+        return time.perf_counter(), "file"
 
     def _probe_arm(self, raw, t_recv, src, t_drain=None):
         """探针：这一行带 probe_t（发出时刻）→ 挂到它刚建出来的帧上，只记首帧。"""
@@ -4126,54 +4156,6 @@ class App(object):
                          "t_drain": (t_drain if t_drain is not None
                                      else time.perf_counter())}
         self._probe_rows += 1
-
-    @staticmethod
-    def _seen_key(raw):
-        return hashlib.blake2b(raw, digest_size=8).digest()
-
-    def _mark_seen(self, raw):
-        k = self._seen_key(raw)
-        if k in self._seen_set:
-            return
-        if len(self._seen_q) >= self._seen_max:
-            self._evict_seen()
-        self._seen_q.append((k, self._file_size_now or self.off))
-        self._seen_set.add(k)
-
-    def _evict_seen(self):
-        """淘汰「文件再也不可能读到」的键 —— 按条数 FIFO 会漏去重的解法（fix-2 m2）。
-
-        前沿是 `evict_at`：这条行入册时账本有多大。行本身的位置必然 < 它，所以文件读位
-        置 `self.off` 一旦越过它，文件后续的追加读就不会再碰这些字节，键可以扔。
-
-        为什么不能直接按条数出队：管道一个突发能灌 9000 行进来，而文件 tail 还停在原处
-        （HUD 让开、卡一帧、写方猛写）。按条数出队时被挤掉的行等文件读到，键已不在集合
-        里 → 整段二次消费（进度条/计数重复、重复 feed）。带前沿守卫后正常运转仍是 8192
-        条窗口（`off` 追着写方走，头部随时可淘汰），上面那种突发期间窗口跟着涨、去重保
-        持精确。
-
-        窗口外（文件彻底停住、`off` 一点都不动）的行为：键一律不淘汰，窗口涨到
-        `_seen_hard`（4×软上限）就按 FIFO 硬扔 —— 此时去重退化成「只认最近 32768 行」。
-        这是「内存上限」与「绝不重复消费」之间唯一能让步的一侧，且只在文件连续停摆、
-        HUD 本身已断流的情况下才会踩到。
-        """
-        q = self._seen_q
-        while len(q) >= self._seen_max:
-            k, evict_at = q[0]
-            if len(q) < self._seen_hard and evict_at > self.off:
-                break               # 文件还可能读到这一行：不许扔，等 off 追上来
-            q.popleft()
-            self._seen_set.discard(k)
-
-    def _was_seen(self, raw):
-        """整行字节（blake2b-64）是否已处理过 —— 双向去重的唯一判据。
-
-        窗口外的准确性靠 `_evict_seen` 的前沿守卫保证（键在文件读到那一行之前不会被扔），
-        所以这里不需要再兜底判据。不走 seq 判重：seq 在本账本里不保证单调（写方重开、
-        t16/t17 的 end 行复用 seq，见 `_note_progress` 那段注释），拿 seq 水位判重会把
-        合法新行当重复丢掉。
-        """
-        return self._seen_key(raw) in self._seen_set
 
     def _handle_raw(self, raw, now):
         """一行原始 bytes → 喂模型。**管道与文件走同一个函数**，行结构必然一致。
@@ -4202,42 +4184,6 @@ class App(object):
         self.feed(o)
         return True
 
-    def _drain_pipe(self, now):
-        """把管道里已到达的行处理掉（快通道）；返回处理了多少条有内容的行。
-
-        两条路（管道 / 文件 tail）按整行字节**双向**去重（fix-1 C3）：先到的那条处理，
-        后到的同一条在这里被丢掉；`_was_seen` 必须在 `_mark_seen` 之前查，否则「文件先到、
-        管道后到」这一向会双喂。
-        """
-        got = 0
-        if not self._pipe_q.empty():
-            # 入册时要记「这条行最多能涨到账本的哪个位置」，一次 stat 够全帧用
-            try:
-                self._file_size_now = os.stat(self.events).st_size
-            except OSError:
-                pass
-        while True:
-            try:
-                item = self._pipe_q.get_nowait()
-            except queue.Empty:
-                break
-            except Exception:
-                break
-            t_drain = time.perf_counter()
-            t_arrive = None
-            if isinstance(item, tuple):
-                raw, t_arrive = item
-            else:
-                raw = item
-            if self._was_seen(raw):
-                continue            # 文件 tail 已经把这一行（同一份 bytes）处理过了
-            self._mark_seen(raw)
-            if self._handle_raw(raw, now):
-                got += 1
-                if t_arrive is not None:
-                    self._probe_arm(raw, t_arrive, "pipe", t_drain)
-        return got
-
     # ── 断流 / 恢复 ─────────────────────────────────────────────────────────
     def _stall(self, now, why):
         if self.stalled is not None:
@@ -4246,11 +4192,6 @@ class App(object):
         self.stall_count += 1
         log("stream_stalled why=%s quiet=%.2fs off=%d"
             % (why, now - self.t_last_data, self.off))
-
-    def _stall_check(self, now):
-        if self.stalled is None and self.t_last_data is not None \
-                and now - self.t_last_data > STALL_AFTER:
-            self._stall(now, "idle")
 
     def _resume(self, now):
         if self.stalled is None:
@@ -4486,12 +4427,15 @@ class App(object):
         now = time.time()
         # ⓪ 全局来源（t9）：与账本无关，早读早画；不让下面的早退分支把它跳过
         self._poll_global(now)
-        # ① 快通道：管道里已到达的行（写方写完文件才投，所以文件里一定有）
-        if self._drain_pipe(now):
-            self.t_last_data = now
-            self.seen_data = True
-            self._resume(now)
-        # ② 兜底：文件 tail（与上面按整行字节去重，同一行只处理一次）
+        # 事件流只读「新行」：主路径是每 tick 的 stat/size 检查（没有新字节就
+        # 立即返回，成本与「有没有新事件」相关）。管道通知在这条路径上只作唤醒，
+        # 不再决定要不要碰账本 —— 铃丢了/没发也不影响及时性（review-1 C3）。
+        self._pipe_take_notice()
+        self._poll_events_file(now)
+
+    def _poll_events_file(self, now):
+        """从账本增量读新字节（off 只前进一次），不重扫已读部分、不做整段去重。"""
+        self._last_sync = now
         try:
             st = os.stat(self.events)
         except OSError as e:
@@ -4506,16 +4450,9 @@ class App(object):
             log("stream_truncated size=%d off=%d buf=%d -> reset"
                 % (st.st_size, self.off, len(self.buf)))
             self.off, self.buf = 0, b""
-            # 换了一份账本：旧键对应的行不会再出现，窗口与前沿一起清（否则 off 归零后
-            # 所有前沿都「未越过」，窗口只能靠硬上限硬扔）
-            self._seen_q.clear()
-            self._seen_set.clear()
-            self._file_size_now = st.st_size
             if self.break_at is None:
                 self.break_at = now
-        self._file_size_now = st.st_size      # 文件侧入册的前沿即当前账本大小
         if st.st_size == self.off:
-            self._stall_check(now)
             return
         try:
             with open(self.events, "rb") as f:
@@ -4533,20 +4470,15 @@ class App(object):
         got = 0
         while b"\n" in self.buf:
             raw, self.buf = self.buf.split(b"\n", 1)
-            if self._was_seen(raw):
-                continue            # 管道已经把这一行（同一份 bytes）处理过了
-            self._mark_seen(raw)
             if self._handle_raw(raw, now):
                 got += 1
                 if PROBE_ON:
-                    self._probe_arm(raw, time.perf_counter(), "file",
-                                    time.perf_counter())
+                    t_arr, src = self._pipe_take_arrival(raw)
+                    self._probe_arm(raw, t_arr, src, time.perf_counter())
         if got:
             self.t_last_data = now
             self.seen_data = True
             self._resume(now)
-        else:
-            self._stall_check(now)
 
     def _status_start(self, m, now):
         """B：一条 trace 开始就登记到状态条 —— 有没有窗口可贴都登记。

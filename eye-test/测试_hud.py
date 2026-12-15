@@ -1438,7 +1438,7 @@ def _e2e_latency(title, c):
 
 # ── 14 断流（锁 / 截断 / 静默 → 不崩、挂标记、1s 内续上）─────────────────
 def t14(ctx):
-    """事件流被锁住 / 被截断 / 长时间无新行：不崩、挂断流标记、恢复 ≤1s。"""
+    """事件流被锁住 / 被截断：不崩、挂断流标记、恢复 ≤1s；静默无新行不算断流。"""
     need(H.MUTATION == "", "当前带变异跑（%r），这条不测" % H.MUTATION)
     import msvcrt
 
@@ -1448,6 +1448,8 @@ def t14(ctx):
     need(hwnd, "靶子窗找不到")
     path = _tmp_ev("ev_t14.jsonl")
     app = H.App(events=path, hold=HOLD, from_start=True)
+    old_badge = H.BADGE_ON
+    H.BADGE_ON = True     # 断流标记日志/窗仍按旧口径验证；生产默认不画（HUD_BADGE=0）
     before = len(own_windows())
 
     def tgt(trace, seq):
@@ -1506,25 +1508,28 @@ def t14(ctx):
         ms_trunc = (time.time() - t0) * 1000.0
         need(ms_trunc <= 1000, "截断后恢复 %.0fms 超 1s" % ms_trunc)
 
-        # ④ 静默：>STALL_AFTER 没新行 → 标记；再来一行 → 1s 内续上
-        t_q = time.time() + H.STALL_AFTER + 0.4
+        # ④ 静默：2.4s 没新行 → 不算断流、不打 stream_stalled；再来一行 → 1s 内出框
+        m = _log_mark()
+        t_q = time.time() + 2.4
         while time.time() < t_q:
             app.tick(time.time())
             time.sleep(0.01)
-        need(app.stalled is not None, "静默 %.1fs 没进断流" % (H.STALL_AFTER + 0.4))
-        need(app.stall_badge is not None, "静默断流没挂标记窗")
+        need(app.stalled is None, "静默 2.4s 被误判成断流")
+        need(app.stall_badge is None, "静默时挂了断流标记窗")
+        need("stream_stalled" not in _log_since(m), "静默期间打了 stream_stalled 假停顿")
         t0 = time.time()
         _append(path, tgt("tr-s4", 74))
         need(pump_until(app, None, lambda: app.frames.get("tr-s4") is not None, 2.0) is not None,
              "静默后新行没渲染")
         ms_idle = (time.time() - t0) * 1000.0
-        need(ms_idle <= 1000, "静默后恢复 %.0fms 超 1s" % ms_idle)
-        need(app.stalled is None and app.stall_badge is None, "恢复后标记没撤")
+        need(ms_idle <= 1000, "静默后新行 %.0fms 才出框" % ms_idle)
+        need(app.stalled is None and app.stall_badge is None, "静默后不该有断流态")
         st = settle_status(app, None)   # 状态条：动作结束后 1.5s 必须真销窗
         return ("锁→断流标记→解锁 %.0fms 续上；截断后 off=0、%.0fms 续上；"
-                "静默 %.1fs 进断流、%.0fms 续上；状态条 end 后 %.2fs 自销"
-                % (ms_lock, ms_trunc, H.STALL_AFTER + 0.4, ms_idle, st))
+                "静默 2.4s 无 stream_stalled、%.0fms 续读；状态条 end 后 %.2fs 自销"
+                % (ms_lock, ms_trunc, ms_idle, st))
     finally:
+        H.BADGE_ON = old_badge
         app.close("test")
         c.close()
         try:
@@ -1841,45 +1846,51 @@ def t19(ctx):
 
 # ── 20 断流胶囊也会退（她原话「怎么框还在」：胶囊同属 GagaHudFrame）────────────
 def t20(ctx):
-    """断流胶囊不许赖在屏幕上：①没有等 end 的框就不许挂；②挂上之后活不过
-    STALL_AFTER+BADGE_TTL；③写入恢复的下一帧撤掉。窗类与框相同，所以它算残影。"""
+    """断流胶囊只在真读不到（文件被锁）时挂且会退：①静默不算断流、不挂胶囊；
+    ②真断流时不管有没有待判框都挂上，且最多活 BADGE_TTL；恢复的下一帧撤掉。"""
     need(H.MUTATION == "", "当前带变异跑（%r），这条不测" % H.MUTATION)
-    need(H.BADGE_TTL + H.STALL_AFTER <= 4.0,
-         "静默到归零要 %.1fs，超出 4s 预算" % (H.BADGE_TTL + H.STALL_AFTER))
     need(H.BADGE_TTL > 0, "BADGE_TTL=%.2f：胶囊一挂就没" % H.BADGE_TTL)
+    import msvcrt
 
-    # ① 没有待判的框：静默再久也不许挂胶囊
+    # ① 静默再久也不算断流，更不许挂胶囊
     p_quiet = _tmp_ev("ev_t20a.jsonl")
     app_q = H.App(events=p_quiet, hold=HOLD, from_start=True)
     try:
         _append(p_quiet, ev("tr-q1", "start", seq=201))
         _append(p_quiet, ev("tr-q1", "end", seq=201, state=True, ms=10))
-        pump(app_q, None, H.STALL_AFTER + 0.6)
-        need(app_q.stalled is not None, "静默 %.1fs 都没进断流，这条测不出来" % H.STALL_AFTER)
-        need(app_q.stall_badge is None, "没有等 end 的框却挂了断流胶囊")
+        pump(app_q, None, 2.4)
+        need(app_q.stalled is None, "静默被误判成断流")
+        need(app_q.stall_badge is None, "静默时挂了断流胶囊")
     finally:
         app_q._badge_drop()
+        app_q.close("test")
         try:
             os.unlink(p_quiet)
         except OSError:
             pass
 
-    # ② 有框在等 end：胶囊最多活 BADGE_TTL，之后自己收
+    # ② 真断流：有框在等 end 时文件被独占锁住读不到 → 胶囊挂上，TTL 自收
+    old_badge = H.BADGE_ON
+    H.BADGE_ON = True
     title = "验收靶·胶囊-20"
     c = Ctx(title=title, size=(380, 240), pos=(300, 300))
     hwnd = H.find_window(title, os.getpid())
     need(hwnd, "靶子窗找不到")
     p_hold = _tmp_ev("ev_t20b.jsonl")
     app = H.App(events=p_hold, hold=HOLD, from_start=True)
+    lk = None
     try:
         _append(p_hold, ev("tr-b1", "start", seq=202,
                            target={"title": title, "hwnd": hwnd},
                            at=[c.pos[0] + 30, c.pos[1] + 30]))
         need(pump_until(app, None, lambda: app.frames.get("tr-b1") is not None, 2.0) is not None,
              "第一行都没起框")
-        got = pump_until(app, None, lambda: app.stall_badge is not None,
-                         timeout=H.STALL_AFTER + 1.0)
-        need(got is not None, "断流了却没挂胶囊（等不到 %.1fs）" % H.STALL_AFTER)
+        _append(p_hold, ev("tr-b2", "start", seq=203))
+        lk = open(p_hold, "rb+")
+        lk.seek(0)
+        msvcrt.locking(lk.fileno(), msvcrt.LK_NBLCK, 1 << 20)
+        got = pump_until(app, None, lambda: app.stall_badge is not None, timeout=2.0)
+        need(got is not None, "真断流（文件被锁）却没挂胶囊")
         t_badge = time.time()
         gone = pump_until(app, None, lambda: app.stall_badge is None,
                           timeout=H.BADGE_TTL + 1.0)
@@ -1887,9 +1898,20 @@ def t20(ctx):
              % (H.BADGE_TTL + 1.0, H.BADGE_TTL))
         age = time.time() - t_badge
         need(age <= H.BADGE_TTL + 0.8, "胶囊活了 %.2fs，超了 %.1fs" % (age, H.BADGE_TTL))
-        return ("无待判框不挂胶囊；有框时胶囊 %.2fs 自收（TTL %.1fs），静默到全归零 %.1fs"
-                % (age, H.BADGE_TTL, H.STALL_AFTER + age))
+        return ("静默不进断流不挂胶囊；真断流时胶囊挂上 %.2fs 后自收（TTL %.1fs）"
+                % (age, H.BADGE_TTL))
     finally:
+        if lk is not None:
+            try:
+                lk.seek(0)
+                msvcrt.locking(lk.fileno(), msvcrt.LK_UNLCK, 1 << 20)
+            except Exception:
+                pass
+            try:
+                lk.close()
+            except Exception:
+                pass
+        H.BADGE_ON = old_badge
         for f in list(app.frames.values()):
             try:
                 if f.win:
@@ -1898,9 +1920,64 @@ def t20(ctx):
                 pass
         app.frames.clear()
         app._badge_drop()
+        app.close("test")
         c.close()
         try:
             os.unlink(p_hold)
+        except OSError:
+            pass
+
+
+# ── 21 有新行才读新行（本节点不变量：不重复消费、无新行不假停顿、通知不双吃）──
+def t21(ctx):
+    """账本增量读的只锁不变量：每行只消费一次；无新行多轮 tick 不重复消费、
+    不打 stream_stalled；管道通知与文件命中同一行也只消费一次。"""
+    need(H.MUTATION == "", "当前带变异跑（%r），这条不测" % H.MUTATION)
+    path = _tmp_ev("ev_t21.jsonl")
+    app = H.App(events=path, hold=HOLD, from_start=True)
+    try:
+        def note(tr, i):
+            return ev(tr, "note", seq=i)
+
+        # 1) 追加两行 → 各消费一次
+        _append(path, note("t21-a", 1))
+        _append(path, note("t21-b", 2))
+        need(pump_until(app, None, lambda: app.ev_n >= 2, 2.0) is not None, "新行没读进来")
+        need(app.ev_n == 2, "重复消费：ev_n=%d 应=2" % app.ev_n)
+
+        # 2) 多轮 tick 无新行：不重复消费、不打 stream_stalled
+        m = _log_mark()
+        t_q = time.time() + 2.3
+        while time.time() < t_q:
+            app.tick(time.time())
+            time.sleep(0.01)
+        need(app.ev_n == 2, "无新行时又消费了：ev_n=%d" % app.ev_n)
+        need("stream_stalled" not in _log_since(m), "无新行时打了 stream_stalled 假停顿")
+
+        # 3) 同一行既写进账本又被管道通知 → 只消费一次（文件是唯一数据源）
+        #    先进入「管道曾连过」模式：生产里是 _pipe_state("up") 置 _pipe_ever，
+        #    让这一步真实走 _pipe_ever=True 的分支（review-1 m2）。
+        app._pipe_state("up")
+        need(app._pipe_ever, "前置不成立：_pipe_ever 未置真")
+        _append(path, note("t21-c", 3))
+        with open(path, "rb") as f:
+            last = f.read().splitlines()[-1]
+        app._pipe_line(last, time.perf_counter())
+        need(pump_until(app, None, lambda: app.ev_n >= 3, 2.0) is not None, "通知后新行没读进来")
+        need(app.ev_n == 3, "管道铃+文件双吃：ev_n=%d 应=3" % app.ev_n)
+
+        # 4) _pipe_ever=True 且没有任何通知：新行仍须按 tick 及时读到（review-1 C3）
+        _append(path, note("t21-d", 4))
+        dt = pump_until(app, None, lambda: app.ev_n >= 4, 1.5)
+        need(dt is not None, "无通知时新行没读进来")
+        need(dt <= 0.3, "无通知时新行 %.3fs 才读到，超 300ms 预算" % dt)
+        need(app.ev_n == 4, "管道曾连过时重复消费：ev_n=%d 应=4" % app.ev_n)
+        return ("2 行各一次；静默 2.3s 不重复/不打 stream_stalled；"
+                "管道曾连过+通知同一行只消费一次；无通知新行 %.3fs" % dt)
+    finally:
+        app.close("test")
+        try:
+            os.unlink(path)
         except OSError:
             pass
 
@@ -1926,6 +2003,7 @@ TESTS = [
     (18, "胶囊四件套", t18),
     (19, "笔刷缓存有界", t19),
 (20, "胶囊也会退", t20),
+(21, "有新行才读新行", t21),
 ]
 
 _TK_ROOT = None
