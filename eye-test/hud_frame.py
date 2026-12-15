@@ -166,6 +166,12 @@ CAP_GAP = 8.0            # 框底到胶囊
 CAP_BOTTOM = 10.0        # 胶囊到窗口底
 CAP_OUT_STRIP = CAP_GAP + CAP_H + CAP_BOTTOM   # 框外挂胶囊需要的窗内高度（44）
 CAP_OUT_MIN = 40.0       # 用户口径：窗口底距屏幕底 < 40px 就把胶囊挪到窗内侧
+DEADBAND_PX = 4          # 目标框四边抖动小于它就不动画布（2026-12-14 她「闪来闪去」）
+# 胶囊（框下那条「失败 · click · 用时 Nms …」文字条）开关。默认**关**。
+# 2026-12-14 17:05 她原话「不要右下角那个黄色的，上面叠着红色的，恶心死了」——
+# 她要的可见物只有一个框，文字条在框大到贴屏底时会被甩到屏幕右下角，看着就是脏。
+# 要看文字显式 HUD_CAPSULE=1。
+CAP_ON = os.environ.get("HUD_CAPSULE", "0") == "1"
 # 2026-12-13（节点 9df89198，fix-7 C1）：胶囊**宽度上限 = 可绘制面宽**。
 # 原来 cw = left + text_w + right 没有上限，窄窗上胶囊直接长出画布、右侧字段
 # （目标/用时/落点/闸门）整段落在 DIB 外 = 画了看不见，等于判据 4 的四要素消失。
@@ -204,15 +210,24 @@ PULSE_STAGGER = 0.16     # 三圈错开 0.16s
 PULSE_SCALE0, PULSE_SCALE1 = 0.35, 3.1
 ERR_FLASH = 0.5          # 红闪一次（0.5s 内收住，之后是稳定红光，不循环）
 HOLD_SILENCE = float(os.environ.get("HUD_HOLD_SILENCE", "5.0"))
+# 屏幕上同时最多留几个动作框。2026-12-14 17:01 她原话「为啥右下角会弹好几层，恶心死了」——
+# 每条命令是不同 trace、各建一个框，HOLD_SILENCE=5.0 内都不撤，连发几条就叠成一片。
+# 超上限淘汰最早建的那个（常驻框不算，它有自己的生命周期）。
+ACTIVE_MAX = int(os.environ.get("HUD_ACTIVE_MAX", "1"))
 # 常驻框（2026-12-13 20:18 她原话「要常驻使用期间反馈，不要一闪一闪的」）：
-# 框跟着前台窗一直在，动作只负责点亮它；HUD_PERSIST=0 退回旧的 5 秒撤框。
-PERSIST_ON = (os.environ.get("HUD_PERSIST", "1").strip().lower()
-              not in ("0", "off", "no", "false"))
+# 框跟着前台窗一直在，动作只负责点亮它。默认**关**（她要的是动作驱动框，不是空闲也画框），
+# HUD_PERSIST=1 才开。2026-12-14 审查修：这里原来定义过两次 PERSIST_ON —— 第一份
+# 「默认开」写完立刻被第二份「默认关」覆盖，是死代码，还把「默认开」的口径留在注释里误导人。
+# 现在只留实际生效的这一份；开关语义与修前逐位一致（只认字面 "1"）。
 PERSIST_TRACE = "__persist__"
+# 常驻框开关：默认**关**。2026-12-14 16:59 她原话「怎么右下角叠了一层又一层，搞什么呢，
+# 好早之前不是做的挺好的吗」—— 之前认可的行为是「脊髓动作时才有框，动作完就消失」，
+# 不是空闲也在屏上留一个大框（那个还会跟着前台候选窗跳，看着就是一层叠一层）。
+# 要常驻就显式 HUD_PERSIST=1。
+PERSIST_ON = os.environ.get("HUD_PERSIST", "0") == "1"
 # 目标去抖：前台句柄要在同一个窗上连续稳这么久，才把框搬过去。
 # 起因 2026-12-14 00:04：DSH 是 Electron 多窗，前台 hwnd 在主窗/工具窗/0×0 隐藏窗
 # 之间每秒跳好几次，见一个搬一个 = 框闪来闪去（hud_frame.log 里 3 处来回 move 实证）。
-PERSIST_ON = os.environ.get("HUD_PERSIST", "0") == "1"   # 默认关：她要的是动作驱动框，不是空闲也画框
 PERSIST_SETTLE_S = float(os.environ.get("HUD_PERSIST_SETTLE_MS", "450")) / 1000.0
 PERSIST_MIN_W = int(os.environ.get("HUD_PERSIST_MIN_W", "120"))
 PERSIST_MIN_H = int(os.environ.get("HUD_PERSIST_MIN_H", "80"))
@@ -676,7 +691,10 @@ def input_owner(path=None, fresh_s=1.5):
 # 现在由同一个全局钩子（工具\界面反射\输入归属.py）把「操作」写成一行行事实：
 #   运行\hud_global.jsonl  {ts,kind,x,y,injected,hwnd_at_point,fg_hwnd,hwnd,rect,src:"global"}
 # HUD 只读这个文件（不自己装钩子、不做第二套判定），钩子回调里也没有窗口查询。
-HUD_GLOBAL = (os.environ.get("HUD_GLOBAL") or "1").strip() != "0"
+# **2026-12-14 16:45 按她要求默认关**（她原话「不要假的…这个框根本没跟随脊髓使用可视化」）：
+#   全局框画的是『任何进程的操作』，包括别的会话注入的按键；脊髓动没动它都在画 —— 她看到的
+#   正是「框没跟随脊髓」。要开回来：HUD_GLOBAL=1。脊髓自己的动作走事件流那条路，不受影响。
+HUD_GLOBAL = (os.environ.get("HUD_GLOBAL") or "0").strip() != "0"
 GLOG = os.environ.get("HUD_GLOBAL_FILE") or os.path.join(WS, "运行", "hud_global.jsonl")
 GLOBAL_DEDUP_S = 0.3      # 同一窗口 300ms 内的连点合成一帧（不叠框）
 GLOBAL_MAX = 2            # 同时最多 2 个全局框（防满屏乱框）
@@ -1017,6 +1035,61 @@ def work_rect():
         return screen_box()
 
 
+def work_rect_for(hwnd):
+    """与 GetWindowRect 同一套坐标的工作区（同进程 DPI 虚拟化口径）。
+
+    2026-12-14 17:56：`work_rect()` 走 SPI_GETWORKAREA，拿到 2560×1368「物理」口径；
+    但本进程的窗实际落在被系统按 1.5 缩放过的坐标里 —— 状态条按物理右下角算，
+    实测落到 (1459,885)、240×19，右下还越出工作区被屏幕边切掉一截。
+    这里换成按窗自己的显示器取 rcWork：GetWindowRect 与 rcWork 同口径，夹取才算得对。
+    """
+    try:
+        class _MI(ctypes.Structure):
+            _fields_ = [("cbSize", ctypes.c_ulong), ("rcMonitor", RECT),
+                        ("rcWork", RECT), ("dwFlags", ctypes.c_ulong)]
+        # 句柄是 64 位指针：不显式声明 restype 会被截成 32 位，GetMonitorInfo 必失败
+        user32.MonitorFromWindow.restype = ctypes.c_void_p
+        user32.MonitorFromWindow.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        user32.GetMonitorInfoW.restype = ctypes.c_bool
+        user32.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        hmon = user32.MonitorFromWindow(ctypes.c_void_p(hwnd), 2)   # NEAREST
+        if hmon:
+            mi = _MI()
+            mi.cbSize = ctypes.sizeof(_MI)
+            if user32.GetMonitorInfoW(ctypes.c_void_p(hmon), ctypes.byref(mi)):
+                r = mi.rcWork
+                if r.right - r.left > 0 and r.bottom - r.top > 0:
+                    return (r.left, r.top, r.right, r.bottom)
+    except Exception:
+        pass
+    return work_rect()
+
+
+def place_clamped(win, x, y, w, h):
+    """落位后按真实窗口矩形夹回工作区：整条不越边。
+
+    只在真越界时二次落位（位置没变就不碰窗，避免闪烁）；夹了写一行日志留证。
+    """
+    win.place(x, y, w, h)
+    try:
+        l, t, r, b = win.rect()
+        wr = work_rect_for(win.hwnd)
+    except Exception:
+        return
+    dx = dy = 0
+    if r > wr[2]:
+        dx = wr[2] - r
+    elif l < wr[0]:
+        dx = wr[0] - l
+    if b > wr[3]:
+        dy = wr[3] - b
+    elif t < wr[1]:
+        dy = wr[1] - t
+    if dx or dy:
+        win.place(x + dx, y + dy, w, h)
+        log("status_clamped dx=%d dy=%d -> (%d,%d)" % (dx, dy, x + dx, y + dy))
+
+
 def start_fg_hook(q):
     """前台切换 -> 队列（事件驱动，不轮询 EnumWindows）。"""
     PROT = ctypes.WINFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint,
@@ -1033,6 +1106,11 @@ def start_fg_hook(q):
     user32.SetWinEventHook.restype = ctypes.c_void_p
     v = user32.SetWinEventHook(EV_SYSTEM_FOREGROUND, EV_SYSTEM_FOREGROUND,
                                None, cb, 0, 0, WINEVENT_OUTOFCONTEXT)
+    # 2026-12-14 审查修：钩子没装上就明说（调用方 App.__init__ 有 try/except 接住，
+    # 常驻框退回每轮问前台，不会崩）；原来返回 NULL 也当成功，日志还写 fg_hook on。
+    if not v:
+        raise RuntimeError("SetWinEventHook failed err=%s" % ctypes.get_last_error())
+    tid = kernel32.GetCurrentThreadId()
 
     def _pump():
         msg = WT.MSG()
@@ -1040,11 +1118,49 @@ def start_fg_hook(q):
             user32.TranslateMessage(ctypes.byref(msg))
             user32.DispatchMessageW(ctypes.byref(msg))
 
-    th = threading.Thread(target=_pump, name="fg-hook", daemon=True)
-    th.start()
+    try:
+        th = threading.Thread(target=_pump, name="fg-hook", daemon=True)
+        th.start()
+    except Exception:
+        # 泵线程没起来：钩子已经挂上，必须当场解掉，别留一个没人收事件的钩子
+        try:
+            user32.UnhookWinEvent(ctypes.c_void_p(v))
+        except Exception:
+            pass
+        raise
     log("fg_hook on pid=%d handle=%r ev=0x%04x"
         % (os.getpid(), v, EV_SYSTEM_FOREGROUND))
-    return th, v, cb
+    return th, v, cb, tid
+
+
+def stop_fg_hook(hook):
+    """解前台钩子（2026-12-14 审查修）：close()/run 退出时调。
+
+    OUTOFCONTEXT 钩子挂在安装它的线程上，必须 PostThreadMessage(WM_QUIT) 让那条
+    消息泵退出，再 UnhookWinEvent；cb 引用由 App 持到解钩之后才放，防止回调被 GC。
+    hook 为 None / 结构不齐 / 已解过：静默返回，可重复调用。
+    """
+    if not hook:
+        return
+    try:
+        th, v, cb, tid = hook
+    except (TypeError, ValueError):
+        return
+    try:
+        if v:
+            user32.UnhookWinEvent(ctypes.c_void_p(v))
+    except Exception as e:
+        log("fg_unhook_error %r" % e)
+    try:
+        if tid:
+            user32.PostThreadMessageW(ctypes.c_uint(tid), 0x0012, 0, 0)  # WM_QUIT
+    except Exception:
+        pass
+    try:
+        if th is not None and th.is_alive():
+            th.join(timeout=1.0)
+    except Exception:
+        pass
 
 
 def window_title(hwnd):
@@ -1278,11 +1394,16 @@ class DIB(object):
         bi.bmiHeader.biBitCount = 32
         bi.bmiHeader.biCompression = 0
         self.bits = ctypes.c_void_p()
+        self._old_bmp = None
         self.hbm = gdi32.CreateDIBSection(self.hdc, ctypes.byref(bi), 0,
                                           ctypes.byref(self.bits), None, 0)
         if not self.hbm or not self.bits:
+            # 2026-12-14 审查修：DIB 建失败也要还掉已建的 HDC，原来直接 raise 每次泄漏一个 DC
+            if self.hdc:
+                gdi32.DeleteDC(self.hdc)
+                self.hdc = None
             raise RuntimeError("CreateDIBSection failed")
-        gdi32.SelectObject(self.hdc, self.hbm)
+        self._old_bmp = gdi32.SelectObject(self.hdc, self.hbm)
         self.buf = (ctypes.c_ubyte * (self.w * self.h * 4)).from_address(self.bits.value)
 
     def clear(self):
@@ -1326,12 +1447,21 @@ class DIB(object):
                 min(255, int(round(b * 255.0 / a))), a)
 
     def free(self):
+        # 2026-12-14 审查修：位图还选在 DC 里时 DeleteObject 会失败（GDI 规定），
+        # 原来每次「释放」其实都漏一个位图句柄，常驻跟随/反复改尺寸时越积越多。
+        # 先把原对象选回去，再删位图、删 DC。
+        try:
+            if self.hdc and getattr(self, "_old_bmp", None):
+                gdi32.SelectObject(self.hdc, self._old_bmp)
+        except Exception:
+            pass
         try:
             gdi32.DeleteObject(self.hbm)
         except Exception:
             pass
         try:
-            gdi32.DeleteDC(self.hdc)
+            if self.hdc:
+                gdi32.DeleteDC(self.hdc)
         except Exception:
             pass
 
@@ -1384,9 +1514,15 @@ def family(name="Microsoft YaHei UI"):
     if f is None:
         v = ctypes.c_void_p()
         rc = gp().GdipCreateFontFamilyFromName(name, None, ctypes.byref(v))
-        if rc != 0 or not v:
+        if rc != 0 or not v.value:
             v = ctypes.c_void_p()
-            gp().GdipCreateFontFamilyFromName("Microsoft YaHei", None, ctypes.byref(v))
+            rc = gp().GdipCreateFontFamilyFromName("Microsoft YaHei", None, ctypes.byref(v))
+        # 2026-12-14 审查修：① `not v` 判的是 ctypes 对象（恒真），要看 v.value；
+        # ② 兜底也失败时不许把空句柄缓存进去 —— 缓存了空句柄，之后每次量字/画字
+        # 都拿它去 GdipCreateFont，整条文字路径永久失效且不再重试。失败就返回空、
+        # 不进缓存，下一次调用还有机会建成功。
+        if rc != 0 or not v.value:
+            return v
         _FAMILIES[name] = f = v
     return f
 
@@ -1396,7 +1532,9 @@ def font(px, bold=False):
     f = _FONTS.get(k)
     if f is None:
         v = ctypes.c_void_p()
-        gp().GdipCreateFont(family(), ctypes.c_float(px), 1 if bold else 0, 2, ctypes.byref(v))
+        rc = gp().GdipCreateFont(family(), ctypes.c_float(px), 1 if bold else 0, 2, ctypes.byref(v))
+        if rc != 0 or not v.value:
+            return v                      # 2026-12-14 审查修：失败不缓存（同 family()），下次还能重试
         _FONTS[k] = f = v
     return f
 
@@ -1771,6 +1909,9 @@ class Tracer(object):
         ph = o.get("phase")
         if ph == "start":
             m = FrameModel(o)
+            # 常驻框的落点：只认「真动作带目标」，没目标的不改它（无目标≠把框挪走）
+            if m.target_hwnd:
+                self._last_target_hwnd = m.target_hwnd
             self.pending[tr] = m
             return m, None
         if ph == "end":
@@ -1872,7 +2013,14 @@ class LayeredWindow(object):
             None, None, kernel32.GetModuleHandleW(None), None)
         if not self.hwnd:
             raise RuntimeError("CreateWindowEx failed err=%s" % ctypes.get_last_error())
-        self._resize_dib(w, h)
+        try:
+            self._resize_dib(w, h)
+        except Exception:
+            # 2026-12-14 审查修：窗已建出来但 DIB 分配失败 —— 不销毁就会留一扇
+            # 没有内容的空窗在屏幕上（调用方拿到的只是异常，没人替它收尾）
+            user32.DestroyWindow(ctypes.c_void_p(self.hwnd))
+            self.hwnd = None
+            raise
         self._set_pos(x, y, w, h)
 
     def _resize_dib(self, w, h):
@@ -1891,6 +2039,15 @@ class LayeredWindow(object):
         self.visible = True
 
     def place(self, x, y, w, h):
+        # 2026-12-14 17:39 她「右下角还是有闪来闪去」：原来每帧无条件 SetWindowPos，
+        # 同一位置反复置顶（-1=HWND_TOPMOST）会让 layered 窗在合成器里闪一帧。
+        # 位置尺寸都没变就只更新 DIB（内容），不碰窗口位置。
+        _g = (int(x), int(y), int(w), int(h))
+        if _g == getattr(self, "_last_geo", None):
+            self._resize_dib(w, h)
+            self.x, self.y = x, y
+            return
+        self._last_geo = _g
         self._resize_dib(w, h)
         self._set_pos(x, y, w, h)
 
@@ -2206,7 +2363,8 @@ def _measure_g():
     d = DIB(1, 1)
     g = ctypes.c_void_p()
     if gp().GdipCreateFromHDC(ctypes.c_void_p(d.hdc), ctypes.byref(g)) != 0:
-        return None
+        d.free()                      # 2026-12-14 审查修：建 Graphics 失败也要还掉 DIB（HDC+位图），
+        return None                   # 原来直接 return，每次重试都泄漏一对 GDI 句柄
     gp().GdipSetTextRenderingHint(g, 3)
     gp().GdipSetPixelOffsetMode(g, 3)
     _MEASURE["dib"] = d               # 持住 DIB，HDC 不能先没
@@ -2402,20 +2560,23 @@ class FrameRenderer(object):
         p = self.out_pad
         g = _measure_g()
         cw = self._canvas_w(r)          # fix-11 C1 第一道：画布宽取 max(目标宽, 最小画布宽度)
+        log("geo_in trace=%s r=%r h=%.0f p=%r cw=%.0f" % (self.m.trace, r, float(h), p, float(cw)))
         self._cw_used = None            # 先回到「未夹」口径，_cap_should_inside 才不被旧值污染
         self.cap_inside = self._cap_should_inside(r)
         self.cap_h = self._cap_plan(g, self._avail_w(r, self.cap_inside))["ch"]
-        ext = 0 if self.cap_inside else int(round(CAP_GAP + self.cap_h + CAP_BOTTOM))
+        ext = 0 if (self.cap_inside or not CAP_ON) else int(round(CAP_GAP + self.cap_h + CAP_BOTTOM))
         box = self._clamp_screen((x0 - p, y0 - p, int(round(cw)) + 2 * p, h + 2 * p + ext))
         cw2 = float(box[2]) - 2 * p
         if cw2 < cw - 0.5:
             # 屏幕夹取把画布压窄了：按新面宽重排（行数可能变多 → 窗高重定）
             self.cap_h = self._cap_plan(g, self._avail_w(r, self.cap_inside, cw=cw2))["ch"]
-            ext = 0 if self.cap_inside else int(round(CAP_GAP + self.cap_h + CAP_BOTTOM))
+            ext = 0 if (self.cap_inside or not CAP_ON) else int(round(CAP_GAP + self.cap_h + CAP_BOTTOM))
             box = self._clamp_screen((box[0], box[1], box[2], h + 2 * p + ext))
             cw2 = float(box[2]) - 2 * p
         self._cw_used = cw2
         self._canvas_off = (box[0] - (x0 - p), box[1] - (y0 - p))
+        log("geo_out trace=%s r=%r -> %r cap_inside=%r cap_h=%r"
+            % (self.m.trace, r, box, self.cap_inside, self.cap_h))
         return box
 
     def _cap_should_inside(self, r):
@@ -2426,9 +2587,21 @@ class FrameRenderer(object):
         """
         need = max(CAP_OUT_MIN, self.cap_strip(r, False))
         bottom = self.work_bottom if self.work_bottom is not None else work_area_bottom()
+        # 2026-12-14 17:14 她「不要挡住框里，不要屏幕右下角的闪来闪去的」：
+        # 框内会压住窗口内容，屏幕右下角是多个框的胶囊叠着闪。两次都被否，
+        # 所以回到这里原本的判据——挂框外紧贴框下沿；「闪」由 HUD_ACTIVE_MAX=1 限死。
         return (bottom - r[3]) < need
 
     def attach(self, r):
+        # 2026-12-14 17:27 她「右下角还是有闪来闪去」：目标窗的 DWM 框每帧抖 1~2px
+        # （Electron 自绘框 + 缩放），原来每次都 place → 画布跟着抖，肉眼就是一串闪。
+        # 四边都动不到 DEADBAND_PX 就沿用上一帧的 rect：框不动，只有内容重画。
+        old = getattr(self, "_att_r", None)
+        if old is not None and r is not None:
+            if max(abs(r[0] - old[0]), abs(r[1] - old[1]),
+                   abs(r[2] - old[2]), abs(r[3] - old[3])) < DEADBAND_PX:
+                r = old
+        self._att_r = r
         self.rect = r
         g = self.geometry(r)
         if self.win is None:
@@ -2517,7 +2690,12 @@ class FrameRenderer(object):
         d = self.win.dib
         d.clear()
         g = ctypes.c_void_p()
-        gp().GdipCreateFromHDC(ctypes.c_void_p(d.hdc), ctypes.byref(g))
+        # 2026-12-14 审查修：查返回值。失败时 g 是空句柄，后面整套 GDI+ 调用全打在
+        # NULL 上（每帧白打几十次、日志零线索）。失败就跳过本帧不 present，下一帧再试；
+        # 窗里留着上一帧像素，比拿空句柄硬画强。成功路径逐位不变。
+        if gp().GdipCreateFromHDC(ctypes.c_void_p(d.hdc), ctypes.byref(g)) != 0 or not g.value:
+            log("draw_no_graphics trace=%s err=%s" % (self.m.trace, ctypes.get_last_error()))
+            return
         gp().GdipSetSmoothingMode(g, 4)
         gp().GdipSetTextRenderingHint(g, 3)   # AntiAlias（不用 ClearType：透明底会出彩边）
         gp().GdipSetPixelOffsetMode(g, 3)     # None：坐标对像素角，1px 线不半像素分叉
@@ -2569,7 +2747,7 @@ class FrameRenderer(object):
         # 画布宽 == 目标宽：框仍贴目标；窗被工作区夹着挪过时，按挪动量补回来（没挪则逐位不变）
         return (p + i - ox, p + i - oy, w - 1.0 - 2 * i, h - 1.0 - 2 * i)
 
-    def _stroke(self, g, x, y, w, h, argb_val, width=1.0):
+    def _stroke(self, g, x, y, w, h, argb_val, width=3.0):
         """主边框：SourceCopy 硬写，不和光晕二次混合。
         否则 0.34 alpha 的线叠在光晕上，预乘 8bit 量化会把颜色顶偏 3/255。
         width：1.0 是原来的细线；常驻跟随框传 2.5，深色桌面上才看得出是个框。"""
@@ -2579,39 +2757,96 @@ class FrameRenderer(object):
         gp().GdipSetCompositingMode(g, 0)        # 回到 SourceOver
         gp().GdipDeletePath(p)
 
+    def _info_overlay(self, g, x, y, w, h, st, now, alpha):
+        """左上牌 + 右下 meta。懒加载 hud_皮肤（它反向 import 本模块，顶层 import 会成环）。
+
+        字段只写事件里真有的：verb / title 来自 start 行；耗时在 ok/err 用回执的 ms，
+        未结束就用「从 t_state 起走到现在」——没有的字段不画，不拿 0 冒充。
+        """
+        try:
+            import hud_皮肤 as SK
+        except Exception as e:
+            log("skin_import_failed %r" % e)
+            return
+        info = {"verb": self.m.verb, "title": self.m.title}
+        if st in ("ok", "err"):
+            if isinstance(self.m.ms, (int, float)):
+                info["ms"] = self.m.ms
+        else:
+            info["ms"] = max(0.0, (now - self.t_state) * 1000.0)
+        vis = st if st in ("ok", "err", "scan") else "scan"
+        try:
+            SK.overlay(g, (x, y, w, h), info, vis, alpha)
+        except Exception as e:
+            log("skin_overlay_error %r" % e)
+
+    def _corners(self, g, x, y, w, h, col, alpha, lw=5.0):
+        """四角 L 形粗括号（B 方案）：叠在 1px 细框上做视觉重音。
+
+        只画 8 段短线，不碰框内内容；SCALE 不参与（这里是设备像素，与 _stroke 同口径）。
+        SourceCopy 硬写：细框已经画过一次，二次 SourceOver 会把角上的亮度顶高。
+        """
+        if alpha <= 0.02 or w < 24 or h < 24:
+            return
+        ln = min(34.0, min(w, h) * 0.25)
+        a = argb(int(255 * min(1.0, alpha)), col)
+        pn = pen(a, lw)
+        L, T = x + 1.0, y + 1.0
+        R, B = x + w - 1.0, y + h - 1.0
+        segs = ((L, T, L + ln, T), (L, T, L, T + ln),
+                (R - ln, T, R, T), (R, T, R, T + ln),
+                (L, B, L + ln, B), (L, B - ln, L, B),
+                (R - ln, B, R, B), (R, B - ln, R, B))
+        gp().GdipSetCompositingMode(g, 1)
+        for x0, y0, x1, y1 in segs:
+            gp().GdipDrawLine(g, pn,
+                              ctypes.c_float(x0), ctypes.c_float(y0),
+                              ctypes.c_float(x1), ctypes.c_float(y1))
+        gp().GdipSetCompositingMode(g, 0)
+
     def _paint(self, g, now, alpha):
         x, y, w, h = self._frame_box()
         col = self.m.border_color()      # 三态的真边框色（变异档从这里改，才算改到真实现）
         st = self.state
         if st == "scan":
             self._glow(g, x, y, w, h, col, 0.55 * alpha)
-            self._stroke(g, x, y, w, h, argb(0.34 * 255 * alpha, col))
+            self._stroke(g, x, y, w, h, argb(0.34 * 255 * alpha, col), 1.2)
             self._flow(g, x, y, w, h, now, alpha, col)
         elif st == "ok":
             k = 1.0 + 0.5 * max(0.0, 1.0 - (now - self.t_state) / OK_FLASH)
             k = min(1.5, k)
             self._glow(g, x, y, w, h, col, 0.6 * alpha)
-            self._stroke(g, x, y, w, h, argb(255 * alpha, bright(col, k)))
+            self._stroke(g, x, y, w, h, argb(255 * alpha, bright(col, k)), 1.6)
             self._pulses(g, now, alpha)
         elif st == "err":
             k = 1.0 + 0.28 * max(0.0, 1.0 - (now - self.t_state) / ERR_FLASH)
             self._glow(g, x, y, w, h, col, 0.62 * alpha * min(1.28, k))
-            self._stroke(g, x, y, w, h, argb(255 * alpha, bright(col, k)))
+            self._stroke(g, x, y, w, h, argb(255 * alpha, bright(col, k)), 1.6)
             self._cross(g, alpha)
         else:
             # unknown（end 到了却没有 state）：不是真、也不是假 —— 不画对勾、不画叉，
             # 只用中性色描一圈（fix-8 C2：不知道不许看起来像过了、也不许像失败了）。
             # 常驻跟随框走这一支：线要粗、要不透明，否则深色桌面上一根 1px 半透明线等于没有。
-            lw = 2.5 if getattr(self, "persist_on", False) else 1.0
+            lw = 2.5 if getattr(self, "persist_on", False) else 1.2
             la = 255 if getattr(self, "persist_on", False) else int(0.55 * 255)
             self._glow(g, x, y, w, h, col, 0.5 * alpha)
             self._stroke(g, x, y, w, h, argb(la * alpha, col), lw)
+        # 2026-12-14 她定（原话：「A，不要四个角，要有流动加载效果，要美观好看」）：
+        # 四角粗括号撤掉，换成左上实心牌（动词｜窗口名 + ✓/✗）与右下 meta（耗时）。
+        # 信息层复用 hud_皮肤.overlay，和预览稿同一份实现；框线仍由本类画。
+        self._info_overlay(g, x, y, w, h, st, now, alpha)
         self._progress(g, x, y, w, h, alpha)
-        self._capsule(g, x, y, w, h, alpha)
+        if CAP_ON:
+            self._capsule(g, x, y, w, h, alpha)
 
     def _glow(self, g, x, y, w, h, hexcolor, strength):
-        """软光晕：几层越来越宽、越来越淡的描边（近似 box-shadow blur）。"""
-        for width, k in ((3.0, 0.20), (6.0, 0.13), (10.0, 0.08), (16.0, 0.05)):
+        """软光晕：几层越来越宽、越来越淡的描边（近似 box-shadow blur）。
+
+        2026-12-14（她选 B 方案「玻璃全框」）：外圈再补一层 26px / alpha 0.045，
+        让框在浅色壁纸上也有「浮起来」的投影感；内三层系数不动，避免框边发糊。
+        """
+        for width, k in ((3.0, 0.20), (6.0, 0.13), (10.0, 0.08), (16.0, 0.05),
+                         (26.0, 0.045)):
             p = rr_path(g, x, y, w, h, RADIUS)
             gp().GdipDrawPath(g, pen(argb(255 * strength * k, hexcolor), width), p)
             gp().GdipDeletePath(p)
@@ -2722,11 +2957,25 @@ class FrameRenderer(object):
         gap = 3.0 if total > 1 else 0.0
         cell = max(1.0, (span - gap * (total - 1)) / float(total))
         col = argb(255 * alpha, self.m.border_color())
+        # 2026-12-14 美观修：先铺整条暗轨道（含未过关），再点亮已过关。
+        # 原来只画 done 格，读者看不出「总共几关、还剩几关」；轨道用 hairline
+        # 低透明度，不抢亮格的对比（t03/t08 只量边框与亮格，不受影响）。
+        # B 方案：线高 2.0→2.5，亮格先垫一层 6px 低 alpha 辉光，贴近顶部进度条质感。
+        track = argb(255 * alpha * 0.30, TOKENS["hairline"])
+        for i in range(total):
+            cx = x + inset + i * (cell + gap)
+            gp().GdipFillRectangle(g, brush(track), ctypes.c_float(cx),
+                                   ctypes.c_float(y + 3.75),
+                                   ctypes.c_float(cell), ctypes.c_float(2.5))
+        halo = argb(255 * alpha * 0.18, self.m.border_color())
         for i in range(done):
             cx = x + inset + i * (cell + gap)
+            gp().GdipFillRectangle(g, brush(halo), ctypes.c_float(cx),
+                                   ctypes.c_float(y + 2.0),
+                                   ctypes.c_float(cell), ctypes.c_float(6.0))
             gp().GdipFillRectangle(g, brush(col), ctypes.c_float(cx),
-                                   ctypes.c_float(y + 4.0),
-                                   ctypes.c_float(cell), ctypes.c_float(2.0))
+                                   ctypes.c_float(y + 3.75),
+                                   ctypes.c_float(cell), ctypes.c_float(2.5))
 
     def capsule_layout(self, g, x, y, w, h):
         """胶囊盒 + 文案。宽度上限 = 可绘制面宽（C1：任何 glyph 不许出画布）。
@@ -3197,14 +3446,15 @@ class FrameRenderer(object):
                        self.m.trace))
         col = self.m.border_color()
         p = rr_path(g, cx, cy, cw, ch, ch / 2.0)
-        # 窗内侧那颗压在内容上，淡底要更实一点才读得清（同一条色，只抬不透明度）
-        if self.cap_inside:
-            gp().GdipFillPath(g, brush(argb(0.26 * 255 * alpha, col)), p)
-            gp().GdipDrawPath(g, pen(argb(0.50 * 255 * alpha, col), 1.0), p)
-        else:
-            gp().GdipFillPath(g, brush(argb(0.10 * 255 * alpha, col)), p)
-            gp().GdipDrawPath(g, pen(argb(0.34 * 255 * alpha, col), 1.0), p)
+        # 2026-12-14 17:57 她截图问「怎么黄的红的一个叠着一个」：那三层是
+        # ①金色 glow ②胶囊深底 + 状态色描边（这里）③框线本身。她 2026-12-13 的原话
+        # 是「配一行无底色的小字」——胶囊不许有自己的底和边，只留字。
+        # 所以这里不再 FillPath / DrawPath，只把路径删掉（圆点与文字照旧，靠对比读）。
         gp().GdipDeletePath(p)
+        # 状态圆点加一圈同色光晕，三态一眼可辨（点本体位置/大小不变）
+        gp().GdipFillEllipse(g, brush(argb(0.22 * 255 * alpha, col)),
+                             ctypes.c_float(cx + 8), ctypes.c_float(cy + ch / 2 - 6),
+                             ctypes.c_float(12.0), ctypes.c_float(12.0))
         gp().GdipFillEllipse(g, brush(argb(255 * alpha, col)),
                              ctypes.c_float(cx + 11), ctypes.c_float(cy + ch / 2 - 3),
                              ctypes.c_float(6.0), ctypes.c_float(6.0))
@@ -3255,6 +3505,11 @@ class FrameRenderer(object):
 # ── 主编排 ──────────────────────────────────────────────────────────────────
 STALL_AFTER = 2.0        # 事件流静默超过这么久 → 挂「断流」标记（30fps 下不会误报）
 STALL_BADGE_H = 30       # 断流标记的高度（逻辑像素，乘 SCALE）
+# 2026-12-14 17:52 她答「不要了」：断流标记整个不画。原因（实测）：事件流一空闲就
+# `stream_stalled quiet=2.0s`，标记挂 1.5s 再撤、两秒后又挂，屏幕上就是 3.5 秒一轮的
+# 「出现—消失」，她原话「右下角还是有闪来闪去」。日志与 stream_resumed 照旧写，
+# 只是不画；要回归显式 HUD_BADGE=1。
+BADGE_ON = os.environ.get("HUD_BADGE", "0") == "1"
 # 2026-12-12（节点 9df89198）：断流胶囊本身也是「赖在屏幕上」的残影——它和框同属
 # GagaHudFrame 类，静默时挂上去就再没人撤（实测静默 4 分钟后仍可见）。两条约束：
 #   a) 只有真有框在等 end 时才挂（没有待判的框，断流对她没有意义）；
@@ -3269,7 +3524,19 @@ BADGE_TTL = 1.5          # 断流胶囊的寿命（秒，从挂上算）
 STATUS_H = 28.0          # 条高（她要求 ≤28）
 STATUS_MAXW = 360.0      # 最宽（她要求 ≤360）
 STATUS_MARGIN = 12.0     # 离可用桌面右下角的边距（不压任务栏）
-STATUS_HOLD = 1.5        # end 之后还留多久（她要求 1.5s）
+# 2026-12-14 17:52 她「右下角还是有闪来闪去」：状态条不再为断流标记/框让位 ——
+# 让位时 y 随 badge 挂撤、框进退而变，看着就是上下跳。默认钉死右下角；
+# 要回到旧的堆叠避让算法显式 HUD_STATUS_AVOID=1。
+STATUS_AVOID = os.environ.get("HUD_STATUS_AVOID", "0") == "1"
+STATUS_HOLD = 1.5        # end 之后还留多久（她要求 1.5s；2026-12-14 再设计：完成态驻留见 STATUS_DONE_HOLD）
+# 2026-12-14 再设计（她原话「可以做到视觉驻留或者能反馈完整信息吗」）：
+# 完成回执到达后，状态条切换成「完成态」多行卡片（三态结论 / 动词·目标 / 用时·层级·闸门·落点），
+# 驻留 STATUS_DONE_HOLD 秒再淡出——1.5s 太短读不完一行字。运行中仍是单行、≤28×360 老口径；
+# 完成态才长高。HUD_STATUS_DONE_HOLD 可调（设 1.5 即回到旧行为，测试动态读常量不受影响）。
+STATUS_DONE_HOLD = float(os.environ.get("HUD_STATUS_DONE_HOLD", "6.0"))
+STATUS_FADE = 0.35       # 完成态淡出时长（与框同一口径，不硬切）
+STATUS_DONE_H2 = 52.0    # 完成态两行高（逻辑像素；行1 结论+动词+目标，行2 用时/层级/闸门/落点）
+STATUS_DONE_H3 = 70.0    # 完成态三行高（失败原因/重试独占第三行时才用）
 STATUS_MAXLIFE = 30.0    # 收不到 end 的兜底寿命：只防永驻，不代表动作时长
 STATUS_PADL = 11.0 + 6.0 + 7.0   # 圆点 + 间隙 + 文字左内边距（与胶囊同一口径）
 STATUS_PADR = 16.0
@@ -3285,9 +3552,10 @@ class StatusBar(object):
 
     def __init__(self):
         self.win = None
-        self.act = {}        # trace -> {"text": str, "t0": float, "t_end": float|None}
+        self.act = {}        # trace -> {"text", "t0", "t_end", "done"|None, "t_fade"|None}
         self.cur = ""
         self.n = 0
+        self._sig = None     # 最近一次实绘的内容签名（文案/状态色/透明度档），变了才重画
 
     # ── 登记 / 收尾 ────────────────────────────────────────────────────
     def start(self, trace, text, now):
@@ -3295,19 +3563,24 @@ class StatusBar(object):
         if rec:
             rec["text"] = text          # 同名动作连发：刷新文字，不叠加
         else:
-            self.act[trace] = {"text": text, "t0": now, "t_end": None}
+            self.act[trace] = {"text": text, "t0": now, "t_end": None,
+                               "done": None, "t_fade": None}
         self.n += 1
 
-    def finish(self, trace, now):
+    def finish(self, trace, now, done=None):
+        """end（或强制收尾）到达。done = {"state","verb","target","ms",...} 时进完成态驻留；
+        没有回执（断流/writer_dead/目标消失的强制 finish）仍走老口径 STATUS_HOLD 收。"""
         rec = self.act.get(trace)
         if rec is not None:
             rec["t_end"] = now
+            rec["done"] = done
 
     def clear(self, why="manual"):
         self.act.clear()
         w = self.win
         self.win = None
         self.cur = ""
+        self._sig = None
         if w is not None:
             try:
                 w.destroy()
@@ -3317,19 +3590,41 @@ class StatusBar(object):
 
     # ── 每帧 ────────────────────────────────────────────────────────────
     def _pick(self, now):
-        drop = [k for k, v in self.act.items()
-                if (v["t_end"] is not None and now - v["t_end"] > STATUS_HOLD)
-                or (now - v["t0"] > STATUS_MAXLIFE)]
+        """挑要显示的那条：运行中优先（最近开始的），没有运行中才显示完成态驻留。
+
+        过期口径（2026-12-14 再设计）：
+          · 有完成回执（done）→ end 后驻留 STATUS_DONE_HOLD，再淡出 STATUS_FADE；
+          · 无回执的强制 finish（断流/writer_dead/目标消失）→ 老口径 STATUS_HOLD 收；
+          · 一直没 end → STATUS_MAXLIFE 兜底（防永驻，不代表动作时长）。
+        """
+        drop = []
+        for k, v in self.act.items():
+            te = v.get("t_end")
+            if te is not None:
+                if v.get("done") is not None:
+                    if v.get("t_fade") is None and now - te >= STATUS_DONE_HOLD:
+                        v["t_fade"] = te + STATUS_DONE_HOLD
+                    if v.get("t_fade") is not None and now - v["t_fade"] >= STATUS_FADE:
+                        drop.append(k)
+                elif now - te > STATUS_HOLD:
+                    drop.append(k)
+            elif now - v["t0"] > STATUS_MAXLIFE:
+                drop.append(k)
         for k in drop:
             self.act.pop(k, None)       # 按 trace 摘，不靠「全部清空」兜
         live = sorted(self.act.items(), key=lambda kv: kv[1]["t0"])
         if not live:
-            return "", 0
-        return live[-1][1]["text"], max(0, len(live) - 1)
+            return None, 0
+        running = [(k, v) for k, v in live if v.get("t_end") is None]
+        pool = running if running else live
+        return pool[-1][1], max(0, len(live) - 1)
 
-    def tick(self, now):
-        text, extra = self._pick(now)
-        if not text:
+    def tick(self, now, badge_on=False, frame_rects=(), trace_rects=None):
+        """badge_on / frame_rects：右下角避让读数（保留兼容）。
+        trace_rects：{trace: (l,t,r,b)}（App 每帧传当前各框的 win_rect）。
+        当前显示 trace 在映射里且矩形有效 → 信息胶囊跟随该框；否则回原右下角。"""
+        rec, extra = self._pick(now)
+        if rec is None:
             if self.win is not None:
                 try:
                     self.win.destroy()
@@ -3337,54 +3632,333 @@ class StatusBar(object):
                     pass
                 self.win = None
             self.cur = ""
+            self._sig = None
             return
-        if extra:
-            text = "%s  +%d" % (text, extra)
-        if text != self.cur or self.win is None:
-            self._paint(text)
+        alpha = 1.0
+        tf = rec.get("t_fade")
+        if tf is not None:
+            alpha = max(0.0, min(1.0, 1.0 - (now - tf) / STATUS_FADE))
+        cur_trace = self._trace_of(rec)
+        cur_rect = self._frame_rect_of(trace_rects, cur_trace)
+        sig = (rec.get("done") is not None, rec["text"], extra,
+               repr(rec.get("done")) if rec.get("done") else "",
+               round(alpha, 2), bool(badge_on), tuple(frame_rects),
+               cur_trace, cur_rect)
+        if sig != self._sig or self.win is None:
+            self._paint(rec, extra, alpha, badge_on, frame_rects,
+                        trace_rects, cur_trace)
         else:
             self.win.topmost()
 
-    def _paint(self, text):
+    # ── 跟随当前 trace 的框 ─────────────────────────────────────────────
+    def _trace_of(self, rec):
+        for k, v in self.act.items():
+            if v is rec:
+                return k
+        return ""
+
+    @staticmethod
+    def _frame_rect_of(trace_rects, cur_trace):
+        if not trace_rects or not cur_trace:
+            return None
+        try:
+            r = trace_rects.get(cur_trace)
+        except AttributeError:
+            return None
+        if not r:
+            return None
+        try:
+            l, t, rr, bb = [int(round(float(v))) for v in r]
+        except (TypeError, ValueError):
+            return None
+        if rr <= l or bb <= t:
+            return None
+        return (l, t, rr, bb)
+
+    @staticmethod
+    def _frame_position(w, h, frame_rect, work):
+        """信息胶囊贴框：优先挂框底外 +8；底部放不下（框底距工作区底 < h+4）
+        则进框内底部条带。水平左沿对齐框左沿，整体夹进 work。"""
+        l, t, rr, bb = frame_rect
+        wl, wt, wr, wb = work
+        w, h = max(1, int(round(w))), max(1, int(round(h)))
+        x = int(round(l))
+        x = max(int(wl), min(x, int(wr) - w))
+        if int(wb) - int(bb) < h + 4:
+            y = int(bb) - h
+            # 别压左上实心牌（牌在 y+10、高 22）：牌下放不下就交给工作区夹取。
+            if y < int(t) + 36:
+                y = int(t) + 36
+        else:
+            y = int(round(bb)) + 8
+        y = max(int(wt), min(y, int(wb) - h))
+        return x, y
+
+    def _place_status(self, win, w, h, badge_on=False, frame_rects=(),
+                      trace_rects=None, cur_trace=""):
+        """状态条落位：当前 trace 有框就贴框，无框回原右下角。返回 (x, y, 框矩形)。"""
+        cur_rect = self._frame_rect_of(trace_rects, cur_trace)
+        if cur_rect is not None:
+            try:
+                work = work_rect_for(win.hwnd)
+            except Exception:
+                work = work_rect()
+            x, y = self._frame_position(w, h, cur_rect, work)
+        else:
+            r = work_rect()
+            x = r[2] - int(w) - int(STATUS_MARGIN)
+            y = self._stack_offset(h, badge_on, frame_rects)
+        place_clamped(win, x, y, int(w), int(h))
+        return x, y, cur_rect
+
+    # ── 右下角堆叠避让 ──────────────────────────────────────────────────
+    def _stack_offset(self, h, badge_on, frame_rects):
+        """状态条底边要在「断流胶囊 + 与它相交的框画布」之上，互不叠字。
+
+        frame_rects 是各框层窗的屏幕矩形 (l,t,r,b)：框画布含外挂胶囊条，整块都要让。
+        只让「与本条横向区间相交且伸进右下角堆叠带」的矩形，别处的框不影响。
+        """
+        r = work_rect()
+        if not STATUS_AVOID:
+            # 钉死右下角：只有工作区变化才动，badge / 框怎么进出都不改 y（不闪）
+            return max(int(r[1]) + int(4 * SCALE), r[3] - int(STATUS_MARGIN) - int(h))
+        x_right = r[2] - int(STATUS_MARGIN)
+        x_left = x_right - int(STATUS_MAXW)
+        y = r[3] - int(STATUS_MARGIN) - int(h)
+        band_top = r[3] - int(STATUS_MARGIN) - int(h) - int(160 * SCALE)
+        if badge_on:
+            bh = int(STALL_BADGE_H * SCALE)
+            y = min(y, r[3] - int(16 * SCALE) - bh - int(8 * SCALE) - int(h))
+        for fr_r in frame_rects:
+            try:
+                l, t, rr, bb = fr_r
+            except (TypeError, ValueError):
+                continue
+            if rr <= x_left or l >= x_right:
+                continue
+            if bb > band_top and bb <= r[3]:
+                y = min(y, int(t) - int(8 * SCALE) - int(h))
+        y = max(int(r[1]) + int(4 * SCALE), y)
+        return y
+
+    def _paint(self, rec, extra, alpha, badge_on=False, frame_rects=(),
+               trace_rects=None, cur_trace=""):
         px = 12.0 * SCALE
+        done = rec.get("done")
+        if done is not None:
+            self._paint_done(done, extra, alpha, px, badge_on, frame_rects,
+                             trace_rects, cur_trace)
+            return
+        text = rec["text"]
+        if extra:
+            text = "%s  +%d" % (text, extra)
         if self.win is None:
             self.win = LayeredWindow(0, 0, int(STATUS_MAXW), int(STATUS_H))
         win = self.win
         g = ctypes.c_void_p()
-        gp().GdipCreateFromHDC(ctypes.c_void_p(win.dib.hdc), ctypes.byref(g))
+        # 2026-12-14 审查修：查返回值，失败不拿空句柄硬画；_sig 不更新 → 下一轮 tick 重试
+        if gp().GdipCreateFromHDC(ctypes.c_void_p(win.dib.hdc), ctypes.byref(g)) != 0 or not g.value:
+            log("status_no_graphics err=%s" % ctypes.get_last_error())
+            return
         gp().GdipSetTextRenderingHint(g, 3)
         try:
             tw, _ = measure(g, text, px, False)
         finally:
             gp().GdipDeleteGraphics(g)
         w = max(80.0, min(STATUS_MAXW, STATUS_PADL + tw + STATUS_PADR))
-        r = work_rect()
-        x = r[2] - int(w) - int(STATUS_MARGIN)
-        y = r[3] - int(STATUS_H) - int(STATUS_MARGIN)
-        win.place(x, y, int(w), int(STATUS_H))
+        _, _, cur_rect = self._place_status(win, w, STATUS_H, badge_on,
+                                            frame_rects, trace_rects, cur_trace)
         d = win.dib
         d.clear()
         g = ctypes.c_void_p()
-        gp().GdipCreateFromHDC(ctypes.c_void_p(d.hdc), ctypes.byref(g))
+        if gp().GdipCreateFromHDC(ctypes.c_void_p(d.hdc), ctypes.byref(g)) != 0 or not g.value:
+            log("status_no_graphics err=%s" % ctypes.get_last_error())
+            return
         gp().GdipSetSmoothingMode(g, 4)
         gp().GdipSetTextRenderingHint(g, 3)
         gp().GdipSetPixelOffsetMode(g, 3)
+        # 2026-12-14 真机取证修：宽封在 STATUS_MAXW(360) 时，长目标名会顶出圆角被切掉
+        # （实测「脊髓正在操作 脊髓项目可视化相关问题 -」最后一个字压在右边框上）。
+        # 对**最终盒宽**再收敛一次中段省略，用的还是状态条自己那套 _fit_mid。
+        try:
+            room = float(int(w)) - STATUS_PADL - STATUS_PADR
+            if tw > room:
+                text = self._fit_mid(g, text, room, px, False)
+        except Exception as e:
+            log("status_fit_error %r" % e)
         try:
             col = TOKENS["accent"]
+            # 2026-12-14 B 方案：外圈两层柔光（玻璃感）+ 1px 半透明描边，
+            # 原来是 0.90 实描边，边框比内容还抢眼。
+            for gw, ga in ((7.0, 0.10), (3.0, 0.18)):
+                p = rr_path(g, 0.5, 0.5, float(int(w)) - 1.0, STATUS_H - 1.0, STATUS_H / 2.0)
+                gp().GdipDrawPath(g, pen(argb(255 * alpha * ga, col), gw), p)
+                gp().GdipDeletePath(p)
             p = rr_path(g, 0.5, 0.5, float(int(w)) - 1.0, STATUS_H - 1.0, STATUS_H / 2.0)
-            gp().GdipFillPath(g, brush(argb(0.62 * 255, TOKENS["ink3"])), p)
-            gp().GdipDrawPath(g, pen(argb(0.90 * 255, col), 1.0), p)
+            gp().GdipFillPath(g, brush(argb(0.92 * 255 * alpha, TOKENS["surface2"])), p)
+            gp().GdipDrawPath(g, pen(argb(0.55 * 255 * alpha, col), 1.0), p)
             gp().GdipDeletePath(p)
-            gp().GdipFillEllipse(g, brush(argb(255, col)),
-                                 ctypes.c_float(11.0), ctypes.c_float(STATUS_H / 2 - 3.0),
-                                 ctypes.c_float(6.0), ctypes.c_float(6.0))
+            # 呼吸点：2.0s 一个周期，0→1 缓入缓出；光晕跟着亮，核只微胀 0.8px
+            k = 0.5 - 0.5 * math.cos((time.time() % 2.0) / 2.0 * 2.0 * math.pi)
+            cy = STATUS_H / 2.0
+            gp().GdipFillEllipse(g, brush(argb(255 * alpha * (0.16 + 0.30 * k), col)),
+                                 ctypes.c_float(14.0 - 4.0), ctypes.c_float(cy - 4.0),
+                                 ctypes.c_float(8.0), ctypes.c_float(8.0))
+            gp().GdipFillEllipse(g, brush(argb(255 * alpha, col)),
+                                 ctypes.c_float(14.0 - (3.0 + 0.4 * k)),
+                                 ctypes.c_float(cy - (3.0 + 0.4 * k)),
+                                 ctypes.c_float(6.0 + 0.8 * k),
+                                 ctypes.c_float(6.0 + 0.8 * k))
             draw_text(g, text, STATUS_PADL, (STATUS_H - px * 1.35) / 2.0, px,
-                      bright(TOKENS["ink3"], 2.0), 255, False)
+                      TOKENS["ink"], 255 * alpha, False)
         finally:
             gp().GdipDeleteGraphics(g)
         win.present()
         win.topmost()
         self.cur = text
+        self._sig = (False, rec["text"], extra, "", round(alpha, 2),
+                     bool(badge_on), tuple(frame_rects), cur_trace, cur_rect)
+
+    # ── 完成态卡片（2026-12-14 再设计：视觉驻留 + 完整信息）──────────────
+    def _done_rows(self, done, extra, g, px, room):
+        """完成态文案分行：行1 结论·动词·目标（+N），行2 用时/层级/闸门/落点，
+        行3 失败原因·重试（有才加）。所有字段与胶囊同一口径：没有就写「无」，不自造。"""
+        st = done.get("state") or "unknown"
+        word, col = {"ok": ("完成", TOKENS["ok"]), "err": ("失败", TOKENS["err"]),
+                     "unknown": ("完成·未判定", "#2fb6d4")}.get(st, ("完成·未判定", "#2fb6d4"))
+        verb = done.get("verb") or "?"
+        target = done.get("target") or "——"
+        head = "%s · %s · %s" % (word, verb, target)
+        if extra:
+            head += "  +%d" % extra
+        ms = done.get("ms")
+        ms_txt = ("用时 %dms" % int(round(ms))) if isinstance(ms, (int, float)) else "用时 无"
+        bits = [ms_txt,
+                "层级 %s" % (done.get("layer") or "无"),
+                "闸门 %s" % (done.get("gate") or "无"),
+                done.get("at") or "落点 无"]
+        meta = " ｜ ".join(bits)
+        rows = [(head, True, col), (meta, False, None)]
+        why = done.get("why") or ""
+        retry = done.get("retry") or ""
+        if st == "err" and (why or retry):
+            tail = why + ((" · " + retry) if (why and retry) else retry)
+            rows.append((tail, False, TOKENS["err"]))
+        # 宽度收敛：超宽的行使目标名/原因中段省略（动词、结论、用时原子不截）
+        out = []
+        for text, bold, c in rows:
+            wd, _ = measure(g, text, px, bold)
+            if wd > room and text is head:
+                tgt = self._fit_mid(g, target, room - (wd - measure(g, target, px, bold)[0]), px, bold)
+                text = "%s · %s · %s" % (word, verb, tgt) + (("  +%d" % extra) if extra else "")
+            elif wd > room:
+                text = self._fit_mid(g, text, room, px, bold)
+            out.append((text, bold, c))
+        return out, col
+
+    def _fit_mid(self, g, text, room, px, bold):
+        """状态条自己的宽度收敛：先中段省略（首尾各留 4 个显示单位），再前缀截断。"""
+        if room <= 0 or not text:
+            return text
+        wd, _ = measure(g, text, px, bold)
+        if wd <= room:
+            return text
+        n = len(text)
+        for keep in range(n - 1, 7, -1):
+            hn = max(4, int(round(keep * 0.6)))
+            tn = keep - hn
+            if tn < 4:
+                tn, hn = 4, keep - 4
+            if hn < 4:
+                break
+            cand = self._units_head(text, hn) + "…" + self._units_tail(text, tn)
+            if measure(g, cand, px, bold)[0] <= room:
+                return cand
+        for keep in range(n - 1, 0, -1):
+            cand = text[:keep] + "…"
+            if measure(g, cand, px, bold)[0] <= room:
+                return cand
+        return text[:1]
+
+    @staticmethod
+    def _units_head(s, units):
+        got = i = 0
+        for ch in s:
+            got += 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+            i += 1
+            if got >= units:
+                break
+        return s[:i]
+
+    @staticmethod
+    def _units_tail(s, units):
+        got = i = 0
+        for ch in reversed(s):
+            got += 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+            i += 1
+            if got >= units:
+                break
+        return s[len(s) - i:] if i else ""
+
+    def _paint_done(self, done, extra, alpha, px, badge_on, frame_rects,
+                    trace_rects=None, cur_trace=""):
+        if self.win is None:
+            self.win = LayeredWindow(0, 0, int(STATUS_MAXW), int(STATUS_DONE_H2))
+        win = self.win
+        g = ctypes.c_void_p()
+        if gp().GdipCreateFromHDC(ctypes.c_void_p(win.dib.hdc), ctypes.byref(g)) != 0 or not g.value:
+            log("status_no_graphics err=%s" % ctypes.get_last_error())
+            return
+        gp().GdipSetTextRenderingHint(g, 3)
+        try:
+            room = STATUS_MAXW - STATUS_PADL - STATUS_PADR
+            rows, col = self._done_rows(done, extra, g, px, room)
+            widths = [measure(g, t, px, b)[0] for t, b, _ in rows]
+        finally:
+            gp().GdipDeleteGraphics(g)
+        h = STATUS_DONE_H3 if len(rows) >= 3 else STATUS_DONE_H2
+        w = max(160.0, min(STATUS_MAXW, STATUS_PADL + max(widths) + STATUS_PADR))
+        _, _, cur_rect = self._place_status(win, w, h, badge_on,
+                                            frame_rects, trace_rects, cur_trace)
+        d = win.dib
+        d.clear()
+        g = ctypes.c_void_p()
+        if gp().GdipCreateFromHDC(ctypes.c_void_p(d.hdc), ctypes.byref(g)) != 0 or not g.value:
+            log("status_no_graphics err=%s" % ctypes.get_last_error())
+            return
+        gp().GdipSetSmoothingMode(g, 4)
+        gp().GdipSetTextRenderingHint(g, 3)
+        gp().GdipSetPixelOffsetMode(g, 3)
+        try:
+            rad = min(14.0, h / 2.0)
+            p = rr_path(g, 0.5, 0.5, float(int(w)) - 1.0, h - 1.0, rad)
+            gp().GdipFillPath(g, brush(argb(0.92 * 255 * alpha, TOKENS["surface2"])), p)
+            gp().GdipDrawPath(g, pen(argb(0.90 * 255 * alpha, col), 1.0), p)
+            gp().GdipDeletePath(p)
+            # 左沿状态色竖条：三态一眼可辨（与圆点同色，不新增色值）
+            gp().GdipFillRectangle(g, brush(argb(255 * alpha, col)),
+                                   ctypes.c_float(4.0), ctypes.c_float(rad),
+                                   ctypes.c_float(3.0), ctypes.c_float(h - 2 * rad))
+            gp().GdipFillEllipse(g, brush(argb(0.22 * 255 * alpha, col)),
+                                 ctypes.c_float(11.0), ctypes.c_float(10.0),
+                                 ctypes.c_float(12.0), ctypes.c_float(12.0))
+            gp().GdipFillEllipse(g, brush(argb(255 * alpha, col)),
+                                 ctypes.c_float(14.0), ctypes.c_float(13.0),
+                                 ctypes.c_float(6.0), ctypes.c_float(6.0))
+            lh = px * 1.35
+            top = (h - lh * len(rows)) / 2.0
+            mcol = bright(TOKENS["ink3"], 1.8)
+            for i, (text, bold, c) in enumerate(rows):
+                draw_text(g, text, STATUS_PADL, top + i * lh, px,
+                          c or (col if bold else mcol), 255 * alpha, bold)
+        finally:
+            gp().GdipDeleteGraphics(g)
+        win.present()
+        win.topmost()
+        self.cur = rows[0][0]
+        self._sig = (True, "", extra, repr(done),
+                     round(alpha, 2), bool(badge_on), tuple(frame_rects),
+                     cur_trace, cur_rect)
 
 
 class App(object):
@@ -3400,6 +3974,9 @@ class App(object):
         self.dropped = 0
         self.stop = False
         self._persist_fr = None
+        # 2026-12-14 16:45 她要求「常驻可视化 + 视觉驻留」：常驻框跟**脊髓最近一次动作的目标窗**，
+        # 不跟当前前台窗（01:00 她骂「这个框根本没跟随脊髓」骂的就是跟前台那版）。
+        self._last_target_hwnd = None
         self._fg_q = None
         self._fg_hook = None
         if PERSIST_ON:
@@ -3749,7 +4326,10 @@ class App(object):
         d = b.dib
         d.clear()
         g = ctypes.c_void_p()
-        gp().GdipCreateFromHDC(ctypes.c_void_p(d.hdc), ctypes.byref(g))
+        # 2026-12-14 审查修：查返回值，失败不拿空句柄硬画（下一轮 tick 重试）
+        if gp().GdipCreateFromHDC(ctypes.c_void_p(d.hdc), ctypes.byref(g)) != 0 or not g.value:
+            log("badge_no_graphics err=%s" % ctypes.get_last_error())
+            return
         gp().GdipSetSmoothingMode(g, 4)
         w, h = float(d.w), float(d.h)   # 2026-12-12 修：LayeredWindow 没有 w/h，尺寸在它的 DIB 上（badge_error 每帧抛 AttributeError）
         p = rr_path(g, 1.0, 1.0, w - 2.0, h - 2.0, 10.0 * SCALE)
@@ -3769,7 +4349,7 @@ class App(object):
     # 读事件流（只读，追加读）
     # ── 全局来源（t9）────────────────────────────────────────────────────────
     def _poll_global(self, now):
-        """增量读 运行\hud_global.jsonl → 建/刷新框。
+        r"""增量读 运行\hud_global.jsonl → 建/刷新框。
 
         写方（工具\界面反射\输入归属.py）是纯追加、每 200ms 一批；这里按字节偏移读，
         只解析完整行（半行留到下一轮）。文件变小 = 被滚动/重建 → 从 0 重读。
@@ -3987,6 +4567,41 @@ class App(object):
         except Exception as e:
             log("status_start_error trace=%s %r" % (m.trace, e))
 
+    def _status_done(self, m):
+        """FrameModel → 状态条完成态字典（`_done_rows` 的字段口径）。
+
+        2026-12-14 补：`feed()` 的 end 分支一直在调我（:4482），但这个方法从来
+        没写过 —— 一收到 end 就 `AttributeError: 'App' object has no attribute
+        '_status_done'`，整个 HUD 当场死。症状是「屏上闪一下就没框了」，从屏幕
+        上看不出是崩了，只有 stderr 里有 traceback。
+        字段口径与胶囊一致：没有的给 None/""，让 `_done_rows` 自己写「无」，不自造。
+        """
+        if m is None:
+            return None
+        try:
+            st = ("ok" if m.state is True else
+                  ("err" if m.state is False else "unknown"))
+            g = m.gate
+            if isinstance(g, dict):
+                g = g.get("verdict") or g.get("state") or ""
+            gate_txt = str(g or "")
+            at_txt = ""
+            if m.at:
+                try:
+                    at_txt = "落点 %d,%d" % (int(m.at[0]), int(m.at[1]))
+                except (TypeError, ValueError, IndexError):
+                    at_txt = ""
+            retry_txt = ""
+            if m.retry:
+                retry_txt = ("重试 %d/%d" % (m.retry, m.retry_max or 0)
+                             if m.retry_max else "重试 %d" % m.retry)
+            tg = m.title or (("hwnd:%d" % m.target_hwnd) if m.target_hwnd else "")
+            return {"state": st, "verb": m.verb or "?", "target": tg,
+                    "ms": m.ms, "layer": m.layer, "gate": gate_txt,
+                    "at": at_txt, "why": m.why or "", "retry": retry_txt}
+        except Exception as e:
+            log("status_done_error trace=%s %r" % (getattr(m, "trace", "?"), e))
+            return None
     def close(self, why="manual"):
         """收尾：撤掉一切（框 / 断流胶囊 / 状态条），可重复调用。
 
@@ -3997,6 +4612,22 @@ class App(object):
         不打断其它帧），最后清状态条。返回撤掉的框数，重复调用返回 0 且不报错。
         """
         self.stop = True
+        # 2026-12-14 审查修：前台钩子也要收（原来只装不解，同进程重建 App 会叠钩子）
+        _hk, self._fg_hook = self._fg_hook, None
+        if _hk is not None:
+            try:
+                stop_fg_hook(_hk)
+            except Exception as e:
+                log("close_fg_hook_error %r" % e)
+        self._fg_q = None
+        # 2026-12-14 审查修：让开态也要复位。原来 close 只清 _yield_pending，
+        # watch_idle 开着时若在 yielded=True 期间退出，同进程复用 App（热重启/测试
+        # finally close 后再 feed）会一直走「让开」分支：不建框、只攒 pending。
+        # 收回让开态的正路是 _idle_gate 里 ms>=RESUME_IDLE_MS，close 等不到那一刻。
+        self.yielded = False
+        self._yield_pending = None
+        self.yield_at = None
+        self.discarded = 0
         # fix-1 m4：管道服务端也要收 —— 否则同进程重建 App（热重启/二次 main）时旧服务端
         # 还占着同名管道，新实例绑不上，且一行日志都不会有。
         _pi, self.pipe_in = self.pipe_in, None
@@ -4133,8 +4764,10 @@ class App(object):
                 started.target_hwnd = user32.GetForegroundWindow()
             self._spawn(started, now)
         if done is not None:
-            # 2026-12-12（节点 9df89198）B：end 到了才开始算 1.5s 的保留期
-            self.status.finish(done.trace, now)
+            # 2026-12-12（节点 9df89198）B：end 到了才开始算保留期。
+            # 2026-12-14 再设计：把完整回执交给状态条 → 完成态卡片驻留 STATUS_DONE_HOLD，
+            # 字段与胶囊同一来源（FrameModel），两处结论永远一致，不会打架。
+            self.status.finish(done.trace, now, done=self._status_done(done))
             fr = self.frames.get(done.trace)
             if fr is None:
                 # 2026-12-12（review-1 C2）：end 行不建帧。
@@ -4230,7 +4863,7 @@ class App(object):
                 hwnd = h
         pf = self._persist_fr
         if pf is None or getattr(pf, "dead", False) or pf.win is None:
-            want = hwnd or user32.GetForegroundWindow()
+            want = self._last_target_hwnd or hwnd or user32.GetForegroundWindow()
             if want:
                 try:
                     self._persist_make(want, now)
@@ -4279,6 +4912,8 @@ class App(object):
         # 动作进行中：别把框从正在操作的目标上拽走
         if pf.t_end is None:
             return
+        if self._last_target_hwnd:
+            hwnd = self._last_target_hwnd     # 动作目标优先于前台窗
         if hwnd is None:
             hwnd = user32.GetForegroundWindow()
         if not hwnd:
@@ -4435,6 +5070,27 @@ class App(object):
             fr._probe_t_attach = time.time()
         fr.tracker = tr_
         self.frames[tr] = fr
+        # 动作框硬上限（见 ACTIVE_MAX 注释）：超了就淘汰最早建的那个，不碰常驻框。
+        try:
+            while len(self.frames) > ACTIVE_MAX:
+                _cands = sorted((f.t_spawn, k) for k, f in self.frames.items()
+                                if not getattr(f, "persist_on", False) and k != tr)
+                if not _cands:
+                    break
+                _old_t, _old_k = _cands[0]
+                _old_f = self.frames.pop(_old_k, None)
+                if _old_f is not None:
+                    if _old_f.win:
+                        try:
+                            _old_f.win.destroy()
+                        except Exception:
+                            pass
+                    _old_f.win = None
+                    _old_f.dead = True
+                log("frame evict trace=%s why=active_max(%d) keep=%s"
+                    % (_old_k, ACTIVE_MAX, tr))
+        except Exception as _e:
+            log("frame_evict_error %r" % _e)
         # 2026-12-13（fix-7 M1）：追加 rect_src / hint_d / hint_scale —— hint 交叉校验
         # 现在真跑了（正常路径比 vis），hint_ok=null 时 rect_src 说明为什么没比成：
         # vis_no_hint=事件没给 rect / fallback_hint=没有窗口只能拿 hint 兜底 /
@@ -4466,7 +5122,7 @@ class App(object):
             return          # 让开：不建框、不刷状态条、不挂断流胶囊
         # 断流标记：暂停刷新，但窗在、进程活，恢复后 _resume 自己撤掉
         # 2026-12-12（节点 9df89198）：胶囊不许永驻——没有等 end 的框就不挂，挂了也只活 BADGE_TTL。
-        want_badge = (self.stalled is not None and self.seen_data
+        want_badge = (BADGE_ON and self.stalled is not None and self.seen_data
                       and bool(self.frames)
                       and (now - self.stalled) <= BADGE_TTL)
         if want_badge:
@@ -4596,7 +5252,13 @@ class App(object):
             self.dropped += 1
         # B：状态条每帧刷一次（文字没变就只提 z 序）。异常只记一行，不许带崩主循环。
         try:
-            self.status.tick(now)
+            # 信息胶囊跟随「当前显示的那条 trace」的框：把各框窗的屏幕矩形传下去。
+            st_rects = {}
+            for st_tr, st_fr in self.frames.items():
+                st_wr = getattr(st_fr, "win_rect", None)
+                if st_wr:
+                    st_rects[st_tr] = tuple(st_wr)
+            self.status.tick(now, trace_rects=st_rects)
         except Exception as e:
             log("status_error %r" % e)
 
@@ -4621,11 +5283,9 @@ class App(object):
                         time.sleep(WAKE_MIN - el)
                 else:
                     time.sleep(dt)
-        self._badge_drop()
-        try:
-            self.status.clear("run_exit")
-        except Exception as e:
-            log("status_clear_error %r" % e)
+        # 2026-12-14 审查修：退出走 close() 统一收尾（撤框/断流胶囊/状态条/管道/钩子）。
+        # 原来只收胶囊和状态条，stop=True 退出时还活着的框窗会留在屏幕上。
+        self.close("run_exit")
 
 
 # ── 抓屏 / 存 PNG（验收 8 与 demo 用；不依赖 PIL）───────────────────────────
@@ -4680,6 +5340,12 @@ def run_demo(state, out_path, hold=1.6):
     import threading
     import tkinter as tk
 
+    # 2026-12-14 审查修：demo 进程关掉全局钩子源。否则她本人此刻的键鼠会被
+    # _poll_global 读成「全局动作」，0.75s 内把 demo 框平移到她正用的窗口上，
+    # 截图截到的是别人的窗（12:43:16 那条 frame move 就是）。只改本进程读数。
+    global HUD_GLOBAL
+    HUD_GLOBAL = False
+
     W, H = 860, 300
     OX, OY = 240, 200
     btn = {"x": 180, "y": 196, "w": 186, "h": 48}
@@ -4707,8 +5373,11 @@ def run_demo(state, out_path, hold=1.6):
     ay = root.winfo_rooty() + btn["y"] + btn["h"] // 2
 
     tr = "t-demo-%s" % state
+    # 2026-12-14 审查修：定位改「只认 hwnd」后，demo 假事件不带句柄就建不起帧
+    # （feed/_spawn 两道守卫都拦）。把靶窗真句柄写进事件，与生产同一条定位路。
+    hwnd = int(root.winfo_id())
     start = {"seq": 9001, "phase": "start", "verb": "click",
-             "target": {"title": "脊髓操作可视化"}, "at": None,
+             "target": {"title": "脊髓操作可视化"}, "target_hwnd": hwnd, "at": None,
              "gate": {"verdict": "pass", "ms": None}, "why": "",
              "pid": os.getpid(), "trace": tr, "ts": time.strftime("%Y-%m-%d %H:%M:%S")}
     end = dict(start)
@@ -4718,11 +5387,18 @@ def run_demo(state, out_path, hold=1.6):
 
     app = App(events=os.devnull, hold=hold, from_start=True)
     app.feed(start)
-    app.frames[tr].m.progress = (0, 8)
+    fr = app.frames.get(tr)
+    if fr is None:
+        log("demo frame_not_created trace=%s hwnd=%s" % (tr, hwnd))
+        try:
+            root.destroy()
+        except Exception:
+            pass
+        return None
+    fr.m.progress = (0, 8)
     if state != "scan":
         app.feed(end)
-        app.frames[tr].m.progress = (4, 8) if state == "ok" else (1, 8)
-        fr = app.frames[tr]
+        fr.m.progress = (4, 8) if state == "ok" else (1, 8)
         if state == "err":
             fr.m.retry, fr.m.retry_max = 1, 3
 
@@ -4752,6 +5428,8 @@ def run_demo_real(title, state, out_path, front=False, hold=HOLD_DEFAULT, at=Non
     事件只在本进程内造（带 trace），一个字节都不写 `运行\\事件流.jsonl`。
     所以这不冒充生产读数，但**像素是真界面**，贴在真窗口上看形态对不对。
     """
+    global HUD_GLOBAL
+    HUD_GLOBAL = False          # 同 run_demo：不被她本人的实时键鼠搬框
     tt = TargetTracker(title)
     hwnd = tt.resolve()
     if not hwnd:
@@ -4873,7 +5551,11 @@ def prewarm():
         log("prewarm skip err=%r" % (e,))
         return
     g = ctypes.c_void_p()
-    gp().GdipCreateFromHDC(ctypes.c_void_p(d.hdc), ctypes.byref(g))
+    # 2026-12-14 审查修：查返回值，失败就还掉 DIB 跳过预暖（预暖本就不许拖垮启动）
+    if gp().GdipCreateFromHDC(ctypes.c_void_p(d.hdc), ctypes.byref(g)) != 0 or not g.value:
+        log("prewarm skip err=no_graphics")
+        d.free()
+        return
     gp().GdipSetSmoothingMode(g, 4)
     gp().GdipSetTextRenderingHint(g, 3)
     gp().GdipSetPixelOffsetMode(g, 3)
@@ -5004,11 +5686,20 @@ def main(argv=None):
         % (os.getpid(), DPI_MODE, SCALE, MUTATION, hold, ev,
            (app.pipe_in.pipe if app.pipe_in else "off"), COVER_ON,
            bool(getattr(app, "watch_idle", False))))
+    # 2026-12-14 17:52：开关真实取值打进日志一行 —— 之前注释写「胶囊默认关」、代码却是
+    # 默认开，这种「注释与代码相反」只能靠启动时读真值来断，别再去猜。
+    log("hud switches capsule=%d global=%d persist=%d badge=%d status_avoid=%d "
+        "active_max=%d hold_s=%.1f"
+        % (int(CAP_ON), int(HUD_GLOBAL), int(PERSIST_ON), int(BADGE_ON),
+           int(STATUS_AVOID), ACTIVE_MAX, HOLD_SILENCE))
     prewarm()                       # D2：先离屏吃掉 GDI+ 的一次性高水位，再进事件循环
     try:
         app.run()
     except KeyboardInterrupt:
         pass
+    finally:
+        # 2026-12-14 审查修：run() 之外的异常退出也要收尾（close 可重复调用，幂等）
+        app.close("main_exit")
     return 0
 
 
