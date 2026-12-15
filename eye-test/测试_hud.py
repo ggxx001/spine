@@ -1982,6 +1982,192 @@ def t21(ctx):
             pass
 
 
+def t22(ctx):
+    """落点口径不变量：脊髓 at 里的 physical 才当屏幕物理像素；只有 logical 不冒充物理；无 at 不覆盖旧点。"""
+    need(H._at_of({"logical": [10, 20], "physical": [30, 45]}) == (30.0, 45.0),
+         "physical 没取到：%r" % (H._at_of({"logical": [10, 20], "physical": [30, 45]}),))
+    need(H._at_of({"logical": [10, 20], "physical": None}) is None, "physical 为空却拿了值")
+    need(H._at_of({"logical": [10, 20]}) is None, "只有 logical 却当成物理")
+    need(H._at_of([7, 8]) == (7.0, 8.0), "[x,y] 兼容丢了")
+    need(H._at_of({"x": 7, "y": 8}) == (7.0, 8.0), "{x,y} 兼容丢了")
+    need(H._at_of(None) is None and H._at_of("1,2") is None, "坏形状应返回 None")
+    st = ev("t22", "start")
+    st["at"] = {"logical": [11, 22], "physical": [1650, 990]}
+    m = H.FrameModel(st)
+    need(m.at == (1650.0, 990.0), "FrameModel 起点没认 physical：%r" % (m.at,))
+    e2 = ev("t22", "end", state=True, ms=10)
+    e2["at"] = {"logical": [1, 2], "physical": [1700, 1000]}
+    m.apply_end(e2)
+    need(m.at == (1700.0, 1000.0), "end.at 没更新：%r" % (m.at,))
+    m.apply_end(ev("t22", "end", state=True, ms=12, at=None))
+    need(m.at == (1700.0, 1000.0), "end 没 at 时旧落点被清了")
+    return "physical 命中 / 仅 logical 拒绝 / 无 at 保旧点"
+
+
+def t23(ctx):
+    """取证器量边口径不变量：客户区内侧 2px 的框线量得四边偏差 2；无差分不算找到；半行不消费。"""
+    import importlib
+    V = importlib.import_module("hud_取证")
+    need(V.np is not None, "numpy 不可用")
+    np = V.np
+    shot = np.zeros((400, 400, 3), dtype=np.uint8)
+    base = np.zeros((400, 400, 3), dtype=np.uint8)
+    client = [100, 100, 300, 300]
+    shot[102, 102:298, :] = 255
+    shot[297, 102:298, :] = 255
+    shot[102:298, 102, :] = 255
+    shot[102:298, 297, :] = 255
+    m = V.measure_frame(shot, base, client)
+    need(m["found"], "应识别出框线：%r" % (m,))
+    need(m["offsets_px"] == {"left": 2, "top": 2, "right": 2, "bottom": 2},
+         "偏差读数错：%r" % (m.get("offsets_px"),))
+    m0 = V.measure_frame(base.copy(), base, client)
+    need(not m0["found"], "无差分也算找到")
+    p = _tmp_ev("ev_t23_tail.jsonl")
+    try:
+        tl = V.Tail(p)
+        with open(p, "ab") as f:
+            f.write(b'{"trace":"t23-a","seq":1}\n{"trace":"t23-b"')
+        got = tl.read()
+        need([g.get("trace") for g in got] == ["t23-a"], "半行被提前消费：%r" % (got,))
+        need(tl.read() == [], "未写完的补全不该再吐行")
+        with open(p, "ab") as f:
+            f.write(b',"seq":2}\n')
+        got = tl.read()
+        need([g.get("trace") for g in got] == ["t23-b"], "补全后没吐第二行：%r" % (got,))
+    finally:
+        try:
+            os.unlink(p)
+        except OSError:
+            pass
+    return "四边偏差 2px 识别正确；空差分不误报；半行不提前消费"
+
+
+def t24(ctx):
+    """C1 反例测试：真实可见 GagaHudFrame 窗必被 hud_windows() 找到；无可见窗时为空。"""
+    import importlib
+    V = importlib.import_module("hud_取证")
+
+    def visible_hud():
+        out = []
+
+        def cb(h, lp):
+            if H.user32.IsWindowVisible(ctypes.c_void_p(h)):
+                b = ctypes.create_unicode_buffer(64)
+                H.user32.GetClassNameW(ctypes.c_void_p(h), b, 64)
+                if b.value == "GagaHudFrame":
+                    out.append(int(h))
+            return True
+
+        H.user32.EnumWindows(_EnumProc(cb), 0)
+        return out
+
+    win = H.LayeredWindow(180, 180, 260, 120)
+    hw = int(win.hwnd or 0)
+    try:
+        win.present()
+        H.pump()
+        need(bool(hw) and H.user32.IsWindowVisible(ctypes.c_void_p(hw)), "前提：靶窗不可见")
+        found = V.hud_windows()
+        ids = [x["hwnd"] for x in found]
+        need(hw in ids, "真实可见 GagaHudFrame 窗没被 hud_windows() 找到：%r" % (found,))
+        need(sorted(ids) == sorted(visible_hud()),
+             "hud_windows 与独立枚举不一致：%r vs %r" % (ids, visible_hud()))
+        me = [x for x in found if x["hwnd"] == hw][0]
+        need(me["rect"] == V.window_rect(hw), "rect 与 window_rect 不一致：%r" % (me,))
+    finally:
+        win.destroy()
+        H.pump()
+    t0 = time.time()
+    while time.time() - t0 < 2.0:
+        found = V.hud_windows()
+        ids = [x["hwnd"] for x in found]
+        if hw not in ids:
+            break
+        time.sleep(0.02)
+    need(hw not in ids, "窗销毁后仍被列出：%r" % (found,))
+    indep = visible_hud()
+    need(sorted(ids) == sorted(indep), "销毁后与独立枚举不一致：%r vs %r" % (ids, indep))
+    if not indep:
+        need(found == [], "无可见 GagaHudFrame 窗时应为空：%r" % (found,))
+    return "真实可见 GagaHudFrame 窗 hwnd=%d 被找到；销毁后消失；无窗时为空" % hw
+
+
+def t25(ctx):
+    """m4 反例测试：Tail 遇坏 JSON 行不静默——计数、留样、stderr 留痕，正常行照常返回。"""
+    import importlib
+    import io
+    V = importlib.import_module("hud_取证")
+    p = _tmp_ev("ev_t25_bad.jsonl")
+    err = io.StringIO()
+    old_err = sys.stderr
+    sys.stderr = err
+    try:
+        tl = V.Tail(p)
+        with open(p, "ab") as f:
+            f.write(b'{"trace":"t25-a","seq":1}\n{broken json}\n{"trace":"t25-b","seq":2}\n')
+        got = tl.read()
+        need([g.get("trace") for g in got] == ["t25-a", "t25-b"],
+             "坏行连累了正常行：%r" % (got,))
+        need(getattr(tl, "bad_lines", 0) == 1,
+             "坏行计数不对：%r" % (getattr(tl, "bad_lines", None),))
+        need(len(getattr(tl, "bad_line_samples", [])) == 1,
+             "坏行样本没留：%r" % (getattr(tl, "bad_line_samples", None),))
+        need(err.getvalue().strip() != "", "坏行没在 stderr 留痕")
+    finally:
+        sys.stderr = old_err
+        try:
+            os.unlink(p)
+        except OSError:
+            pass
+    return "坏行计数=1、样本 1 条、stderr 有痕；正常两行照常返回"
+
+
+def t26(ctx):
+    """m3 反例测试：prep 等空闲/归零超时必须抛 RuntimeError，且不抓基线；条件满足时可正常取基线。"""
+    import importlib
+    import shutil
+    import tempfile
+    import types
+    V = importlib.import_module("hud_取证")
+    tmp = tempfile.mkdtemp(prefix="t26_prep_")
+    ev = os.path.join(tmp, "ev.jsonl")
+    with open(ev, "w", encoding="utf-8") as f:
+        f.write("")
+    grabbed = []
+    from PIL import Image
+    saved = (V.idle_ms, V.hud_windows, V._grab)
+    try:
+        V._grab = lambda box: (grabbed.append(box), Image.new("RGB", (10, 10)))[1]
+        # 超时路径：idle=0、HUD 可见窗非 0，0.25s 后必须报错且没抓过基线
+        V.idle_ms = lambda: 0
+        V.hud_windows = lambda: [{"hwnd": 1, "rect": [0, 0, 10, 10], "pid": 1}]
+        args = types.SimpleNamespace(
+            out=os.path.join(tmp, "out_bad"), events=ev, hwnd=1, title="x",
+            idle_min=4000, baseline_timeout=0.25, seconds=0.1)
+        raised = None
+        try:
+            V.Verifier(args).prep()
+        except RuntimeError as e:
+            raised = str(e)
+        need(raised is not None, "超时后没有抛 RuntimeError（旧行为：静默抓基线）")
+        need(not grabbed, "超时后仍抓了基线图：%r" % (grabbed,))
+        need("基线未就绪" in raised, "错误信息没说明基线未就绪：%r" % raised)
+        # 正路径：条件满足时应正常取到基线（保证上面的反例不是恒红）
+        V.idle_ms = lambda: 5000
+        V.hud_windows = lambda: []
+        args2 = types.SimpleNamespace(
+            out=os.path.join(tmp, "out_ok"), events=ev, hwnd=1, title="x",
+            idle_min=4000, baseline_timeout=1.0, seconds=0.1)
+        info = V.Verifier(args2).prep()
+        need(len(grabbed) == 1, "条件满足时没抓基线：%r" % (grabbed,))
+        need(info.get("baseline_hud_windows") == [], "正路径基线记录不对：%r" % (info,))
+    finally:
+        V.idle_ms, V.hud_windows, V._grab = saved
+        shutil.rmtree(tmp, ignore_errors=True)
+    return "超时路径抛 RuntimeError 且 grabbed=0；条件满足路径抓到 1 次基线"
+
+
 TESTS = [
     (1, "字段忠实", t01),
     (2, "跟随目标", t02),
@@ -2004,6 +2190,11 @@ TESTS = [
     (19, "笔刷缓存有界", t19),
 (20, "胶囊也会退", t20),
 (21, "有新行才读新行", t21),
+(22, "落点物理坐标", t22),
+(23, "取证器量边口径", t23),
+(24, "HUD 窗枚举", t24),
+(25, "坏行不静默", t25),
+(26, "基线等待超时必报错", t26),
 ]
 
 _TK_ROOT = None

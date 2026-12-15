@@ -1631,13 +1631,25 @@ def rr_path(g, x, y, w, h, r):
 
 # ── 事件 → 模型 ─────────────────────────────────────────────────────────────
 def _at_of(v):
-    """at 只认 [x,y] / {"x":..,"y":..}；别的形状一律 None（绝不拿窗口中心凑）。"""
+    """at 只认 [x,y] / {"x":..,"y":..} / {"physical":[x,y],...}；别的形状一律 None（绝不拿窗口中心凑）。
+
+    脊髓事件流的落点是 {"logical": [...], "physical": [x, y]}；HUD 画布是屏幕物理像素，
+    只取 physical；只有 logical 的条目留 None，不拿缩放后的坐标冒充物理。
+    """
     if isinstance(v, (list, tuple)) and len(v) >= 2:
         try:
             return (float(v[0]), float(v[1]))
         except (TypeError, ValueError):
             return None
     if isinstance(v, dict):
+        if "physical" in v:
+            p = v.get("physical")
+            if isinstance(p, (list, tuple)) and len(p) >= 2:
+                try:
+                    return (float(p[0]), float(p[1]))
+                except (TypeError, ValueError):
+                    return None
+            return None
         try:
             return (float(v["x"]), float(v["y"]))
         except (KeyError, TypeError, ValueError):
