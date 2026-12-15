@@ -2098,6 +2098,9 @@ def _step_close(i, name, st, r, good, hooks, tr, results, before, tr_count=False
     if hooks and hooks.get("after"):
         _was_unknown = (r.get("ok") is None)   # 抓图没成：这是三态里的「没验证」
         _good = hooks["after"](i, st, r, good)
+        # P0-A C1（2026-12-15）：after 钩子把结论落成 None（写步落地未知）同样是「没验证」，
+        # 不能因 bool(None)=False 被洗成 confirmed failed。
+        _was_unknown = _was_unknown or (_good is None)
         good = bool(_good)
         r["ok"] = good
         # 2026-12-13（act-seq-shotfail-as-changed）：钩子把 good 翻了，三态跟着走；
@@ -3407,7 +3410,13 @@ def run_task(task_id, steps, resume=False):
                 r["why"] = msg[:120]
                 good = False
             elif _pok is None:
+                # P0-A C1（2026-12-15）：未知不可当通过（与 expect 未知分支同口径）——
+                # 落地证明不了就把 good 落 None（不重打、不判死），收口按 unverified 落盘。
                 r["unverified_write"] = True   # 文本证明不了（点按钮等）：如实记未复核，不认已验证
+                if good is not False:
+                    good = None
+                msg = "写步落地未知：%s" % _pwhy
+                r["note"] = (str(r.get("note") or "") + " ｜ " + msg)[:160]
         if _wmt_d > 0:
             r["no_effect"] = True
             r["wm_timeout_delta"] = _wmt_d
