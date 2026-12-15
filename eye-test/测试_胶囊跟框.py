@@ -47,7 +47,7 @@ def run():
         bar = H.StatusBar()
         now = time.time()
         bar.start("tr-a", "脊髓正在操作 测试窗 · click", now)
-        w, h = 240, H.STATUS_H
+        w, h = 240, H.STATUS_CARD_H2
 
         # 1) 贴框下沿外侧 +8，左沿对齐
         rect_a = (100, 100, 500, 300)
@@ -91,7 +91,7 @@ def run():
         need(x7 == 1920 - w, "框右沿出工作区应夹到 %d，实际 %r" % (1920 - w, x7))
 
         # 6) 完成态多行高：按实际高度进框内底部
-        hd = H.STATUS_DONE_H2
+        hd = H.STATUS_CARD_H3
         rect_low2 = (100, 800, 500, 1020)
         x8, y8, _ = bar._place_status(StubWin(), w, hd, False, (),
                                       {"tr-a": rect_low2}, "tr-a")

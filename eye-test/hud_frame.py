@@ -3518,37 +3518,37 @@ BADGE_ON = os.environ.get("HUD_BADGE", "0") == "1"
 BADGE_TTL = 1.5          # 断流胶囊的寿命（秒，从挂上算）
 
 
-# ── 全局状态条（B，2026-12-12 22:04 她的第二条）────────────────────────────
+# ── 全局状态卡（2026-12-12 起；2026-12-15 统一成一套）──────────────────────
 # 她的原话：「只要操做就有可视化」。status / verbs / verify / windows 这类动作没有可贴的
-# 窗口，屏幕上什么都不显示，她认为那等于「没在干活」。这里补一条常驻一行：
-#   脊髓正在操作 <窗口标题或动词> · <verb>
-STATUS_H = 28.0          # 条高（她要求 ≤28）
-STATUS_MAXW = 360.0      # 最宽（她要求 ≤360）
+# 窗口，屏幕上什么都不显示，她认为那等于「没在干活」。这里补一张常驻卡：
+#   进行中 / 完成 / 失败 · 内容 · 元信息
+# 2026-12-15 她「怎么看上上还是两套……把其他套删了」：删掉 28px 单行胶囊那套，
+# 进行中与完成/失败共用同一张卡片（同圆角、同边框、同左侧竖条与状态点、同字号）。
+# 状态只换语义色与行数（失败原因才占第三行）。
+STATUS_MAXW = 360.0      # 最宽（沿用 ≤360）
 STATUS_MARGIN = 12.0     # 离可用桌面右下角的边距（不压任务栏）
-# 2026-12-14 17:52 她「右下角还是有闪来闪去」：状态条不再为断流标记/框让位 ——
-# 让位时 y 随 badge 挂撤、框进退而变，看着就是上下跳。默认钉死右下角；
-# 要回到旧的堆叠避让算法显式 HUD_STATUS_AVOID=1。
+# 2026-12-14 17:52 她「右下角还是有闪来闪去」：状态卡不再为断流标记/框让位 ——
+# 默认钉死右下角；要回到旧的堆叠避让算法显式 HUD_STATUS_AVOID=1。
 STATUS_AVOID = os.environ.get("HUD_STATUS_AVOID", "0") == "1"
-STATUS_HOLD = 1.5        # end 之后还留多久（她要求 1.5s；2026-12-14 再设计：完成态驻留见 STATUS_DONE_HOLD）
-# 2026-12-14 再设计（她原话「可以做到视觉驻留或者能反馈完整信息吗」）：
-# 完成回执到达后，状态条切换成「完成态」多行卡片（三态结论 / 动词·目标 / 用时·层级·闸门·落点），
-# 驻留 STATUS_DONE_HOLD 秒再淡出——1.5s 太短读不完一行字。运行中仍是单行、≤28×360 老口径；
-# 完成态才长高。HUD_STATUS_DONE_HOLD 可调（设 1.5 即回到旧行为，测试动态读常量不受影响）。
+STATUS_HOLD = 1.5        # 无回执 end 之后还留多久
+# 有完成回执时驻留更久（她原话「可以做到视觉驻留或者能反馈完整信息吗」）。
+# HUD_STATUS_DONE_HOLD 可调（设 1.5 即回到旧行为，测试动态读常量不受影响）。
 STATUS_DONE_HOLD = float(os.environ.get("HUD_STATUS_DONE_HOLD", "6.0"))
-STATUS_FADE = 0.35       # 完成态淡出时长（与框同一口径，不硬切）
-STATUS_DONE_H2 = 52.0    # 完成态两行高（逻辑像素；行1 结论+动词+目标，行2 用时/层级/闸门/落点）
-STATUS_DONE_H3 = 70.0    # 完成态三行高（失败原因/重试独占第三行时才用）
+STATUS_FADE = 0.35       # 淡出时长（与框同一口径，不硬切）
+STATUS_CARD_H2 = 52.0    # 统一状态卡两行高（行1 结论/进行中+内容，行2 元信息）
+STATUS_CARD_H3 = 70.0    # 第三行只在失败原因/重试时出现
 STATUS_MAXLIFE = 30.0    # 收不到 end 的兜底寿命：只防永驻，不代表动作时长
-STATUS_PADL = 11.0 + 6.0 + 7.0   # 圆点 + 间隙 + 文字左内边距（与胶囊同一口径）
+STATUS_PADL = 11.0 + 6.0 + 7.0   # 圆点 + 间隙 + 文字左内边距
 STATUS_PADR = 16.0
 
 
 class StatusBar(object):
-    """右下角一行状态条：哪条 trace 在跑就显示哪条，end 后 STATUS_HOLD 收。
+    """右下角统一状态卡：哪条 trace 在跑就显示哪条，end 后按住回执/无回执口径驻留再收。
 
     并发只显示**最近开始**的那条，右边标 +N（N = 其余还在跑的条数）。
-    颜色只取现有 token：底 = ink3 0.62、描边/圆点 = accent、字 = ink3 提亮（同文件里
-    bright() 的老用法），不新增任何色值。窗口类仍是 GagaHudFrame（同一套分层窗）。
+    进行中 / 完成 / 失败 / 未判定 共用 _paint 一条绘制路径，只有语义色与行数不同。
+    颜色只取现有 token：底 = surface2 0.92、描边/圆点 = 状态色、字 = ink/ink3 提亮，
+    不新增任何色值。窗口类仍是 GagaHudFrame（同一套分层窗）。
     """
 
     def __init__(self):
@@ -3744,17 +3744,16 @@ class StatusBar(object):
 
     def _paint(self, rec, extra, alpha, badge_on=False, frame_rects=(),
                trace_rects=None, cur_trace=""):
+        """唯一的状态卡绘制路径：进行中 / 完成 / 失败 / 未判定同一套形态。
+
+        2026-12-15 她「怎么看上上还是两套……把其他套删了」：删除 28px 单行胶囊，
+        所有状态只走这里：同圆角 14、同两层柔光+1px 描边、同左侧状态条与状态点、
+        同内边距与字号；只有语义色和行数（失败原因才多占第三行）随状态变。
+        """
         px = 12.0 * SCALE
         done = rec.get("done")
-        if done is not None:
-            self._paint_done(done, extra, alpha, px, badge_on, frame_rects,
-                             trace_rects, cur_trace)
-            return
-        text = rec["text"]
-        if extra:
-            text = "%s  +%d" % (text, extra)
         if self.win is None:
-            self.win = LayeredWindow(0, 0, int(STATUS_MAXW), int(STATUS_H))
+            self.win = LayeredWindow(0, 0, int(STATUS_MAXW), int(STATUS_CARD_H2))
         win = self.win
         g = ctypes.c_void_p()
         # 2026-12-14 审查修：查返回值，失败不拿空句柄硬画；_sig 不更新 → 下一轮 tick 重试
@@ -3763,11 +3762,26 @@ class StatusBar(object):
             return
         gp().GdipSetTextRenderingHint(g, 3)
         try:
-            tw, _ = measure(g, text, px, False)
+            room = STATUS_MAXW - STATUS_PADL - STATUS_PADR
+            if done is not None:
+                rows, col = self._done_rows(done, extra, g, px, room)
+            else:
+                col = TOKENS["accent"]
+                head = "进行中 · %s" % rec.get("text", "")
+                if extra:
+                    head += "  +%d" % extra
+                rows = []
+                for text, bold, c in ((head, True, col), ("等待回执", False, None)):
+                    wd, _ = measure(g, text, px, bold)
+                    if wd > room:
+                        text = self._fit_mid(g, text, room, px, bold)
+                    rows.append((text, bold, c))
+            widths = [measure(g, t, px, b)[0] for t, b, _ in rows]
         finally:
             gp().GdipDeleteGraphics(g)
-        w = max(80.0, min(STATUS_MAXW, STATUS_PADL + tw + STATUS_PADR))
-        _, _, cur_rect = self._place_status(win, w, STATUS_H, badge_on,
+        h = STATUS_CARD_H3 if len(rows) >= 3 else STATUS_CARD_H2
+        w = max(160.0, min(STATUS_MAXW, STATUS_PADL + max(widths) + STATUS_PADR))
+        _, _, cur_rect = self._place_status(win, w, h, badge_on,
                                             frame_rects, trace_rects, cur_trace)
         d = win.dib
         d.clear()
@@ -3778,52 +3792,47 @@ class StatusBar(object):
         gp().GdipSetSmoothingMode(g, 4)
         gp().GdipSetTextRenderingHint(g, 3)
         gp().GdipSetPixelOffsetMode(g, 3)
-        # 2026-12-14 真机取证修：宽封在 STATUS_MAXW(360) 时，长目标名会顶出圆角被切掉
-        # （实测「脊髓正在操作 脊髓项目可视化相关问题 -」最后一个字压在右边框上）。
-        # 对**最终盒宽**再收敛一次中段省略，用的还是状态条自己那套 _fit_mid。
         try:
-            room = float(int(w)) - STATUS_PADL - STATUS_PADR
-            if tw > room:
-                text = self._fit_mid(g, text, room, px, False)
-        except Exception as e:
-            log("status_fit_error %r" % e)
-        try:
-            col = TOKENS["accent"]
-            # 2026-12-14 B 方案：外圈两层柔光（玻璃感）+ 1px 半透明描边，
-            # 原来是 0.90 实描边，边框比内容还抢眼。
-            for gw, ga in ((7.0, 0.10), (3.0, 0.18)):
-                p = rr_path(g, 0.5, 0.5, float(int(w)) - 1.0, STATUS_H - 1.0, STATUS_H / 2.0)
+            rad = min(14.0, h / 2.0)
+            # 一套形态：两层柔光 + 半透明描边 + 圆角卡片底，状态只换语义色。
+            for gw, ga in ((7.0, 0.08), (3.0, 0.14)):
+                p = rr_path(g, 0.5, 0.5, float(int(w)) - 1.0, h - 1.0, rad)
                 gp().GdipDrawPath(g, pen(argb(255 * alpha * ga, col), gw), p)
                 gp().GdipDeletePath(p)
-            p = rr_path(g, 0.5, 0.5, float(int(w)) - 1.0, STATUS_H - 1.0, STATUS_H / 2.0)
+            p = rr_path(g, 0.5, 0.5, float(int(w)) - 1.0, h - 1.0, rad)
             gp().GdipFillPath(g, brush(argb(0.92 * 255 * alpha, TOKENS["surface2"])), p)
-            gp().GdipDrawPath(g, pen(argb(0.55 * 255 * alpha, col), 1.0), p)
+            gp().GdipDrawPath(g, pen(argb(0.60 * 255 * alpha, col), 1.0), p)
             gp().GdipDeletePath(p)
-            # 呼吸点：2.0s 一个周期，0→1 缓入缓出；光晕跟着亮，核只微胀 0.8px
-            k = 0.5 - 0.5 * math.cos((time.time() % 2.0) / 2.0 * 2.0 * math.pi)
-            cy = STATUS_H / 2.0
-            gp().GdipFillEllipse(g, brush(argb(255 * alpha * (0.16 + 0.30 * k), col)),
-                                 ctypes.c_float(14.0 - 4.0), ctypes.c_float(cy - 4.0),
-                                 ctypes.c_float(8.0), ctypes.c_float(8.0))
+            # 左沿状态色竖条（三态一眼可辨）
+            gp().GdipFillRectangle(g, brush(argb(255 * alpha, col)),
+                                   ctypes.c_float(4.0), ctypes.c_float(rad),
+                                   ctypes.c_float(3.0), ctypes.c_float(h - 2 * rad))
+            # 状态点（进行中/完成/失败同位置、同大小）
+            gp().GdipFillEllipse(g, brush(argb(0.22 * 255 * alpha, col)),
+                                 ctypes.c_float(11.0), ctypes.c_float(10.0),
+                                 ctypes.c_float(12.0), ctypes.c_float(12.0))
             gp().GdipFillEllipse(g, brush(argb(255 * alpha, col)),
-                                 ctypes.c_float(14.0 - (3.0 + 0.4 * k)),
-                                 ctypes.c_float(cy - (3.0 + 0.4 * k)),
-                                 ctypes.c_float(6.0 + 0.8 * k),
-                                 ctypes.c_float(6.0 + 0.8 * k))
-            draw_text(g, text, STATUS_PADL, (STATUS_H - px * 1.35) / 2.0, px,
-                      TOKENS["ink"], 255 * alpha, False)
+                                 ctypes.c_float(14.0), ctypes.c_float(13.0),
+                                 ctypes.c_float(6.0), ctypes.c_float(6.0))
+            lh = px * 1.35
+            top = (h - lh * len(rows)) / 2.0
+            mcol = bright(TOKENS["ink3"], 1.8)
+            for i, (text, bold, c) in enumerate(rows):
+                draw_text(g, text, STATUS_PADL, top + i * lh, px,
+                          c or (col if bold else mcol), 255 * alpha, bold)
         finally:
             gp().GdipDeleteGraphics(g)
         win.present()
         win.topmost()
-        self.cur = text
-        self._sig = (False, rec["text"], extra, "", round(alpha, 2),
+        self.cur = rows[0][0]
+        self._sig = (done is not None, rec["text"], extra,
+                     repr(done) if done else "", round(alpha, 2),
                      bool(badge_on), tuple(frame_rects), cur_trace, cur_rect)
 
-    # ── 完成态卡片（2026-12-14 再设计：视觉驻留 + 完整信息）──────────────
+    # ── 状态卡文案分行（进行中 / 完成 / 失败共用一张卡）──────────────────
     def _done_rows(self, done, extra, g, px, room):
         """完成态文案分行：行1 结论·动词·目标（+N），行2 用时/层级/闸门/落点，
-        行3 失败原因·重试（有才加）。所有字段与胶囊同一口径：没有就写「无」，不自造。"""
+        行3 失败原因·重试（有才加）。所有字段与状态卡同一口径：没有就写「无」，不自造。"""
         st = done.get("state") or "unknown"
         word, col = {"ok": ("完成", TOKENS["ok"]), "err": ("失败", TOKENS["err"]),
                      "unknown": ("完成·未判定", "#2fb6d4")}.get(st, ("完成·未判定", "#2fb6d4"))
@@ -3900,67 +3909,6 @@ class StatusBar(object):
             if got >= units:
                 break
         return s[len(s) - i:] if i else ""
-
-    def _paint_done(self, done, extra, alpha, px, badge_on, frame_rects,
-                    trace_rects=None, cur_trace=""):
-        if self.win is None:
-            self.win = LayeredWindow(0, 0, int(STATUS_MAXW), int(STATUS_DONE_H2))
-        win = self.win
-        g = ctypes.c_void_p()
-        if gp().GdipCreateFromHDC(ctypes.c_void_p(win.dib.hdc), ctypes.byref(g)) != 0 or not g.value:
-            log("status_no_graphics err=%s" % ctypes.get_last_error())
-            return
-        gp().GdipSetTextRenderingHint(g, 3)
-        try:
-            room = STATUS_MAXW - STATUS_PADL - STATUS_PADR
-            rows, col = self._done_rows(done, extra, g, px, room)
-            widths = [measure(g, t, px, b)[0] for t, b, _ in rows]
-        finally:
-            gp().GdipDeleteGraphics(g)
-        h = STATUS_DONE_H3 if len(rows) >= 3 else STATUS_DONE_H2
-        w = max(160.0, min(STATUS_MAXW, STATUS_PADL + max(widths) + STATUS_PADR))
-        _, _, cur_rect = self._place_status(win, w, h, badge_on,
-                                            frame_rects, trace_rects, cur_trace)
-        d = win.dib
-        d.clear()
-        g = ctypes.c_void_p()
-        if gp().GdipCreateFromHDC(ctypes.c_void_p(d.hdc), ctypes.byref(g)) != 0 or not g.value:
-            log("status_no_graphics err=%s" % ctypes.get_last_error())
-            return
-        gp().GdipSetSmoothingMode(g, 4)
-        gp().GdipSetTextRenderingHint(g, 3)
-        gp().GdipSetPixelOffsetMode(g, 3)
-        try:
-            rad = min(14.0, h / 2.0)
-            p = rr_path(g, 0.5, 0.5, float(int(w)) - 1.0, h - 1.0, rad)
-            gp().GdipFillPath(g, brush(argb(0.92 * 255 * alpha, TOKENS["surface2"])), p)
-            gp().GdipDrawPath(g, pen(argb(0.90 * 255 * alpha, col), 1.0), p)
-            gp().GdipDeletePath(p)
-            # 左沿状态色竖条：三态一眼可辨（与圆点同色，不新增色值）
-            gp().GdipFillRectangle(g, brush(argb(255 * alpha, col)),
-                                   ctypes.c_float(4.0), ctypes.c_float(rad),
-                                   ctypes.c_float(3.0), ctypes.c_float(h - 2 * rad))
-            gp().GdipFillEllipse(g, brush(argb(0.22 * 255 * alpha, col)),
-                                 ctypes.c_float(11.0), ctypes.c_float(10.0),
-                                 ctypes.c_float(12.0), ctypes.c_float(12.0))
-            gp().GdipFillEllipse(g, brush(argb(255 * alpha, col)),
-                                 ctypes.c_float(14.0), ctypes.c_float(13.0),
-                                 ctypes.c_float(6.0), ctypes.c_float(6.0))
-            lh = px * 1.35
-            top = (h - lh * len(rows)) / 2.0
-            mcol = bright(TOKENS["ink3"], 1.8)
-            for i, (text, bold, c) in enumerate(rows):
-                draw_text(g, text, STATUS_PADL, top + i * lh, px,
-                          c or (col if bold else mcol), 255 * alpha, bold)
-        finally:
-            gp().GdipDeleteGraphics(g)
-        win.present()
-        win.topmost()
-        self.cur = rows[0][0]
-        self._sig = (True, "", extra, repr(done),
-                     round(alpha, 2), bool(badge_on), tuple(frame_rects),
-                     cur_trace, cur_rect)
-
 
 class App(object):
     def __init__(self, events=EVENTS, hold=HOLD_DEFAULT, from_start=False, demo=None,
