@@ -772,23 +772,6 @@ def _caret_point(hwnd):
         return None
 
 
-def _wait_text(win, base, secs=0.6, every=0.1):
-    """等窗口文本离开 base（最多 secs 秒）；离开就返回新文本，没变返回 None。
-
-    「离没离开」的判据在 落地.变了（读空不算变）；这里只管轮询节奏。
-    """
-    try:
-        _t = time.time() + float(secs)
-        while time.time() < _t:
-            time.sleep(every)
-            _b = window_text(win)
-            if 落地.变了(base, _b):
-                return _b
-    except Exception:
-        pass
-    return None
-
-
 def _ensure_fore(spec, tries=3, wait=0.12):
     """把目标窗口抢回前台并复核（2026-12-07 fix2，fix3 起内部走 _fg_lock）。
     起因：丢字不是点击偏/选区坏，而是打字那几秒被外部控制台抢了前台
@@ -1570,7 +1553,17 @@ def window_text(title="", hwnd=0, cache=None):
 
 
 def _verify_expect(ex, state=None):
-    """返回 (ok, why)。expect 写法与原 expect 步一致：{"window":…, "text":…/"text":[…], "exact":…}。"""
+    """expect 步的唯一求值器，返回三态 (ok|None, why)。
+
+    2026-12-15（P0 act-expect-two-judges）：改前 expect 步走 _do_expect（verify，带 --by/--exact），
+    任务模式 _after 又调这个函数（先 WM_GETTEXT、回落 verify 不传 --by），同一断言两套判据各判一次。
+    现在它是唯一判据，_do_expect 与 _after 都只调它：
+      True  = 确实成立：WM 外部读数命中（与 verify 同一套去空白比较）或 verify 判找到；
+      False = 确实不成立：verify 明确 text_not_found / text_mismatch，或窗口确实不在；
+      None  = 未知：读不到文本 / verify 没给出 JSON / 运行失败 / 窗口层不可用；不当通过也不当不成立。
+    WM 外部读数只是本函数里一路证据：命中即成立；没命中、读不到都回落到 verify 取证据，
+    不让 WM 单独成第二套判据（例如 --by web/ocr 指定的是另一路证据）。
+    """
     ex = ex if isinstance(ex, dict) else {}
     state = state if state is not None else {}
     cache = state.setdefault("hwnd", {})
@@ -1578,30 +1571,76 @@ def _verify_expect(ex, state=None):
     raw = ex.get("text")
     wants = [str(raw)] if isinstance(raw, str) else [str(x) for x in (raw or [])]
     wants = [w for w in wants if w]
+
+    def _de_gap(s):
+        return "".join(ch for ch in (s or "") if not ch.isspace())
+
     if wants:
-        blob = window_text(win, cache=cache)
+        blob = ""
+        try:
+            blob = window_text(win, cache=cache) or ""
+        except Exception:
+            blob = ""
         if blob:
             if ex.get("exact"):
-                ok = all(w == blob.strip() for w in wants)
-                miss = [] if ok else wants
+                ok = all((w.strip() == blob.strip() or _de_gap(w) == _de_gap(blob))
+                         for w in wants)
             else:
-                miss = [w for w in wants if w not in blob]
-                ok = not miss
+                ok = all((w in blob) or (_de_gap(w) and _de_gap(w) in _de_gap(blob))
+                         for w in wants)
             if ok:
                 return True, "外部读数命中「%s」" % wants[0][:40]
-            return False, "外部读数里没有「%s」（读到 %d 字）" % (
-                (miss[0] if miss else wants[0])[:40], len(blob))
-        args = [PY, os.path.join(HERE, "脊髓统.py"), "verify", "--text", wants[0]]
-        if win:
-            args += ["--window", win]
-        if ex.get("exact"):
-            args += ["--exact"]
-        out = _run(args)
-        return (out.returncode == 0), ("读不到窗口文本，回退 verify rc=%s" % out.returncode)
+        _res = []
+        _why2 = ""
+        _eng = ""
+        for _w in wants:
+            args = [PY, os.path.join(HERE, "脊髓统.py"), "verify", "--text", _w]
+            if win:
+                args += ["--window", win]
+            if ex.get("exact"):
+                args += ["--exact"]
+            if ex.get("by"):
+                args += ["--by", str(ex["by"])]
+            try:
+                out = _run(args)
+            except Exception as e:
+                _res.append(None)
+                _why2 = "%s: %s" % (type(e).__name__, str(e)[:80])
+                continue
+            _j = {}
+            try:
+                _j = _尾.last_json(out.stdout) or {}
+            except Exception:
+                _j = {}
+            if _j:
+                _eng = "engine=%s，where=%s" % (_j.get("engine"), _j.get("where"))
+            if out.returncode == 0 or _j.get("found") is True or _j.get("ok") is True:
+                _res.append(True)
+            elif str(_j.get("reason") or "") in ("text_mismatch", "text_not_found"):
+                _res.append(False)
+                _why2 = str(_j.get("reason") or "")
+            else:
+                _res.append(None)
+                _why2 = str(_j.get("reason") or "verify 没给出结论")
+        if all(v is True for v in _res):
+            _s = "verify 成立：看到「%s」" % wants[0][:40]
+            return True, (_s + ("（%s）" % _eng if _eng else ""))
+        if any(v is False for v in _res):
+            _bad = [w for w, v in zip(wants, _res) if v is False]
+            _s = "verify 不成立：没看到「%s」" % (_bad[0] if _bad else wants[0])[:40]
+            return False, (_s + ("（%s）" % _eng if _eng else ""))
+        _s = "verify 未知：读不到或读不懂（%s）" % (_why2 or "没有结论")
+        return None, (_s + ("（%s）" % _eng if _eng else ""))
     if win:
-        ok = bool(_resolve_hwnd(win, cache))
-        return ok, ("窗口在（%s）" % win) if ok else ("窗口不在（%s）" % win)
-    return False, "expect 需要 text 或 window"
+        try:
+            import 目标 as _T
+            _w, _why = _T.pick_window(win)
+        except Exception as _e:
+            return None, "窗口层不可用：%s" % _e
+        if _w:
+            return True, "窗口在（%s）" % ((_w or {}).get("title") or win)
+        return False, "窗口不在（%s）：%s" % (win, _why)
+    return False, "expect 需要 window 或 text"
 
 
 _LEASE_WARN = []    # 本轮回执要带出去的租约降级说明（pass 但带 warn），**全量**按序进回执
@@ -1722,14 +1761,104 @@ def _step_prelude(i, name, st, hooks=None):
     return None, (_t_ms, before, (_sp_img(before) if _effect_on() else None)), False
 
 
-def _do_type(i, st, before=""):
-    """type 步的唯一实现：抢前台 → 打字 → 从窗口外读回，确认字真的落了（不落就补打，最多 2 次）。
+def _text_snapshot(st, state=None, hwnd=None):
+    """写步底数快照。readable=False 表示「读不到」（WM 超时/无窗口），不等于「读到空」。
 
-    返回 (fail_r, ok, msg, repaste)：
-      fail_r 非 None ＝ 前台不是目标窗口，一个字都没打 → 调用方走 _fail（executed=False）。
-    2026-12-13（P1 act-seq-fastrun-bypass）：从 _run_once 的 type 分支整段搬出来。快路以前是
-    「SetForegroundWindow 一下就 act(type)」，抢前台、落地复核、补打全部绕过——现在两条路跑
-    的是这一段（_fg_lock_timed / _fg_focus / _edit_child / _focus_body / _ensure_fore）。
+    2026-12-15（P0 act-type-two-proofs）：从 run_task 里提成模块级——_before 的写前底数、
+    _do_type 的补打决策、_after 的终判读的是同一套快照/同一个窗口（hwnd 给了就固定读它）。
+    """
+    _t0 = _WM_TIMEOUT[0]
+    title = str((st or {}).get("window") or "")
+    cache = state.setdefault("hwnd", {}) if isinstance(state, dict) else {}
+    hw = 0
+    if hwnd is not None:
+        try:
+            hw = int(hwnd or 0)
+        except Exception:
+            hw = 0
+    elif title:
+        try:
+            hw = int(_resolve_hwnd(title, cache) or 0)
+        except Exception:
+            hw = 0
+    blob, edit, sel = "", 0, None
+    if hw:
+        try:
+            blob = window_text("", hwnd=hw, cache=cache) or ""
+        except Exception:
+            blob = ""
+        try:
+            edit = int(_edit_child(hw) or 0)
+        except Exception:
+            edit = 0
+        try:
+            sel = _edit_sel(hw)
+        except Exception:
+            sel = None
+    _wm_d = _WM_TIMEOUT[0] - _t0
+    return {"hwnd": hw, "edit": edit, "blob": blob, "len": len(blob),
+            "tail": blob[-40:], "sel": (list(sel) if sel else None),
+            "wm_timeout": _wm_d, "readable": bool(hw) and _wm_d == 0}
+
+
+def _type_landing(pre, post, typed):
+    """type 步落地唯一判据（P0 act-type-two-proofs），三态 (verdict, why)。
+
+      True  = 确实落地：写前写后文本都可读，所打前 8 字在写后文本里且文本变了；
+              或文本读不到但正文选区确实动了（旧兜底证据，只认「真的动了」）。
+      False = 确实没落地：写前写后文本都可读但不满足上面两条（含没给 type 文本）。
+      None  = 未知：文本读不到，选区也证明不了（无窗口 / WM 超时 / 选区没动）。
+    未知不当通过，也不当失败去重打。
+    """
+    pre = pre if isinstance(pre, dict) else {}
+    post = post if isinstance(post, dict) else {}
+    typed = str(typed or "")
+    if not typed:
+        return False, "type 步没有 type 文本，无从证明"
+    if pre.get("readable") and post.get("readable"):
+        b, a = str(pre.get("blob") or ""), str(post.get("blob") or "")
+        head = typed[:8]
+        if head not in a:
+            return False, "外部读数里没有所打内容「%s」（读到 %d 字）" % (head, len(a))
+        if a == b:
+            return False, "外部读数与写前完全一致（%d 字）：「%s」不算新落地" % (len(a), head)
+        return True, "外部读数含「%s」，%d→%d 字" % (head, len(b), len(a))
+    _ps, _qs = pre.get("sel"), post.get("sel")
+    if _ps and _qs and list(_ps) != list(_qs):
+        return True, "文本读不到，选区 %s→%s 动了，按落地处理" % (list(_ps), list(_qs))
+    return None, "文本读不到（写前 readable=%s，写后 readable=%s），选区也没证明落地" % (
+        bool(pre.get("readable")), bool(post.get("readable")))
+
+
+def _wait_type_landing(pre, typed, st, secs=0.6, every=0.1):
+    """按 _type_landing 轮询，返回最终 (post, verdict, why)。
+
+    True 立刻返回；False/None 等到超时。固定读 pre 里那个 hwnd，跟写前底数同一窗口。
+    """
+    if not (pre or {}).get("hwnd"):
+        return pre, None, "没有可读的窗口（写前快照 hwnd=0）：落地未知"
+    try:
+        _t = time.time() + float(secs)
+        post = pre
+        while True:
+            time.sleep(every)
+            post = _text_snapshot(st, hwnd=(pre or {}).get("hwnd"))
+            _v, _why = _type_landing(pre, post, typed)
+            if _v is True or time.time() >= _t:
+                return post, _v, _why
+    except Exception as e:
+        return pre, None, "落地读数失败：%s: %s" % (type(e).__name__, str(e)[:80])
+
+
+def _do_type(i, st, before="", hooks=None):
+    """type 步的唯一实现：抢前台 → 打字 → 用统一落地判据从窗口外读回。
+
+    P0 act-type-two-proofs（2026-12-15）：
+      - 落地判据只有 _type_landing 一套（三态）；False（确实没落地）才补打，最多 2 次；
+        None（未知）不当通过，也不当失败去重打。
+      - 写前快照与 run_task 的 _after 终判共用同一份：任务模式由 _before 存进 _state["proof"]，
+        这里经 hooks["proof_pre"] 取；结果经 hooks["proof_save"] 交回给 _after 消费，终判不重读窗口。
+    返回 (fail_r, ok, msg, repaste)：fail_r 非 None ＝ 前台不是目标窗口，一个字都没打。
     """
     ok, msg = False, ""
     _wt = str(st.get("window") or "")
@@ -1753,11 +1882,17 @@ def _do_type(i, st, before=""):
             return ({"step": i, "kind": "type", "ok": False,
                      "why": "前台不是目标窗口（前台=「%s」，试了 12 次没抢回来），不往里打字" % _fgt},
                     False, "", 0)
-    _blob0 = window_text(_wt) if _wt else ""
-    if _wt and not _blob0:
-        time.sleep(0.05)          # 2026-12-07 fix3：一次读空不代表没底数，再读一次
-        _blob0 = window_text(_wt) or ""
-    _sel0 = _edit_sel(_thwnd)
+    _pre = None
+    if hooks and hooks.get("proof_pre"):
+        try:
+            _pre = hooks["proof_pre"](i)
+        except Exception:
+            _pre = None
+    if not isinstance(_pre, dict) or not _pre:
+        _pre = _text_snapshot(st, hwnd=(_thwnd or None))
+    if not isinstance(_pre, dict):
+        _pre = {}       # 快照被打桩/返回非 dict：按空快照处理
+    _sel0 = _pre.get("sel") or _edit_sel(_thwnd)
     _fs = ""
     try:
         _foc = _fg_focus() if _thwnd else 0
@@ -1772,77 +1907,45 @@ def _do_type(i, st, before=""):
     ok, msg = act("-Action", "type", "-Text", st["type"])
     _type_repaste = 0
     _landed = False
-    _sel_last = _sel0
-    while _type_repaste < 2:
+    _post, _verdict, _vwhy = _pre, None, ""
+    while True:
         if ok:
-            # 判据：只有「确实读到变化」才算落地；底数读空时退一步只认选区/长度真的走了。
-            _after = _wait_text(_wt, _blob0, 0.6) if _wt else None
-            if _after is not None:
+            _post, _verdict, _vwhy = _wait_type_landing(_pre, st["type"], st, 0.6)
+            if _verdict is True:
                 _landed = True
                 break
-            if _wt and not _blob0:
-                _s0 = _edit_sel(_thwnd)
-                if _sel0 and _s0 and _s0 != _sel0:
-                    _landed = True
-                    break
-        _fore2 = _ensure_fore(_wt) if _wt else False
-        _sel1 = _edit_sel(_thwnd)
-        _sel_last = _sel1 or _sel_last
-        if _sel0 and _sel1 and _sel1 != _sel0:
-            # 选区/长度已经动了 = 上一次其实落下去了，再打就是双份
-            msg = (msg or "") + " | 补打前复核 sel %s→%s 已变，按已落地处理" % (_sel0, _sel1)
-            ok = True
-            _landed = True
+        else:
+            _verdict, _vwhy = False, "act(type) 返回失败"
+        if _verdict is None:
+            break               # 未知：不当通过，也不当失败去重打
+        if _type_repaste >= 2:
             break
+        _fore2 = _ensure_fore(_wt) if _wt else False
         _type_repaste += 1
         _ok2, _m2 = act("-Action", "type", "-Text", st["type"])
         ok = bool(ok or _ok2)
-        msg = (msg or "") + " | 补打#%d(fore=%s,sel=%s→%s,act=%s%s)" % (
-            _type_repaste, "ok" if _fore2 else "no", _sel0, _sel1,
-            "ok" if _ok2 else "fail", ("," + _fs) if _fs else "")
+        msg = (msg or "") + " | 补打#%d(fore=%s,act=%s%s)" % (
+            _type_repaste, "ok" if _fore2 else "no", "ok" if _ok2 else "fail",
+            ("," + _fs) if _fs else "")
         time.sleep(0.15)
-    if not _landed and _wt:
-        # 补打两次仍读不到变化：留着证据（底数几个字、选区走没走），交给这一行的 expect 判死。
-        msg = (msg or "") + " | 未确认落地(blob0=%d字,sel=%s→%s%s)" % (
-            len(_blob0 or ""), _sel0, _sel_last, ("," + _fs) if _fs else "")
+    if not _landed:
+        msg = (msg or "") + " | 未确认落地(%s)" % (_vwhy or "无结论")
+    _save = (hooks or {}).get("proof_save")
+    if _save:
+        try:
+            _save(i, _pre, _post, _verdict, _vwhy)
+        except Exception:
+            pass
     return None, ok, msg, _type_repaste
 
 
 def _do_expect(st):
-    """expect 步的唯一实现：判据只有一条——子进程 rc==0（脊髓自己的证据链）。
+    """expect 步入口：判据只走 _verify_expect（唯一求值器），三态 (ok|None, msg) 原样返回。
 
     expect = 这一条链自己证明「结果对不对」，不是靠人看屏幕。断言失败不重试（它是判据，不是动作）。
-    2026-12-13（P1 act-seq-fastrun-bypass）：从 _run_once 搬出来给快路共用；快路原来自己拼
-    verify 参数，漏了 --by（按哪一路认字），同一条 expect 两处两种判法。
     """
-    ex = st.get("expect") or {}
-    _wtxt = str(ex.get("text") or "")
-    _wwin = str(ex.get("window") or "")
-    if _wtxt:
-        _args = [PY, os.path.join(HERE, "脊髓统.py"), "verify", "--text", _wtxt]
-        if _wwin:
-            _args += ["--window", _wwin]
-        if ex.get("exact"):
-            _args += ["--exact"]
-        if ex.get("by"):
-            _args += ["--by", str(ex["by"])]
-        out = _run(_args)
-        ok = (out.returncode == 0)
-        msg = (("expect 成立：看到「%s」" if ok else "expect 不成立：没看到「%s」") % _wtxt)
-        _j = _尾.last_json(out.stdout) or {}
-        if _j:
-            msg += "（engine=%s，where=%s）" % (_j.get("engine"), _j.get("where"))
-        return ok, msg
-    if _wwin:
-        try:
-            import 目标 as _T
-            _w, _why = _T.pick_window(_wwin)
-        except Exception as _e:
-            _w, _why = None, "窗口层不可用：%s" % _e
-        ok = bool(_w)
-        return ok, (("expect 成立：窗口在（%s）" % (_w or {}).get("title")) if ok
-                    else ("expect 不成立：%s" % _why))
-    return False, "expect 需要 window 或 text"
+    ex = st.get("expect") if isinstance(st, dict) else {}
+    return _verify_expect(ex if isinstance(ex, dict) else {})
 
 
 def _step_settle(i, name, st, before, pre_img, pt, t_ms, ok, msg, careful, pf, retried0=0, moved=0):
@@ -1861,6 +1964,23 @@ def _step_settle(i, name, st, before, pre_img, pt, t_ms, ok, msg, careful, pf, r
     _eff_region = "point" if pt else ("fg" if _fg_box() else "none")
     expect = st.get("expect_change", None)
     good = ok and (changed if expect is True else True)
+    # 2026-12-15（P0 act-expect-two-judges）：expect 只在 _step_settle 求值一次（慢路/快路/
+    # 任务/非任务同一条），回执 r["expect_ok"] 交给 _after 消费，不再两套判据各判一次。
+    _has_expect = (name == "expect") or (
+        isinstance(st.get("expect"), dict) and bool(st.get("expect")))
+    _xp_ok, _xp_why = True, ""
+    if _has_expect:
+        _xp_ok, _xp_why = _do_expect(st)
+        if _xp_ok is True:
+            if not msg:
+                msg = "内容断言成立：%s" % _xp_why
+        elif _xp_ok is False:
+            good = False
+            msg = "内容断言不成立：%s" % _xp_why
+        else:
+            if good is not False:
+                good = None
+            msg = "内容断言未知：%s" % _xp_why
     _want_eff = st.get("expect_effect")
     # 2026-11-27（25.27）：点了但界面没变 → 可选重试（默认关，只在步骤显式写 retry_on_none 且
     # expect_effect=screen 时生效）。重试前先重新定位：click 重 locate、click_kind 重找类别。
@@ -1918,9 +2038,10 @@ def _step_settle(i, name, st, before, pre_img, pt, t_ms, ok, msg, careful, pf, r
         _run(_pwsh_file(ACTION_PS1, ["-Action", "probe"]), timeout=TIMEOUT_PROBE)
     _why_out = "" if good else msg[:120]
     _note_out = msg[:80]
-    if good is None:      # 抓图没成：回执要说「没看到」，不是「没变化」
-        _why_out = _uwhy[:120]
-        _note_out = _uwhy[:80]
+    if good is None:
+        # 抓图没成 / expect 未知：回执写清是哪一种未知，别把 null 读成「有变化」
+        _why_out = (_uwhy or msg or "未验证")[:120]
+        _note_out = (_uwhy or msg or "未验证")[:80]
     r = receipt(step=i, kind=name, ok=good, ms=int((time.time() - t_ms) * 1000),
                 changed=changed, executed=True, effect=_eff, layer=RECEIPT_LAYER,
                 why=_why_out,
@@ -1930,12 +2051,19 @@ def _step_settle(i, name, st, before, pre_img, pt, t_ms, ok, msg, careful, pf, r
                 retry_left=max(0, int(st.get("retry_on_none") or 0) - _retried),
                 retry_mode=_retry_modes[-1] if _retry_modes else None,
                 retry_modes=_retry_modes)
+    if _has_expect:
+        # 唯一一次求值的结果随回执带出去，run_task 的 _after 只消费不再重判
+        r["expect_ok"] = _xp_ok
+        r["expect_why"] = _xp_why
+        if _xp_ok is None:
+            r["expect_unknown"] = True
     if good is None:
         # 2026-12-13（act-seq-shotfail-as-changed）：三态落盘——ok=None / state="unverified"
         # （receipt 按 _receipt_state 已经落了），另带原因与标记，别让人把 null 读成「没变化」。
-        r["changed_why"] = _uwhy
-        r["change_unknown"] = True
         r["verified"] = None
+        if _uwhy:
+            r["changed_why"] = _uwhy
+            r["change_unknown"] = True
     # 2026-12-09（节点 854e874d）：分段计时随回执返回（--trace-timing 另打一行），
     # 常驻通道状态与抽样证据一并带上——回执本身就能回答「这一步慢在谁身上」。
     try:
@@ -2109,7 +2237,7 @@ def _run_once(steps, base=0, tr=None, _compile_off=False, hooks=None, tr_count=F
             # 2026-12-13（P1 act-seq-fastrun-bypass）：整段搬进 _do_type，快路也走同一段。
             # 以前快路是「SetForegroundWindow 一下就 act(type)」——抢前台（_fg_lock_timed）、
             # 焦点修复、落地复核、补打全被绕过。现在没有第二条打字实现。
-            _tf, ok, msg, _type_repaste = _do_type(i, st, before)
+            _tf, ok, msg, _type_repaste = _do_type(i, st, before, hooks=hooks)
             if _tf is not None:
                 return _fail(results, i, _tf, name, st, _tr, evidence_path=before)
             moved += 1 + _type_repaste
@@ -2138,10 +2266,9 @@ def _run_once(steps, base=0, tr=None, _compile_off=False, hooks=None, tr_count=F
         elif "expect" in st:
             # 2026-11-28.14：expect = 这一条链自己证明「结果对不对」，不是靠人看屏幕。
             # 写法：{"expect": {"window": "计算器", "text": "显示为 7"}} 或 {"expect": {"window": "计算器", "title": "计算器"}}
-            # 判据只有一条：子进程 rc==0（verify 用脊髓自己的证据链），断言失败不重试（它是判据，不是动作）。
-            # 2026-12-13（P1 act-seq-fastrun-bypass）：整段搬进 _do_expect，快路共用同一个判法
-            # （快路原来自己拼 verify 参数，漏了 --by，同一条 expect 两处两种判法）。
-            ok, msg = _do_expect(st)
+            # 2026-12-15（P0 act-expect-two-judges）：判据只在 _step_settle 里由 _do_expect/
+            # _verify_expect 求值一次（三态），这里只放行到动作后段；断言失败不重试（它是判据，不是动作）。
+            ok, msg = True, ""
         else:
             ok, msg = False, "未知步骤 " + name
         # 2026-12-13（P1 act-seq-fastrun-bypass）：动作后的整段（观察窗 / changed / effect /
@@ -2222,11 +2349,11 @@ def _fast_run(steps, hooks=None, tr=None):
                 _fg_lock_timed(int(_w.get("hwnd") or 0), 6, 0.12)
             okk, msg = act("-Action", "click", "-X", str(_pt[0]), "-Y", str(_pt[1]))
         elif name == "type":
-            _tf, okk, msg, _repaste = _do_type(i, st, before)
+            _tf, okk, msg, _repaste = _do_type(i, st, before, hooks=hooks)
             if _tf is not None:
                 return _fail(results, i, _tf, name, st, tr, evidence_path=before)[0]
         elif name == "expect":
-            okk, msg = _do_expect(st)
+            okk, msg = True, ""
         r, good, _mv, _pt = _step_settle(i, name, st, before, _pre_img, _pt, _t_ms, okk, msg,
                                          False, _pf, retried0=_repaste, moved=0)
         good = _step_close(i, name, st, r, good, hooks, tr, results, before)
@@ -2890,39 +3017,6 @@ def run_task(task_id, steps, resume=False):
     _PROOF_KEY = ("key",)
     _PROOF_CLICK = ("click", "click_rel", "click_kind", "dbl", "rclick", "drag")
 
-    def _step_hwnd(st):
-        """步里声明的窗口 → hwnd（带缓存）。没声明就是 0。"""
-        title = str((st or {}).get("window") or "")
-        if not title:
-            return 0
-        try:
-            return int(_resolve_hwnd(title, _state.setdefault("hwnd", {})) or 0)
-        except Exception:
-            return 0
-
-    def _text_snapshot(st):
-        """写步底数。readable=False 表示「读不到」（WM 超时/无窗口），不等于「读到空」。"""
-        _t0 = _WM_TIMEOUT[0]
-        hw = _step_hwnd(st)
-        blob, edit, sel = "", 0, None
-        if hw:
-            try:
-                blob = window_text("", hwnd=hw, cache=_state.setdefault("hwnd", {})) or ""
-            except Exception:
-                blob = ""
-            try:
-                edit = int(_edit_child(hw) or 0)
-            except Exception:
-                edit = 0
-            try:
-                sel = _edit_sel(hw)
-            except Exception:
-                sel = None
-        _wm_d = _WM_TIMEOUT[0] - _t0
-        return {"hwnd": hw, "edit": edit, "blob": blob, "len": len(blob),
-                "tail": blob[-40:], "sel": (list(sel) if sel else None),
-                "wm_timeout": _wm_d, "readable": bool(hw) and _wm_d == 0}
-
     def _click_in_edit(pt, edit_hwnd, win_hwnd):
         """落点是否落在「真正的正文控件」矩形内。edit == win 表示没找到子控件，不算。"""
         if not pt or not edit_hwnd or int(edit_hwnd) == int(win_hwnd or 0):
@@ -2939,17 +3033,35 @@ def run_task(task_id, steps, resume=False):
             return False
 
     def _verify_write_proof(i, st, norm, r):
-        """返回 (ok|None, why, detail)。None＝文本证明不了（如实记未复核，不判死也不认已验证）。"""
+        """返回 (ok|None, why, detail)。None＝文本证明不了（如实记未复核，不判死也不认已验证）。
+
+        P0 act-type-two-proofs（2026-12-15）：type 步用 _type_landing 同一套三态判据；写前快照
+        用 _before 存下的同一份、写后快照用 _do_type 交回的同一份，不再各自重读重判；
+        非 type 写步保持原样。
+        """
         pre = (_state.get("proof") or {}).get(i) or {}
-        post = _text_snapshot(st)
+        if not isinstance(pre, dict):
+            pre = {}
         verb = norm["verb"]
+        _stored_post = (_state.get("proof_post") or {}).get(i) if verb in _PROOF_TYPE else None
+        if isinstance(_stored_post, dict) and _stored_post:
+            post = _stored_post
+        else:
+            post = _text_snapshot(st, _state)
+            if not isinstance(post, dict):
+                post = {}       # 快照被打桩/返回非 dict：按空快照处理，不让 .get 崩
         typed = str(st.get("type") or "")
         detail = {"before_len": pre.get("len"), "after_len": post.get("len"),
                   "before_tail": str(pre.get("tail") or "")[-12:],
                   "after_tail": str(post.get("tail") or "")[-12:],
                   "sel_before": pre.get("sel"), "sel_after": post.get("sel"),
                   "wm_timeout": int(pre.get("wm_timeout") or 0) + int(post.get("wm_timeout") or 0),
-                  "at": r.get("at"), "edit": post.get("edit")}
+                  "at": r.get("at"), "edit": post.get("edit"),
+                  "post_reused": bool(_stored_post)}
+        if verb in _PROOF_TYPE:
+            _v, _why = _type_landing(pre, post, typed)
+            detail["landing"] = ("true" if _v is True else ("false" if _v is False else "unknown"))
+            return _v, _why, detail
         if not post.get("hwnd"):
             return False, "写步没有声明 window，无法从外部读回来证明生效", detail
         if not pre.get("readable"):
@@ -2957,15 +3069,6 @@ def run_task(task_id, steps, resume=False):
         if not post.get("readable"):
             return False, "写后读不到（WM_GETTEXT 超时/无窗口）：记 no_effect，不当「读到空」", detail
         b, a = str(pre.get("blob") or ""), str(post.get("blob") or "")
-        if verb in _PROOF_TYPE:
-            if not typed:
-                return False, "type 步没有 type 文本，无从证明", detail
-            head = typed[:8]
-            if head not in a:
-                return False, "外部读数里没有所打内容「%s」" % head, detail
-            if a == b:
-                return False, "外部读数与写前完全一致（%d 字）：「%s」不算新落地" % (len(a), head), detail
-            return True, "外部读数含「%s」，%d→%d 字" % (head, len(b), len(a)), detail
         if verb in _PROOF_KEY:
             if a != b or pre.get("sel") != post.get("sel"):
                 return True, "外部读数：文本/选区变了（%d→%d 字）" % (len(b), len(a)), detail
@@ -3255,7 +3358,7 @@ def run_task(task_id, steps, resume=False):
         # 序列.py:999 已按「退出码 == 0 且输出含 expect 子串」判定成败，这里再取文本底数没有意义。
         if norm["write"] and norm["verb"] != "run" and not (isinstance(st.get("expect"), dict) and st.get("expect")):
             try:
-                _state.setdefault("proof", {})[i] = _text_snapshot(st)
+                _state.setdefault("proof", {})[i] = _text_snapshot(st, _state)
             except Exception as e:
                 _state.setdefault("proof", {})[i] = {}
                 log("写步底数读取失败（步 %d）：%s" % (i, e))
@@ -3268,14 +3371,25 @@ def run_task(task_id, steps, resume=False):
         # 2026-12-07 fix4b（M1）：本步 WM 超时是否涨了——涨了＝「读不到」，不是「读到空」。
         _wmt_d = int(_WM_TIMEOUT[0]) - int((_state.get("wmt") or {}).get(i, _WM_TIMEOUT[0]))
         if isinstance(ex, dict) and ex:
-            vok, vwhy = _verify_expect(ex, _state)
-            verified = bool(vok)
+            # P0 act-expect-two-judges（2026-12-15）：判据只在 _step_settle 里求值一次，
+            # 这里只消费回执里的 expect_ok（缺失才退回唯一求值器 _verify_expect，仍只算一次）。
+            if "expect_ok" in r:
+                vok, vwhy = r.get("expect_ok"), str(r.get("expect_why") or "")
+            else:
+                vok, vwhy = _verify_expect(ex, _state)
+            verified = vok            # 三态原样保留：None 是未知，不 bool() 成 False
             r["verify_why"] = vwhy
-            if not vok:
+            if vok is False:
                 msg = "内容断言不成立：%s" % vwhy
                 r["note"] = (str(r.get("note") or "") + " ｜ " + msg)[:160]
                 r["why"] = msg[:120]
                 good = False
+            elif vok is None:
+                r["expect_unknown"] = True
+                if good is not False:
+                    good = None
+                msg = "内容断言未知：%s" % vwhy
+                r["note"] = (str(r.get("note") or "") + " ｜ " + msg)[:160]
         elif norm["write"] and norm["verb"] != "run":
             # 2026-12-08（节点 4ebc9ba6，run 步证明口）：原来这里不分动词，run 步也被要求拿窗口文本
             # 前后差自证——run 不声明 window 就必然 failed（实测 rev5-control/pause 步 3 都是
@@ -3529,7 +3643,17 @@ def run_task(task_id, steps, resume=False):
         _entry_fault.verb = (_cn or {}).get("verb") or ""
         return _close_true_source_fault(_ci, _cn, _entry_fault)
 
+    def _proof_save(i, pre, post, verdict, why):
+        """P0 act-type-two-proofs（2026-12-15）：_do_type 把写前/写后同一份快照与三态结论
+        交回给 _after 消费（_verify_write_proof 不再重读重判）。"""
+        _state.setdefault("proof", {})[i] = pre
+        _state.setdefault("proof_post", {})[i] = post
+        _state.setdefault("proof_verdict", {})[i] = {"ok": verdict, "why": why}
+
     _hooks = {"before": _before, "after": _after_guarded,
+              # P0 act-type-two-proofs：_do_type 取 _before 存下的同一份写前快照、交回同一份写后快照
+              "proof_pre": lambda _i: (_state.get("proof") or {}).get(_i),
+              "proof_save": _proof_save,
               # 2026-12-08（review-4 m3）：本步计时起点＝_before 放行时刻
               "t0": lambda _i: (_state.get("t0") or {}).get(_i)}
     try:
