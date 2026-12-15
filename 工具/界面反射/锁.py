@@ -314,6 +314,19 @@ def _drop_guard(sp, token):
         pass
 
 
+def _lock_ident(path):
+    """锁文件身份快照（stat 签名 + 正文前 200 字）：确认「还是同一把锁」。读不到 → None。"""
+    try:
+        st = os.stat(path)
+        raw = _read(path)
+    except OSError:
+        return None
+    if raw is None:
+        return None
+    return (getattr(st, "st_dev", 0), getattr(st, "st_ino", 0),
+            getattr(st, "st_mtime_ns", 0), getattr(st, "st_size", 0), raw)
+
+
 def steal(path, token="", **stale_kw):
     """接管一把陈旧锁：**原子改名**，改成功的那一个才算赢。
 
@@ -341,7 +354,19 @@ def steal(path, token="", **stale_kw):
         # 仍是谁的 rename 成功谁赢，原子性不变。
         renamed = False
         last = None
+        ident = _lock_ident(path)         # 首次 rename 前拍下身份，重试前核对还是同一把
         for _i in range(5):
+            if _i:
+                # 重试前复核：首次 rename 被挡期间锁若被换成新活锁，放弃接管。
+                # 把活锁 rename 走再「尽力还回」不是原子的，会重演双持（P0）。
+                if _lock_ident(path) != ident:
+                    return False
+                try:
+                    still, _why_try = is_stale(path, **stale_kw)
+                except Exception:
+                    still = False
+                if not still:
+                    return False
             try:
                 os.rename(path, dst)
                 renamed = True

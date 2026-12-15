@@ -4,7 +4,8 @@
 P0 lock-stale-takeover-remove-race 常驻测试：
 1) acquire() 的陈旧锁接管路径统一走 steal() 原子改名（steal_guard=False 也一样）；
 2) 两个进程同时对同一把陈旧锁 steal()，恰好一个赢；
-3) 两个进程同时 acquire() 同一把陈旧锁，临界区内不出现双持。
+3) 两个进程同时 acquire() 同一把陈旧锁，临界区内不出现双持；
+4) steal() 的 rename 重试前复核目标仍是同一把陈旧锁（被换成新活锁则放弃）。
 输出末行：{"pass":N,"total":M,"fails":[...]}
 """
 import json
@@ -191,11 +192,107 @@ def _test_acquire_uses_steal_even_with_false_flag():
     return fails
 
 
+def _test_steal_retry_recheck():
+    """rename 重试分支复核：
+    1) 首次 PermissionError 后锁被换成新活锁 → 重试前必须放弃，活锁原样留在 path；
+    2) 首次 PermissionError 但锁没变 → 第二次 rename 成功接管（重试分支仍可用）。"""
+    issues = []
+    old_rename = os.rename
+
+    # 场景1：首挡期间被别的进程接管，path 上已是新活锁
+    d1 = tempfile.mkdtemp(prefix="lockretry1_")
+    path1 = os.path.join(d1, "r.lock")
+    _make_stale(path1)
+    fresh = '{"pid": %d, "token": "fresh", "at": %.3f}' % (os.getpid(), time.time())
+    calls1 = {"n": 0}
+
+    def hijack_rename(src, dst):
+        if os.path.abspath(src) == os.path.abspath(path1):
+            calls1["n"] += 1
+            if calls1["n"] == 1:
+                with open(path1, "w", encoding="utf-8") as f:
+                    f.write(fresh)
+                raise PermissionError("simulated sharing violation")
+        return old_rename(src, dst)
+
+    try:
+        os.rename = hijack_rename
+        got1 = L.steal(path1, "tok-recheck", stale_s=0.05, check_pid=False,
+                       assume_stale_without_age=True)
+    finally:
+        os.rename = old_rename
+    if got1:
+        issues.append("锁被换新后仍返回接管成功")
+    if calls1["n"] != 1:
+        issues.append("锁被换新后仍重试 rename（calls=%d）" % calls1["n"])
+    try:
+        with open(path1, encoding="utf-8") as f:
+            cur = f.read()
+    except OSError as e:
+        cur = "MISSING:%r" % (e,)
+    if cur != fresh:
+        issues.append("新活锁被改名/改写: %r" % cur)
+    left = [fn for fn in os.listdir(d1) if fn.startswith("r.lock.stale.")]
+    if left:
+        issues.append("留下 stale 文件 %r" % left)
+    for fn in os.listdir(d1):
+        try:
+            os.remove(os.path.join(d1, fn))
+        except OSError:
+            pass
+    try:
+        os.rmdir(d1)
+    except OSError:
+        pass
+
+    # 场景2：首挡但锁没变 → 重试成功
+    d2 = tempfile.mkdtemp(prefix="lockretry2_")
+    path2 = os.path.join(d2, "r.lock")
+    _make_stale(path2)
+    calls2 = {"n": 0}
+
+    def flaky_rename(src, dst):
+        if os.path.abspath(src) == os.path.abspath(path2):
+            calls2["n"] += 1
+            if calls2["n"] == 1:
+                raise PermissionError("simulated sharing violation")
+        return old_rename(src, dst)
+
+    try:
+        os.rename = flaky_rename
+        got2 = L.steal(path2, "tok-retry", stale_s=0.05, check_pid=False,
+                       assume_stale_without_age=True)
+    finally:
+        os.rename = old_rename
+    if not got2:
+        issues.append("锁未变时重试分支未接管成功")
+    if calls2["n"] != 2:
+        issues.append("锁未变时 rename 次数错（calls=%d）" % calls2["n"])
+    if os.path.exists(path2):
+        issues.append("接管成功后原锁仍在")
+    left2 = [fn for fn in os.listdir(d2) if fn.startswith("r.lock.stale.")]
+    if left2:
+        issues.append("重试成功路径留下 stale 文件 %r" % left2)
+    for fn in os.listdir(d2):
+        try:
+            os.remove(os.path.join(d2, fn))
+        except OSError:
+            pass
+    try:
+        os.rmdir(d2)
+    except OSError:
+        pass
+
+    return (["; ".join(issues)] if issues else [])
+
+
 def main():
     total = 0
     fails = []
     total += 1
     fails += _test_acquire_uses_steal_even_with_false_flag()
+    total += 1
+    fails += _test_steal_retry_recheck()
     n1, f1 = _race("steal", 12)
     total += n1
     fails += f1

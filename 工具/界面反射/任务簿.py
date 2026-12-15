@@ -484,28 +484,32 @@ def _row_step_seq(row):
 
 
 def _outcome_from_receipt(rec):
-    """回执 → 步行 outcome（三态，None 不当成功）。
+    """回执 → 步行 outcome（三态，缺证据时不判成功也不判失败）。
 
-    done 只认 ok is True 且 rc==0；rc 非 0 或 ok is False → failed；
-    其余（ok 缺失/None、rc 缺失且非老成功回执）→ unknown。
-    老回执没有 rc 字段是历史形状：ok is True 时按旧语义算 done（旧 step 只有 rc==0 才写 done）。
+    done 只认 ok is True 且 rc 是整数 0；ok is False 或 rc 是整数且非 0 → failed；
+    其余（ok 缺失/None、rc 缺失/None/非整数）→ unknown。
+    没有 rc 的回执（含历史回执）证明不了成功：ok 是 verb 自报的，rc 才是执行器读数；
+    它也可能来自「回执已落、步行未落」的崩溃窗口，这里一律落 unknown（可重试）。
+    老步行（无 step_seq）配老回执（无 rc）的兼容只放在 `_row_success` 里。
     """
     if not isinstance(rec, dict):
         return "unknown"
     ok = rec.get("ok")
-    has_rc = "rc" in rec
     rc = rec.get("rc")
-    rc_ok = has_rc and type(rc) is int and rc == 0
-    rc_bad = has_rc and not rc_ok
-    if ok is True and (rc_ok or (not has_rc)):
+    rc_int = type(rc) is int
+    if ok is True and rc_int and rc == 0:
         return "done"
-    if ok is False or rc_bad:
+    if ok is False or (rc_int and rc != 0):
         return "failed"
     return "unknown"
 
 
 def _row_success(row, receipts):
-    """一行是否算「这步已完成」：outcome=done + 对应回执 ok is True 且 rc==0。"""
+    """一行是否算「这步已完成」：outcome=done + 对应回执 ok is True 且 rc==0。
+
+    历史兼容只给老步行（无 step_seq、非回执补行）：旧 step 只有 rc==0 才把 outcome
+    写成 done，那份步行自带证明；回执补行的行没有这层背书，无 rc 回执一律不认。
+    """
     if not isinstance(row, dict) or row.get("outcome") != "done":
         return False
     try:
@@ -520,8 +524,8 @@ def _row_success(row, receipts):
     if "rc" in rec:
         rc = rec.get("rc")
         return type(rc) is int and rc == 0
-    # 老回执没有 rc：旧 step 只有 rc==0 才会把 outcome 写成 done
-    return True
+    # 老回执没有 rc：只信老步行（旧 step 写 done 时已查过 rc==0），不认回执补行
+    return "step_seq" not in row and not row.get("recovered")
 
 
 def _progress(rows, receipts):
