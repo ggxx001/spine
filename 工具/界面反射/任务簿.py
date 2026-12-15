@@ -347,8 +347,11 @@ def _backfill_from_receipts(tid, rows, write=True):
 
     场景：`task step` 先落回执（动作真的发生过）、后落步行；两步之间被 `taskkill /F` 打断 →
     盘上只有回执。原来的实现下次从那一步重来，`click`/`type` 就是对她屏幕的第二次动作。
-    这里按回执里的 `step_seq` 补一行步行（`recovered:"receipt"`），seq 连续、`receipt_ref`
-    指向那条回执本身，所以「每条已执行行的 receipt_ref 都能在 receipt.jsonl 找到同序号行」仍成立。
+    这里按回执里的 `step_seq` 补一行步行（`recovered:"receipt"`），`seq` 是尝试行号（连续 1..N），
+    `step_seq` 记计划步索引、`receipt_ref` 指向那条回执本身。
+
+    失败/未知（ok 缺失或 None、rc 非 0）的回执补成 failed/unknown 行，**不推进计划索引**，
+    下一步仍是那一格，可以重试；补行不改写已有行。
     """
     added = []
     try:
@@ -359,31 +362,40 @@ def _backfill_from_receipts(tid, rows, write=True):
         plan_steps = load_plan(tid).get("steps") or []
     except Exception:
         plan_steps = []
-    want = len(rows) + 1
+    all_receipts = _receipt_map(rs.get("rows") or [])
+    used = set()
+    for r in rows:
+        try:
+            used.add(int(r.get("receipt_ref")))
+        except (TypeError, ValueError):
+            pass
     for r in rs.get("rows") or []:
+        try:
+            ref = int(r.get("seq"))
+        except (TypeError, ValueError):
+            continue
+        if ref in used:
+            continue
         try:
             ss = int(r.get("step_seq"))
         except (TypeError, ValueError):
             continue
-        if ss != want:
+        done_n = _progress(rows, all_receipts)
+        if ss != done_n + 1:
             continue
         sid = str(r.get("step_id") or "")
         vb = ""
         if 0 <= ss - 1 < len(plan_steps):
             vb = str(plan_steps[ss - 1].get("verb") or "")
             sid = sid or str(plan_steps[ss - 1].get("id") or "")
-        try:
-            ref = int(r.get("seq"))
-        except (TypeError, ValueError):
-            ref = 0
-        row = {"seq": ss, "ts": _now(), "step_id": sid, "verb": vb,
-               "outcome": ("done" if r.get("ok") is not False else "failed"),
-               "receipt_ref": ref, "recovered": "receipt"}
+        row = {"seq": len(rows) + 1, "ts": _now(), "step_id": sid, "verb": vb,
+               "outcome": _outcome_from_receipt(r),
+               "receipt_ref": ref, "recovered": "receipt", "step_seq": ss}
         if write:
             _append_line(steps_path(tid), row)
         rows.append(row)
         added.append(row)
-        want += 1
+        used.add(ref)
     return added
 
 
@@ -445,6 +457,92 @@ def read_receipts(tid):
             obj["seq_src"] = "line"          # 老回执：没有落盘时的 seq，按行号推
         out.append(obj)
     return {"rows": out, "bad": bad, "exists": exists, "lines": len(lines)}
+
+
+def _receipt_map(tid_or_rows):
+    """回执按 seq 建索引（传入 tid 或已读出的回执行列表）。"""
+    try:
+        raw = read_receipts(tid_or_rows).get("rows") if isinstance(tid_or_rows, str) else tid_or_rows
+    except Exception:
+        raw = []
+    out = {}
+    for r in raw or []:
+        try:
+            out[int(r.get("seq"))] = r
+        except (TypeError, ValueError, AttributeError):
+            pass
+    return out
+
+
+def _row_step_seq(row):
+    """步行对应的计划步索引：新行用 step_seq；老行（无此字段）按 seq 兼容。"""
+    try:
+        v = row.get("step_seq")
+        return int(row.get("seq") if v is None else v)
+    except (TypeError, ValueError, AttributeError):
+        return 0
+
+
+def _outcome_from_receipt(rec):
+    """回执 → 步行 outcome（三态，None 不当成功）。
+
+    done 只认 ok is True 且 rc==0；rc 非 0 或 ok is False → failed；
+    其余（ok 缺失/None、rc 缺失且非老成功回执）→ unknown。
+    老回执没有 rc 字段是历史形状：ok is True 时按旧语义算 done（旧 step 只有 rc==0 才写 done）。
+    """
+    if not isinstance(rec, dict):
+        return "unknown"
+    ok = rec.get("ok")
+    has_rc = "rc" in rec
+    rc = rec.get("rc")
+    rc_ok = has_rc and type(rc) is int and rc == 0
+    rc_bad = has_rc and not rc_ok
+    if ok is True and (rc_ok or (not has_rc)):
+        return "done"
+    if ok is False or rc_bad:
+        return "failed"
+    return "unknown"
+
+
+def _row_success(row, receipts):
+    """一行是否算「这步已完成」：outcome=done + 对应回执 ok is True 且 rc==0。"""
+    if not isinstance(row, dict) or row.get("outcome") != "done":
+        return False
+    try:
+        ref = int(row.get("receipt_ref"))
+    except (TypeError, ValueError):
+        return False
+    rec = receipts.get(ref) if isinstance(receipts, dict) else None
+    if not isinstance(rec, dict):
+        return False
+    if rec.get("ok") is not True:
+        return False
+    if "rc" in rec:
+        rc = rec.get("rc")
+        return type(rc) is int and rc == 0
+    # 老回执没有 rc：旧 step 只有 rc==0 才会把 outcome 写成 done
+    return True
+
+
+def _progress(rows, receipts):
+    """已成功步骤数（done_n）：只数按计划前缀推进、且通过 _row_success 的步。
+
+    失败/未知行留在 rows 里（尝试行），但停在当前索引不再前进。
+    """
+    done = 0
+    for r in rows:
+        if _row_step_seq(r) == done + 1 and _row_success(r, receipts):
+            done += 1
+    return done
+
+
+def _pending_outcome(rows, done_n):
+    """当前停在的那一格最近一次尝试的 outcome（failed/unknown/空）。"""
+    last = ""
+    for r in rows:
+        if _row_step_seq(r) == done_n + 1:
+            last = str(r.get("outcome") or "")
+    return last
 
 
 # ──────────────────────────────── 执行器（复用既有路径） ────────────────────────────────
@@ -543,29 +641,35 @@ def _start_locked(tid, owner, plan):
         raise 簿错("closed", "任务 %s 已经 close 过；要续跑先 task close %s --undo" % (tid, tid))
     got = recover(tid, write=True)
     total = len(plan["steps"])
-    done_n = len(got["rows"])
+    rows = got["rows"]
+    done_n = _progress(rows, _receipt_map(tid))
     nxt = done_n + 1
     return {
         "ok": True, "verb": "task", "sub": "start", "task_id": tid,
         "goal": str(plan.get("goal") or ""), "total": total,
-        "done_n": done_n, "done": total > 0 and done_n >= total,
+        "done_n": done_n, "attempts_n": len(rows),
+        "done": total > 0 and done_n >= total,
         "next_step": nxt if nxt <= total else None,
         "next_step_id": (str(plan["steps"][nxt - 1].get("id") or "") if nxt <= total else None),
-        "task_state": _state(done_n, total, False),
+        "task_state": _state(done_n, total, False, _pending_outcome(rows, done_n)),
         "warning": got["warnings"], "plan": plan_digest(tid), "dir": d,
         "owner": owner or "",
     }
 
 
-def _state(done_n, total, is_closed):
+def _state(done_n, total, is_closed, pending_outcome=""):
     if is_closed:
         return "closed"
     if total <= 0:
         return "empty"
-    if done_n <= 0:
-        return "planned"
     if done_n >= total:
         return "done"
+    if pending_outcome == "failed":
+        return "failed"
+    if pending_outcome == "unknown":
+        return "unknown"
+    if done_n <= 0:
+        return "planned"
     return "running"
 
 
@@ -586,7 +690,7 @@ def status(tid, full=False):
         if lk:
             lk.__exit__(None, None, None)
     rows = got["rows"]
-    done_n = len(rows)
+    done_n = _progress(rows, _receipt_map(tid))
     is_closed = os.path.exists(closed_path(tid))
     nxt = done_n + 1
     if busy:
@@ -595,18 +699,20 @@ def status(tid, full=False):
     view = {
         "ok": True, "verb": "task", "sub": "status", "source": "taskbook",
         "task_id": tid, "goal": str(plan.get("goal") or ""),
-        "total": total, "done_n": done_n, "done": done_n >= total and total > 0,
+        "total": total, "done_n": done_n, "attempts_n": len(rows),
+        "done": done_n >= total and total > 0,
         "locked": bool(busy), "lock_owner": busy or "",
         "next_step": nxt if nxt <= total else None,
         "next_step_id": (str(plan["steps"][nxt - 1].get("id") or "") if nxt <= total else None),
-        "task_state": _state(done_n, total, is_closed),
+        "task_state": _state(done_n, total, is_closed, _pending_outcome(rows, done_n)),
         "closed": is_closed,
-        "parsed_n": got.get("parsed_n", done_n),
+        "parsed_n": got.get("parsed_n", len(rows)),
         "recovered": [{"seq": r.get("seq"), "step_id": r.get("step_id"),
                        "receipt_ref": r.get("receipt_ref")} for r in got.get("recovered") or []],
         "warning": got["warnings"], "bad_lines": len(got["bad"]),
         "dir": tdir(tid), "plan": plan_digest(tid),
-        "steps": [{"seq": r.get("seq"), "step_id": r.get("step_id"),
+        "steps": [{"seq": r.get("seq"), "step_seq": _row_step_seq(r),
+                   "step_id": r.get("step_id"),
                    "step_verb": r.get("verb"), "outcome": r.get("outcome"),
                    "receipt_ref": r.get("receipt_ref"), "ts": r.get("ts")} for r in rows],
         "last": ({"seq": rows[-1].get("seq"), "step_id": rows[-1].get("step_id"),
@@ -652,11 +758,12 @@ def step(tid, n=1, run=None):
     try:
         got = recover(tid, write=True)
         rows = got["rows"]
+        receipts = _receipt_map(tid)
         if lk.stale_taken:
             got["warnings"].append("锁 %s 残着（%s），本次已清掉接手" % (LOCK_NAME, lk.stale_why))
         results = []
         for _k in range(n):
-            idx = len(rows) + 1
+            idx = _progress(rows, receipts) + 1
             if idx > total:
                 break
             sd = plan["steps"][idx - 1]
@@ -664,15 +771,17 @@ def step(tid, n=1, run=None):
             vb = str(sd.get("verb") or "")
             rc, rec, meta = (run or run_verb)(vb, sd.get("args"))
             rec = dict(rec or {})
-            rec.setdefault("ok", rc == 0)
-            outcome = "done" if (rc == 0 and rec.get("ok") is not False) else "failed"
+            ok_v = rec.get("ok")            # 缺失/None 保持未知，不当成功
+            outcome = _outcome_from_receipt({"ok": ok_v, "rc": rc})
             payload = dict(rec)
             ref = _count_lines(receipt_path(tid)) + 1
             payload.update({"seq": ref, "task_id": tid, "step_seq": idx,
-                            "step_id": sid, "from": "task.step"})
+                            "step_id": sid, "from": "task.step",
+                            "rc": rc, "ok": ok_v})
             _append_line(receipt_path(tid), payload)       # ① 动作证据先落盘
-            row = {"seq": idx, "ts": _now(), "step_id": sid, "verb": vb,
-                   "outcome": outcome, "receipt_ref": ref}
+            row_seq = len(rows) + 1                        # 尝试行号：1..N 连续（账本.scan_seq）
+            row = {"seq": row_seq, "ts": _now(), "step_id": sid, "verb": vb,
+                   "outcome": outcome, "receipt_ref": ref, "step_seq": idx}
             # 2026-12-14（债 act-taskbook-test-seam-in-prod）：原来这里有三行「为测崩溃而真崩」的
             # 测试缝（SPINE_TASKBOOK_CRASH_AT/HALF_AT → _crash_mid_line 里 os._exit(137)、
             # _seam_half_write 里 sleep 6s）。它们已经把定义删掉了、调用还在，于是 task step
@@ -680,12 +789,14 @@ def step(tid, n=1, run=None):
             # 要测「写盘中途被强杀」由测试自己起子进程，在 _append_line 前后人为 taskkill。
             _append_line(steps_path(tid), row)                # ② 步行后落盘
             rows.append(row)
-            results.append({"seq": idx, "step_id": sid, "step_verb": vb, "outcome": outcome,
-                            "receipt_ref": ref, "rc": rc, "ms": meta.get("ms"),
+            receipts[ref] = payload
+            results.append({"seq": idx, "row_seq": row_seq, "step_id": sid, "step_verb": vb,
+                            "outcome": outcome, "receipt_ref": ref, "rc": rc,
+                            "ok": ok_v, "ms": meta.get("ms"),
                             "state": payload.get("state"), "why": payload.get("why")})
             if outcome != "done":
                 break
-        done_n = len(rows)
+        done_n = _progress(rows, receipts)
         nxt = done_n + 1
         is_done = total > 0 and done_n >= total
         if results:
@@ -701,10 +812,10 @@ def step(tid, n=1, run=None):
         return {
             "ok": ok,
             "verb": "task", "sub": "step", "task_id": tid,
-            "total": total, "done_n": done_n, "done": is_done,
+            "total": total, "done_n": done_n, "attempts_n": len(rows), "done": is_done,
             "next_step": nxt if nxt <= total else None,
             "next_step_id": (str(plan["steps"][nxt - 1].get("id") or "") if nxt <= total else None),
-            "task_state": _state(done_n, total, False),
+            "task_state": _state(done_n, total, False, _pending_outcome(rows, done_n)),
             "warning": got["warnings"], "results": results,
             "why": why,
             "plan": plan_digest(tid),
@@ -736,7 +847,7 @@ def _close_locked(tid, note, owner):
     got = recover(tid, write=True)
     plan = load_plan(tid)
     total = len(plan["steps"])
-    done_n = len(got["rows"])
+    done_n = _progress(got["rows"], _receipt_map(tid))
     info = {"task_id": tid, "closed_at": _now(), "done_n": done_n, "total": total,
             "note": str(note or ""), "by": str(owner or "")}
     tmp = closed_path(tid) + ".tmp"
@@ -781,12 +892,14 @@ def list_tasks(include_closed=False, full=False):
             steps = []
         try:
             got = recover(name, write=False)
-            item["done_n"] = len(got["rows"])
+            item["done_n"] = _progress(got["rows"], _receipt_map(name))
+            item["attempts_n"] = len(got["rows"])
             if got["warnings"]:
                 item.setdefault("warning", []).extend(got["warnings"])
             if item.get("total") is not None:
                 item["next_step"] = (item["done_n"] + 1) if item["done_n"] < item["total"] else None
-                item["task_state"] = _state(item["done_n"], item["total"], is_closed)
+                item["task_state"] = _state(item["done_n"], item["total"], is_closed,
+                                            _pending_outcome(got["rows"], item["done_n"]))
         except Exception as e:
             item.setdefault("warning", []).append("steps 读不动：%s" % str(e)[:120])
         if full:

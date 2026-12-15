@@ -335,11 +335,26 @@ def steal(path, token="", **stale_kw):
         return False
     dst = path + ".stale." + mine
     try:
-        try:
-            os.rename(path, dst)
-        except FileNotFoundError:
-            return False                  # 已经被别人改名拿走，或已被释放
-        except OSError:
+        # Windows 上另一进程正在读锁文件时 rename 可能抛 PermissionError
+        # （ERROR_ACCESS_DENIED / ERROR_SHARING_VIOLATION）。短暂退让重试几次，
+        # 否则两个接管者可能一个守卫被挡、一个改名被挡，最后谁都没拿到（全 busy）。
+        # 仍是谁的 rename 成功谁赢，原子性不变。
+        renamed = False
+        last = None
+        for _i in range(5):
+            try:
+                os.rename(path, dst)
+                renamed = True
+                break
+            except FileNotFoundError:
+                return False              # 已经被别人改名拿走，或已被释放
+            except OSError as _e:
+                last = _e
+                if isinstance(_e, PermissionError) or getattr(_e, "winerror", None) in (5, 32, 33):
+                    time.sleep(0.004)
+                    continue
+                return False
+        if not renamed:
             return False
         raw = _read(dst)
         age = _age(dst)                   # rename 保留 mtime，锁龄与判陈旧时同一口径
@@ -416,7 +431,7 @@ class 持有(object):
 # ───────────────────────────── 抢锁 ─────────────────────────────
 
 def acquire(path, *, timeout_s=None, stale_s=None, stale_live_pid_s=None,
-            on_stale=None, content=None, steal_guard=False,
+            on_stale=None, content=None, steal_guard=True,
             stale_probe_s=None, stale_max_probes=None, poll_s=0.005,
             attempts=None, retry_on_busy=True, mode=None, eacces="fail",
             check_pid=True,
@@ -442,7 +457,8 @@ def acquire(path, *, timeout_s=None, stale_s=None, stale_live_pid_s=None,
       stale_live_pid_s   pid 活着也给个上限（None＝活 pid 永不强取）
       on_stale           强取时的回调 on_stale(why, holder_snapshot)，异常吞掉
       content            锁文件正文（各套格式不同，由调用方给；None＝JSON pid/token/at）
-      steal_guard        True＝删陈旧锁要过 `<path>.steal` 单赢家（租约）
+      steal_guard        兼容旧调用方保留；现在陈旧锁一律走 steal() 原子改名（唯一路径），
+                         不再有直接 os.remove 的分支
       stale_probe_s      判陈旧最多每 N 秒一次（租约 0.05；None＝每次都判）
       stale_max_probes   判陈旧最多判几次（任务簿 1；None＝不限）
       poll_s             没抢到时歇多久（0＝不歇，只走 attempts）
@@ -513,16 +529,9 @@ def acquire(path, *, timeout_s=None, stale_s=None, stale_live_pid_s=None,
                 except Exception:
                     st, why = False, ""
                 if st:
-                    if steal_guard:
-                        got = steal(path, h.token, **stale_kw)
-                    else:
-                        try:
-                            os.remove(path)
-                            got = True
-                        except FileNotFoundError:
-                            got = True
-                        except OSError:
-                            got = False        # 删不掉（活 pid 正按着）＝当忙，别硬来
+                    # 陈旧锁只走 steal()：原子 rename，赢改名的那一个才算接管。
+                    # 原先的 os.remove 分支会和守卫过期赛跑，两个接管者都以为自己持锁。
+                    got = steal(path, h.token, **stale_kw)
                     if got:
                         h.stale_taken = True
                         h.stale_why = why
